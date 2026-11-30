@@ -287,6 +287,14 @@ def step(job):
                 if match:
                     c.execute('UPDATE resources SET emby_item_id=%s,mapping_version=mapping_version+1 WHERE id=%s',(str(match['Id']),f['id']))
         ctx['emby_id']=str(parent['Id'])
+        if not ctx.get('mapping_refreshed'):
+            # STRM probing can precede its Emby ID mapping. Refresh only mapped
+            # items once after committing the mapping, then await recognition.
+            for item in mapped[:100]:
+                emby.api('POST','/Items/'+str(item['Id'])+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'FullRefresh','ImageRefreshMode':'Default','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
+            ctx['mapping_refreshed']=True
+            transition(job,'importing',95,ctx,30)
+            return
         if job['policy'].get('delete_after_upload') and job['policy']['mode']=='upload_then_delete':
             for f in ctx['files']:
                 if f.get('staging') and Path(f['staging']).exists():

@@ -169,7 +169,8 @@ def organize(job, files, meta):
             if len(secret)<32:
                 raise UpstreamError('内部网关尚未绑定',permanent=True)
             sig=hmac.new(secret.encode(),entry['id'].encode(),hashlib.sha256).hexdigest()
-            atomic_write(target,('http://jianwei-scheduler:8090/internal/source/'+entry['id']+'?sig='+sig+'\n').encode())
+            from urllib.parse import quote
+            atomic_write(target,('http://jianwei-scheduler:8090/internal/source/'+entry['id']+'/'+quote(filename,safe='')+'?sig='+sig+'\n').encode())
         else:
             source=local_path(entry['path'],[config.ROOT/'downloads',config.ROOT/'library'])
             if source!=target and not target.exists():

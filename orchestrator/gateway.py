@@ -99,3 +99,12 @@ def source(rid:uuid.UUID,request:Request,sig:str=''):
         raise HTTPException(503,'资源尚未映射')
     return RedirectResponse(choose(row['emby_item_id'],request.headers.get('user-agent',''),request.client.host),302,
                             headers={'Cache-Control':'no-store'})
+
+@app.api_route('/internal/source/{rid}/{filename}',methods=['GET','HEAD'])
+def named_source(rid:uuid.UUID,filename:str,request:Request,sig:str=''):
+    # Preserve a real media suffix so Emby can identify the stream container.
+    from pathlib import PurePosixPath
+    from .media import VIDEO
+    if PurePosixPath(filename).suffix.lower() not in VIDEO:
+        raise HTTPException(400,'无效媒体文件名')
+    return source(rid,request,sig)

@@ -118,6 +118,15 @@ def test_gateway_needs_internal_key():
     with TestClient(app) as client:
         assert client.post('/internal/resolve',json={'emby_item_id':'123'}).status_code==403
         assert client.get('/internal/source/'+str(uuid.uuid4())+'?sig=forged').status_code==403
+        assert client.get('/internal/source/'+str(uuid.uuid4())+'/movie.mp4?sig=forged').status_code==403
+
+def test_cloud_strm_preserves_media_suffix(tmp_path):
+    job=workflow.create_job('fixture',IDENT)
+    db.save_setting('gateway_secret',seal({'token':'fixture-secret-with-at-least-32-characters'}))
+    entry={'id':str(uuid.uuid4()),'connector_id':str(uuid.uuid4()),'name':'Movie.2008.mp4','path':'/cloud/Movie.2008.mp4','size':20}
+    paths=media.organize(job,[entry],{'_title':'Fixture','overview':''})
+    target=Path(paths[0]);assert target.suffix=='.strm'
+    assert '/'+entry['name']+'?sig=' in target.read_text()
 
 def test_remote_retry_starts_fresh_outbox_sequence():
     item={'require_key':'retry-request','revision':1,'status':'accepted','metadata_confirmed':True,'title':'fixture',**IDENT}

@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(os.getenv('JW_DATA', '/data')).absolute()
 DSN = os.getenv('JW_DATABASE_URL', '')
 MODE = os.getenv('JW_MODE', 'api')
-VERSION = '0.2.4'
+VERSION = '0.2.5'
 DEFAULT_POLICY = {'mode': 'local', 'account_ids': [], 'max_size_gb': 30, 'min_free_gb': 20,
                   'retain_seeding': True, 'seed_enabled': True, 'delete_after_upload': False, 'quality': '1080p',
                   'download_limit_kib': 4096, 'max_active': 2, 'upgrade': False}

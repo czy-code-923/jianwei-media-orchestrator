@@ -59,6 +59,16 @@ def test_same_episode_different_requests_share_job():
         assert c.execute('SELECT count(*) AS n FROM jobs').fetchone()['n']==1
         assert c.execute('SELECT count(*) AS n FROM requests').fetchone()['n']==2
 
+def test_unsupported_metadata_does_not_block_other_requests():
+    pending={'require_key':'bangumi-old','revision':1,'status':'accepted','metadata_confirmed':True,'title':'existing animation','source':'bangumi','media_id':123,'media_type':'tv'}
+    with db.tx() as c:
+        sync.ingest(pending,c)
+        sync.ingest({'require_key':'tmdb-new','revision':1,'status':'accepted','metadata_confirmed':True,'title':'new movie',**IDENT},c)
+    with db.tx() as c:
+        row=c.execute('SELECT * FROM requests WHERE require_key=%s',('bangumi-old',)).fetchone()
+        assert row['job_id'] is None and row['payload']['dispatch_note']
+        assert c.execute('SELECT count(*) AS n FROM jobs').fetchone()['n']==1
+
 def test_cleanup_requires_all_proofs(tmp_path):
     job=workflow.create_job('fixture',IDENT,{'retain_seeding':True})
     src=tmp_path/'staging'/'fixture.mp4';src.write_bytes(b'valid video bytes')

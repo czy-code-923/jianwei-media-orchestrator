@@ -13,7 +13,12 @@ def ingest(item, c):
         return
     active=item['status'] in ('accepted','downloading')
     job=None
-    if active and item.get('metadata_confirmed'):
+    supported=item.get('source') in ('tmdb','tvdb') and item.get('metadata_confirmed')
+    if active and not supported:
+        item=dict(item,dispatch_note='请在原后台确认 TMDB / TVDB 编号后执行；当前请求保留，不会阻塞其他求片')
+        if not previous or not previous['payload'].get('dispatch_note'):
+            db.audit('metadata_pending',item['dispatch_note'],key,conn=c)
+    if active and supported:
         identity={k:item[k] for k in ('source','media_id','media_type','season','year') if k in item}
         if previous and previous['job_id']:
             job=c.execute('SELECT * FROM jobs WHERE id=%s',(previous['job_id'],)).fetchone()
@@ -24,7 +29,7 @@ def ingest(item, c):
                 job=None
         requester=str(item.get('requester_id','legacy'))
         quota=int(db.system()['user_active_quota'])
-        active_count=c.execute("SELECT count(*) AS n FROM requests WHERE requester=%s AND status IN ('accepted','downloading') AND require_key<>%s",(requester,key)).fetchone()['n']
+        active_count=c.execute("SELECT count(*) AS n FROM requests WHERE requester=%s AND status IN ('accepted','downloading') AND job_id IS NOT NULL AND require_key<>%s",(requester,key)).fetchone()['n']
         if not job and active_count<quota:
             job=workflow.create_job(item['title'],identity,conn=c)
         elif not job:

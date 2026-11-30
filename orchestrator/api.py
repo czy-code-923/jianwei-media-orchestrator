@@ -243,7 +243,7 @@ def retry(jid:uuid.UUID):
 @app.get('/api/requests',dependencies=[Depends(admin)])
 def requests(page:int=1):
     with db.tx() as c:
-        rows=c.execute('SELECT require_key,job_id,revision,status,updated_at,payload->>\'title\' AS title FROM requests ORDER BY updated_at DESC LIMIT 30 OFFSET %s',((max(1,min(page,10000))-1)*30,)).fetchall()
+        rows=c.execute('SELECT require_key,job_id,revision,status,updated_at,payload->>\'title\' AS title,payload->>\'dispatch_note\' AS dispatch_note FROM requests ORDER BY updated_at DESC LIMIT 30 OFFSET %s',((max(1,min(page,10000))-1)*30,)).fetchall()
     return {'items':rows}
 
 @app.get('/api/resources',dependencies=[Depends(admin)])

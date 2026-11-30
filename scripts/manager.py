@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Root-only host operations, exposed to the API through a bounded Unix socket."""
+import contextlib,fcntl,hashlib,hmac,http.server,json,os,pathlib,re,secrets,shutil,socketserver,subprocess,sys,tarfile,tempfile,threading,time,urllib.request
+ROOT=pathlib.Path(os.getenv('JW_INSTALL_ROOT','/srv/jianwei-media'))
+LEGACY=pathlib.Path(os.getenv('JW_LEGACY_ROOT','/srv/emby-cloud'))
+STATE=ROOT/'runtime/host'
+SOCKET=pathlib.Path('/run/jianwei/control.sock')
+REPO='czy-code-923/jianwei-media-orchestrator'
+lock=threading.Lock()
+
+def run(args,timeout=600,input=None):
+    r=subprocess.run(args,cwd=ROOT,capture_output=True,input=input,timeout=timeout)
+    if r.returncode: raise RuntimeError('command failed: '+str(args[0]))
+    return r.stdout
+def read(name,default=None):
+    p=STATE/name
+    return json.loads(p.read_text()) if p.exists() else (default or {})
+def write(name,data):
+    STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
+    p=STATE/name;t=p.with_suffix('.tmp');t.write_text(json.dumps(data,indent=2));t.chmod(0o600);t.replace(p)
+def progress(phase,**kw):write('status.json',{'phase':phase,'at':int(time.time()),**kw})
+def dc(*args):return run(['docker','compose','--env-file',str(ROOT/'.env'),'-f',str(ROOT/'compose.yaml'),*args])
+def environ():return dict(line.split('=',1) for line in (ROOT/'.env').read_text().splitlines() if '=' in line and not line.startswith('#'))
+def saveenv(values):
+    text='\n'.join(k+'='+str(v) for k,v in values.items())+'\n'
+    p=ROOT/'.env';p.write_text(text);p.chmod(0o600)
+def fetch(url, asset=False):
+    headers={'User-Agent':'jianwei-media-updater','Accept':'application/vnd.github+json'}
+    cred=read('github.json').get('token','')
+    if asset:headers['Accept']='application/octet-stream'
+    if cred and url.startswith('https://api.github.com/'):headers['Authorization']='Bearer '+cred
+    return urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=45)
+def check():
+    with fetch('https://api.github.com/repos/'+REPO+'/releases/latest') as r:d=json.load(r)
+    return {'tag':d['tag_name'],'url':d['html_url'],'current':(ROOT/'VERSION').read_text().strip()}
+def backup():
+    dst=ROOT/'backups';dst.mkdir(exist_ok=True,mode=0o700)
+    identity=STATE/'backup.agekey'
+    if not identity.exists():run(['age-keygen','-o',str(identity)]);identity.chmod(0o600)
+    recipient=run(['age-keygen','-y',str(identity)]).decode().strip()
+    stamp=time.strftime('%Y%m%d-%H%M%S')
+    with tempfile.TemporaryDirectory(dir=STATE) as temp:
+        t=pathlib.Path(temp);(t/'database.sql').write_bytes(dc('exec','-T','database','pg_dump','-U','jianwei','--clean','--if-exists','jianwei'))
+        with tarfile.open(t/'backup.tar','w') as a:
+            a.add(t/'database.sql',arcname='database.sql')
+            a.add(ROOT/'.env',arcname='.env')
+            for name in ['master.key','metadata']:
+                p=ROOT/'runtime/data'/name
+                if p.exists():a.add(p,arcname='data/'+name)
+        out=dst/(stamp+'.tar.age')
+        run(['age','-r',recipient,'-o',str(out),str(t/'backup.tar')])
+    return {'file':out.name,'sha256':hashlib.file_digest(out.open('rb'),'sha256').hexdigest()}
+def health():
+    for _ in range(30):
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:13100/health',timeout=3) as r:
+                if json.load(r).get('ok'):return
+        except Exception:pass
+        time.sleep(2)
+    raise RuntimeError('health check failed')
+def rollback():
+    previous=read('previous.json')
+    if not previous:raise ValueError('没有可回滚版本')
+    for name in ['compose.yaml','VERSION','scripts/manager.py']:
+        source=STATE/'previous-source'/name
+        if source.exists():shutil.copyfile(source,ROOT/name)
+    saveenv(previous['env']);dc('up','-d','--no-deps','api','worker','scheduler');health()
+    progress('rolled_back',version=previous['version'])
+    return {'message':'已回滚应用；加法数据库结构保留'}
+def upgrade(body):
+    tag=body.get('tag','')
+    if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?',tag):raise ValueError('无效版本标签')
+    with fetch('https://api.github.com/repos/'+REPO+'/releases/tags/'+tag) as r:release=json.load(r)
+    if release.get('draft'):raise ValueError('拒绝安装未发布版本')
+    assets={x['name']:x for x in release['assets']}
+    version=tag[1:];name='jianwei-media-'+version+'-image.tar.gz'
+    source='jianwei-media-'+version+'-source.tar.gz'
+    with tempfile.TemporaryDirectory(dir=STATE) as temp:
+        temp=pathlib.Path(temp)
+        for n in ['SHA256SUMS',name,source,'release.json']:
+            a=assets[n]
+            # Authenticated asset API supports a future private repository.
+            url=a['url'] if read('github.json').get('token') else a['browser_download_url']
+            with fetch(url,asset=True) as r,(temp/n).open('wb') as f:shutil.copyfileobj(r,f)
+        sums=dict((line.split('  ',1)[1],line.split('  ',1)[0]) for line in (temp/'SHA256SUMS').read_text().splitlines())
+        for n in [name,source,'release.json']:
+            if hashlib.file_digest((temp/n).open('rb'),'sha256').hexdigest()!=sums[n]:raise ValueError('发布校验失败')
+        meta=json.loads((temp/'release.json').read_text())
+        if meta['version']!=version or meta['schema']!=1:raise ValueError('数据库版本需要人工迁移')
+        unpack=temp/'unpacked';unpack.mkdir()
+        with tarfile.open(temp/source) as archive:
+            archive.extractall(unpack,filter='data')
+        tree=unpack/'source'
+        if (tree/'VERSION').read_text().strip()!=version:raise ValueError('源码版本不匹配')
+        # The verified source is retained for audit; host scripts and compose are
+        # updated from the same release and restored together on failure.
+        previous_source=STATE/'previous-source';previous_source.mkdir(exist_ok=True)
+        for name in ['compose.yaml','VERSION','scripts/manager.py']:
+            target=previous_source/name;target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(ROOT/name,target)
+        backup_info=backup();old=environ();oldversion=(ROOT/'VERSION').read_text().strip()
+        write('previous.json',{'env':old,'version':oldversion,'backup':backup_info})
+        run(['docker','load','-i',str(temp/name)])
+        image=run(['docker','image','inspect','jianwei-media:'+version,'--format','{{.Id}}']).decode().strip()
+        try:
+            for name in ['compose.yaml','VERSION','scripts/manager.py']:
+                shutil.copyfile(tree/name,ROOT/name)
+            saveenv(old|{'JW_IMAGE':image});dc('up','-d','--no-deps','api','worker','scheduler');health()
+            releases=ROOT/'releases';releases.mkdir(exist_ok=True)
+            shutil.copyfile(temp/source,releases/source)
+            progress('completed',version=version)
+        except Exception:rollback();raise
+    return {'message':'版本已更新'}
+def certificate(body,renew=False):
+    current=read('domain.json');domain=body.get('domain') or current.get('domain','')
+    if not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}',domain):raise ValueError('域名格式无效')
+    for p in (LEGACY/'runtime/network').glob('desired-*.json'):
+        if json.loads(p.read_text()).get('domain')==domain:raise ValueError('域名已被旧后台使用')
+    network=LEGACY/'runtime/network';base=network/'letsencrypt'
+    credentials=STATE/'cloudflare.ini'
+    if body.get('cloudflare_token'):
+        token=body['cloudflare_token']
+        if not re.fullmatch(r'[A-Za-z0-9_-]{20,200}',token):raise ValueError('Token 格式无效')
+        credentials.write_text('dns_cloudflare_api_token = '+token+'\n');credentials.chmod(0o600)
+    if not credentials.exists():raise ValueError('请配置 DNS Token')
+    email=body.get('email') or current.get('email')
+    if not email or not (body.get('accept_terms') or current.get('accept_terms')):raise ValueError('需联系邮箱与证书条款确认')
+    run(['certbot','certonly','--non-interactive','--agree-tos','--email',email,'--dns-cloudflare','--dns-cloudflare-credentials',str(credentials),'--dns-cloudflare-propagation-seconds','30','--cert-name','jw-'+domain,'-d',domain,'--keep-until-expiring','--config-dir',str(base),'--work-dir',str(network/'work'),'--logs-dir',str(network/'logs')],timeout=300)
+    folder=base/'companions';folder.mkdir(exist_ok=True)
+    snippet=folder/'jianwei-media.caddy'
+    snippet.write_text('https://'+domain+' {\n tls /etc/letsencrypt/live/jw-'+domain+'/fullchain.pem /etc/letsencrypt/live/jw-'+domain+'/privkey.pem\n reverse_proxy 127.0.0.1:13100\n}\n')
+    ingress=network/'Caddyfile';old=ingress.read_text();line='import /etc/letsencrypt/companions/*.caddy'
+    if line not in old:ingress.write_text(old+'\n'+line+'\n')
+    run(['docker','exec','emby-cloud-edge-1','caddy','validate','--config','/etc/caddy/Caddyfile'])
+    run(['docker','exec','emby-cloud-edge-1','caddy','reload','--config','/etc/caddy/Caddyfile'])
+    env=environ();env['JW_ORIGINS']='https://'+domain+',http://127.0.0.1:13100,http://localhost:13100';saveenv(env);dc('up','-d','--no-deps','api')
+    write('domain.json',{'domain':domain,'email':email,'accept_terms':True,'status':'enabled'})
+    return {'message':'域名证书已配置'}
+def disable():
+    p=LEGACY/'runtime/network/letsencrypt/companions/jianwei-media.caddy'
+    if p.exists():p.rename(p.with_suffix('.disabled'))
+    run(['docker','exec','emby-cloud-edge-1','caddy','reload','--config','/etc/caddy/Caddyfile'])
+    write('domain.json',read('domain.json')|{'status':'disabled'})
+    return {'message':'公开入口已关闭，数据与证书保留'}
+def execute(action,body):
+    if action=='status':return read('status.json',{'phase':'idle'})|{'domain':read('domain.json')}
+    if action=='check':return check()
+    if action=='credentials':write('github.json',{'token':body.get('token','')});return {'message':'只读仓库凭据已保存'}
+    if action=='backup':return backup()
+    if action=='upgrade':return upgrade(body)
+    if action=='rollback':return rollback()
+    if action=='domain_apply':return certificate(body)
+    if action=='domain_disable':return disable()
+    if action=='certificate_renew':return certificate({},True)
+    if action=='certificate_delete':
+        domain=read('domain.json')
+        if domain.get('status')!='disabled' or body.get('confirm_domain')!=domain.get('domain'):raise ValueError('请先关闭入口并确认要删除的域名')
+        run(['certbot','delete','--non-interactive','--cert-name','jw-'+domain['domain'],'--config-dir',str(LEGACY/'runtime/network/letsencrypt')]);return {'message':'独立管理域名证书已删除'}
+    raise ValueError('未开放的主机操作')
+def background(action,body):
+    try:
+        with (STATE/'maintenance.lock').open('a') as f:
+            fcntl.flock(f,fcntl.LOCK_EX)
+            progress('running',action=action)
+            result=execute(action,body);progress('completed',action=action,result=result)
+    except Exception as e:progress('failed',action=action,error=type(e).__name__)
+    finally:lock.release()
+
+def submit(action,body):
+    if not lock.acquire(blocking=False):raise ValueError('已有主机任务')
+    threading.Thread(target=background,args=(action,body),daemon=True).start()
+
+def scheduled():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    last=0;cert_last=0
+    while True:
+        time.sleep(60)
+        if lock.locked():continue
+        try:
+            if time.time()-cert_last>86400 and read('domain.json').get('status')=='enabled':
+                cert_last=time.time();submit('certificate_renew',{});continue
+            if time.time()-last<3600:continue
+            last=time.time()
+            config=json.loads(dc('exec','-T','api','python','-c','import json; from orchestrator import db; print(json.dumps(db.system())); db.close()'))
+            hour=datetime.now(ZoneInfo('Asia/Shanghai')).hour
+            start=int(config.get('maintenance_start',3));end=int(config.get('maintenance_end',5))
+            inside=start<=hour<end if start<end else hour>=start or hour<end
+            if not config.get('auto_update') or not inside:continue
+            release=check()
+            sem=lambda v:tuple(int(x) for x in v.removeprefix('v').split('.'))
+            if sem(release['tag'])>sem(release['current']):submit('upgrade',{'tag':release['tag']})
+        except Exception as e:
+            write('scheduled.json',{'error':type(e).__name__,'at':int(time.time())})
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def do_POST(self):
+        key=(SOCKET.parent/'control.key').read_text().strip()
+        if not hmac.compare_digest(key,self.headers.get('X-Control-Key','')):self.send_error(403);return
+        n=int(self.headers.get('Content-Length','0'))
+        if not 0<n<=16384 or self.path!='/action':self.send_error(400);return
+        try:
+            data=json.loads(self.rfile.read(n));action=data['action'];body=data.get('body',{})
+            if action in ('status','check','credentials'):result=execute(action,body)
+            else:
+                submit(action,body);result={'phase':'queued','message':'操作已提交，请稍后刷新状态'}
+            raw=json.dumps(result).encode();self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+        except Exception:self.send_error(400,'Operation rejected')
+class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):daemon_threads=True
+def install():
+    if ROOT!=pathlib.Path(__file__).resolve().parents[1]:raise ValueError('请将完整发布包放入安装目录后执行')
+    STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
+    if not (ROOT/'.env').exists():
+        run(['docker','pull','postgres:17-alpine']);image=run(['docker','image','inspect','postgres:17-alpine','--format','{{index .RepoDigests 0}}']).decode().strip()
+        saveenv({'POSTGRES_PASSWORD':secrets.token_hex(24),'POSTGRES_IMAGE':image,'JW_IMAGE':'jianwei-media:'+(ROOT/'VERSION').read_text().strip(),'JW_LIBRARY':str(LEGACY/'runtime/media/jianwei'),'JW_LEGACY_MEDIA':str(LEGACY/'runtime/media')})
+    env=environ()
+    for variable,reference in [('OPENLIST_IMAGE','openlistteam/openlist:v4.2.9'),('QBIT_IMAGE','lscr.io/linuxserver/qbittorrent:5.3.1')]:
+        if variable not in env:
+            run(['docker','pull',reference]);env[variable]=run(['docker','image','inspect',reference,'--format','{{index .RepoDigests 0}}']).decode().strip()
+    env.setdefault('OPENLIST_ADMIN_PASSWORD',secrets.token_urlsafe(32))
+    saveenv(env)
+    for name in ['qbittorrent','data/downloads']:
+        p=ROOT/'runtime'/name;p.mkdir(parents=True,exist_ok=True);os.chown(p,10004,10004);p.chmod(0o700)
+    for p in [ROOT/'runtime/data',LEGACY/'runtime/media/jianwei']:
+        p.mkdir(parents=True,exist_ok=True);os.chown(p,10004,10004)
+    (LEGACY/'runtime/media/jianwei').chmod(0o755)
+    SOCKET.parent.mkdir(exist_ok=True);os.chown(SOCKET.parent,0,10004);SOCKET.parent.chmod(0o750)
+    key=SOCKET.parent/'control.key'
+    if not key.exists():key.write_text(secrets.token_hex(32))
+    os.chown(key,0,10004);key.chmod(0o640)
+    unit='[Unit]\nDescription=Jianwei verified host manager\nAfter=docker.service\n[Service]\nExecStart=/usr/bin/python3 '+str(ROOT/'scripts/manager.py')+' serve\nRestart=on-failure\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n'
+    pathlib.Path('/etc/systemd/system/jianwei-manager.service').write_text(unit)
+    run(['systemctl','daemon-reload']);run(['systemctl','enable','--now','jianwei-manager.service'])
+    dc('up','-d');health();progress('installed',version=(ROOT/'VERSION').read_text().strip())
+if __name__=='__main__':
+    os.umask(0o077)
+    if os.geteuid()!=0:raise SystemExit('Run as root')
+    action=sys.argv[1]
+    if action=='serve':
+        SOCKET.unlink(missing_ok=True)
+        threading.Thread(target=scheduled,daemon=True).start()
+        with Server(str(SOCKET),Handler) as server:
+            os.chown(SOCKET,0,10004);SOCKET.chmod(0o660);server.serve_forever()
+    elif action=='install':install()
+    elif action=='uninstall':
+        disable();dc('down');run(['systemctl','disable','--now','jianwei-manager.service']);print('服务已卸载，数据库、媒体、备份和密钥均保留。')
+    else:print(json.dumps(execute(action,{})))

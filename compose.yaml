@@ -1,0 +1,82 @@
+name: jianwei-media
+x-app: &app
+  image: ${JW_IMAGE:?Set verified image ID}
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: ["/tmp:size=67108864,mode=1777"]
+  pids_limit: 96
+  cpus: 0.75
+  mem_limit: 256m
+  logging: {driver: json-file, options: {max-size: 5m, max-file: '2'}}
+  environment: &env
+    JW_DATABASE_URL: postgresql://jianwei:${POSTGRES_PASSWORD}@database:5432/jianwei
+    JW_DATA: /data
+    JW_ORIGINS: ${JW_ORIGINS:-http://127.0.0.1:13100,http://localhost:13100}
+    TZ: Asia/Shanghai
+  volumes: &volumes
+    - ./runtime/data:/data
+    - ${JW_LIBRARY:-./runtime/library}:/data/library
+    - ${JW_LEGACY_MEDIA:-./runtime/legacy}:/legacy-media:ro
+  networks: [default, media]
+  depends_on:
+    database: {condition: service_healthy}
+services:
+  openlist:
+    image: ${OPENLIST_IMAGE:-openlistteam/openlist:v4.2.9}
+    restart: unless-stopped
+    user: '10004:10004'
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 96
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    environment: {TZ: Asia/Shanghai, UMASK: '077', OPENLIST_ADMIN_PASSWORD: '${OPENLIST_ADMIN_PASSWORD}'}
+    tmpfs: ["/opt/openlist/data:size=134217728,uid=10004,gid=10004,mode=0700"]
+    ports: [127.0.0.1:13102:5244]
+    logging: {driver: json-file, options: {max-size: 5m, max-file: '2'}}
+  downloader:
+    image: ${QBIT_IMAGE:-lscr.io/linuxserver/qbittorrent:latest}
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.75
+    pids_limit: 160
+    environment: {PUID: '10004', PGID: '10004', TZ: Asia/Shanghai, WEBUI_PORT: '8080', TORRENTING_PORT: '10688'}
+    volumes:
+      - ./runtime/qbittorrent:/config
+      - ./runtime/data/downloads:/data/downloads
+    ports: [127.0.0.1:13101:8080]
+    logging: {driver: json-file, options: {max-size: 5m, max-file: '2'}}
+  database:
+    image: ${POSTGRES_IMAGE:?Set pinned PostgreSQL image}
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 96
+    environment: {POSTGRES_USER: jianwei, POSTGRES_DB: jianwei, POSTGRES_PASSWORD: '${POSTGRES_PASSWORD}'}
+    command: [postgres, -c, shared_buffers=48MB, -c, max_connections=60, -c, work_mem=2MB]
+    volumes: [./runtime/postgres:/var/lib/postgresql/data]
+    healthcheck: {test: [CMD-SHELL, pg_isready -U jianwei -d jianwei], interval: 5s, timeout: 3s, retries: 20}
+  api:
+    <<: *app
+    ports: [127.0.0.1:13100:8080]
+    volumes:
+      - ./runtime/data:/data
+      - ${JW_LIBRARY:-./runtime/library}:/data/library
+      - ${JW_LEGACY_MEDIA:-./runtime/legacy}:/legacy-media:ro
+      - /run/jianwei:/run/jianwei:ro
+    healthcheck: {test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"], interval: 20s, timeout: 5s, retries: 6}
+  worker:
+    <<: *app
+    command: [python, -m, orchestrator.indexer]
+  scheduler:
+    <<: *app
+    command: [uvicorn, 'orchestrator.gateway:app', --host, 0.0.0.0, --port, '8090', --no-access-log]
+    networks:
+      default: {}
+      media: {aliases: [jianwei-scheduler]}
+networks:
+  media:
+    external: true
+    name: ${JW_MEDIA_NETWORK:-emby-cloud_default}

@@ -1,0 +1,64 @@
+import json
+import atexit
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+from . import config
+
+_pool = None
+_lock = threading.Lock()
+
+def close():
+    global _pool
+    with _lock:
+        if _pool is not None:
+            _pool.close()
+            _pool = None
+
+atexit.register(close)
+
+def pool():
+    global _pool
+    with _lock:
+        if _pool is None:
+            _pool = ConnectionPool(config.DSN, min_size=1, max_size=12, timeout=8,
+                                   kwargs={'row_factory': dict_row}, open=True)
+    return _pool
+
+@contextmanager
+def tx():
+    with pool().connection() as conn:
+        with conn.transaction():
+            yield conn
+
+def migrate():
+    with tx() as c:
+        c.execute('SELECT pg_advisory_xact_lock(67922101)')
+        c.execute(Path(__file__).with_name('schema.sql').read_text(encoding='utf-8'))
+
+def setting(name, default=None):
+    with tx() as c:
+        row = c.execute('SELECT value FROM settings WHERE key=%s', (name,)).fetchone()
+    return row['value'] if row else default
+
+def save_setting(name, value):
+    with tx() as c:
+        c.execute('INSERT INTO settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()', (name, Jsonb(value)))
+
+def audit(category, message, entity='', details=None, conn=None):
+    args = (category, str(entity), message[:500], Jsonb(details or {}))
+    if conn:
+        conn.execute('INSERT INTO audit(category,entity,message,details) VALUES(%s,%s,%s,%s)', args)
+    else:
+        with tx() as c:
+            c.execute('INSERT INTO audit(category,entity,message,details) VALUES(%s,%s,%s,%s)', args)
+
+def system():
+    return config.DEFAULT_SYSTEM | setting('system', {})
+
+def connectors(kind=None, enabled=True):
+    with tx() as c:
+        return c.execute('SELECT * FROM connectors WHERE (%s::text IS NULL OR kind=%s) AND (NOT %s OR enabled) ORDER BY name', (kind, kind, enabled)).fetchall()

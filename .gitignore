@@ -1,0 +1,12 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+runtime/
+backups/
+dist/
+*.log
+.coverage
+*.key
+*.pem

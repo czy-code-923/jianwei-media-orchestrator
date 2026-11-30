@@ -1,0 +1,368 @@
+import json
+import random
+import shutil
+import socket
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from psycopg.types.json import Jsonb
+from . import config, db, media
+from .adapters import adapter, UpstreamError, Deferred, OpenList
+from .security import local_path, redacted_error, safe_name, seal
+
+TERMINAL={'completed','failed','cancelled','blocked'}
+STAGE={'searching':'searching','downloading':'downloading','uploading':'importing','verifying':'importing','importing':'importing','completed':'completed','failed':'failed'}
+LABEL={'searching':'正在检索本地库与多源资源','downloading':'下载中，保留保种源','uploading':'待上传 / 上传中','verifying':'校验中，尚未删除本地','importing':'元数据整理与增量入库','completed':'已核实 Emby 入库','failed':'任务失败，请查看媒体管家'}
+
+def create_job(title, identity, policy=None, conn=None):
+    if not identity.get('media_id') or identity.get('source') not in ('tmdb','tvdb'):
+        raise ValueError('需要确认 TMDB/TVDB 编号')
+    if identity.get('media_type') not in ('movie','tv','series'):
+        raise ValueError('媒体类型必须是 movie 或 tv')
+    ident=dict(identity)
+    ident['media_type']='movie' if ident['media_type']=='movie' else 'tv'
+    if ident['media_type']=='tv':
+        ident['season']=int(ident.get('season') or 1)
+        if not 1<=ident['season']<=1000:
+            raise ValueError('季数超出范围')
+        if ident.get('episode') is not None:
+            ident['episode']=int(ident['episode'])
+            if not 1<=ident['episode']<=10000:
+                raise ValueError('集数超出范围')
+    key=media.asset_key(ident)
+    def save(c):
+        c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(key,))
+        old=c.execute('SELECT * FROM jobs WHERE asset_key=%s ORDER BY generation DESC LIMIT 1',(key,)).fetchone()
+        if old and old['state'] not in ('failed','cancelled'):
+            return old
+        ident_id=uuid.uuid4()
+        generation=old['generation']+1 if old else 1
+        p=config.DEFAULT_POLICY | db.setting('policy',{}) | (policy or {})
+        return c.execute('INSERT INTO jobs(id,asset_key,generation,title,identity,policy) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *',
+                         (ident_id,key,generation,title[:250],Jsonb(ident),Jsonb(p))).fetchone()
+    if conn:
+        return save(conn)
+    with db.tx() as c:
+        return save(c)
+
+def emit(c, job, state, progress, note):
+    if state not in STAGE:
+        return
+    for request in c.execute("SELECT * FROM requests WHERE job_id=%s AND status IN ('accepted','downloading') FOR UPDATE",(job['id'],)).fetchall():
+        seq=request['sequence']+1
+        payload={'job_id':str(job['id']),'event_id':str(uuid.uuid4()),'sequence':seq,'stage':STAGE[state],
+                 'progress':progress,'note':note[:1500],'media_item_id':job['context'].get('emby_id','')}
+        c.execute('INSERT INTO outbox(id,require_key,job_id,sequence,payload) VALUES(%s,%s,%s,%s,%s)',
+                   (uuid.UUID(payload['event_id']),request['require_key'],job['id'],seq,Jsonb(payload)))
+        c.execute('UPDATE requests SET sequence=%s WHERE require_key=%s',(seq,request['require_key']))
+
+def transition(job, state, progress, context=None, wait=1):
+    job['context']=context if context is not None else job['context']
+    with db.tx() as c:
+        fresh=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
+        if fresh['cancel_requested'] or fresh['lease_owner']!=job.get('lease_owner'):
+            raise Deferred('任务已取消或租约已移交',retry_after=30)
+        c.execute("UPDATE jobs SET state=%s,progress=%s,context=%s,attempt=0,last_error='',next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(state,progress,Jsonb(job['context']),wait,job['id']))
+        emit(c,job,state,progress,LABEL.get(state,state))
+        db.audit('task',LABEL.get(state,state),job['id'],{'state':state,'progress':progress},conn=c)
+
+def claim(owner):
+    with db.tx() as c:
+        row=c.execute("SELECT * FROM jobs WHERE state NOT IN ('completed','failed','cancelled','blocked') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
+        if not row:
+            return None
+        return c.execute("UPDATE jobs SET lease_owner=%s,lease_until=now()+interval '120 seconds' WHERE id=%s RETURNING *",(owner,row['id'])).fetchone()
+
+def heartbeat(job, stop):
+    while not stop.wait(25):
+        try:
+            with db.tx() as c:
+                c.execute("UPDATE jobs SET lease_until=now()+interval '120 seconds' WHERE id=%s AND lease_owner=%s",(job['id'],job['lease_owner']))
+        except Exception:
+            pass  # 租约失效后 transition 会再次验证所有权。
+
+def step(job):
+    if job['cancel_requested']:
+        with db.tx() as c:
+            c.execute("UPDATE jobs SET state='cancelled',updated_at=now() WHERE id=%s",(job['id'],))
+        return
+    identity=job['identity']
+    ctx=job['context']
+    emby_rows=db.connectors('emby')
+    if not emby_rows:
+        raise UpstreamError('请先配置 Emby 连接',permanent=True)
+    emby=adapter(emby_rows[0])
+    if job['state']=='searching':
+        found=emby.find(identity)
+        # 电影已有时验证实际文件或已核实的资源映射，避免幽灵条目被报为完成。
+        if (identity['media_type']=='movie' or identity.get('episode')) and found:
+            item=found[0]
+            path=item.get('Path','')
+            mapped=False
+            with db.tx() as c:
+                mapped=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND available AND verified_at IS NOT NULL LIMIT 1',(str(item['Id']),)).fetchone()
+            local=Path('/legacy-media')/path.removeprefix('/media/') if path.startswith('/media/') else None
+            if mapped or (local and local.is_file() and local.suffix.lower() in media.VIDEO and local.stat().st_size>0):
+                parent=emby.find(identity | {'episode':None}) if identity.get('episode') else found
+                ctx['emby_id']=str(parent[0]['Id']) if parent else str(item['Id'])
+                transition(job,'completed',100,ctx)
+                return
+        meta=media.metadata(identity,job['title'])
+        ctx['expected']=sorted(media.expected_episodes(meta,identity))
+        if identity['media_type']=='tv' and not ctx['expected']:
+            raise UpstreamError('缺少完整季集资料，需指定单集或补全资料',permanent=True)
+        with db.tx() as c:
+            existing=c.execute("SELECT * FROM resources WHERE available AND identity->>'source'=%s AND identity->>'media_id'=%s AND identity->>'media_type'=%s ORDER BY verified_at DESC NULLS LAST",(identity['source'],str(identity['media_id']),identity['media_type'])).fetchall()
+        if existing:
+            chosen=[]
+            for resource in existing:
+                ep=media.episode_number(Path(resource['path']).name)
+                if identity['media_type']=='tv' and (not ep or ep[0]!=identity['season']):
+                    continue
+                if identity.get('episode') and media.episode_number(Path(resource['path']).name)!=(identity['season'],identity['episode']):
+                    continue
+                if resource['connector_id']:
+                    row=next((x for x in db.connectors('openlist') if x['id']==resource['connector_id']),None)
+                    if row:
+                        info=OpenList(row).stat(resource['path'])
+                        if int(info.get('size',-1))==resource['size']:
+                            chosen.append(resource_entry(resource))
+                else:
+                    p=local_path(resource['path'],[config.ROOT/'downloads',config.ROOT/'library'])
+                    if p.stat().st_size==resource['size']:
+                        chosen.append(resource_entry(resource))
+            chosen=select_files(chosen,identity,ctx['expected'],job['policy'].get('quality','1080p'))
+            if chosen and coverage(chosen,identity,ctx['expected']):
+                ctx['files']=chosen
+                transition(job,'verifying',70,ctx)
+                return
+        if ctx.get('manual_files'):
+            ctx['files']=ctx['manual_files']
+            transition(job,'uploading' if job['policy']['mode']=='upload_then_delete' else 'verifying',60,ctx)
+            return
+        titles=[job['title'],meta.get('original_title',''),meta.get('original_name',''),meta.get('_title','')]
+        candidates=[]
+        for row in db.connectors():
+            if row['kind'] not in ('mteam','torznab'):
+                continue
+            try:
+                candidates.extend(x for x in adapter(row).search(identity,job['title']) if media.matches(x,identity,titles))
+            except UpstreamError as e:
+                db.audit('source_error',redacted_error(e),row['id'])
+                continue
+        candidates=[x for x in candidates if 0<x['size']<=float(job['policy']['max_size_gb'])*1024**3 and x['seeders']>0]
+        if not candidates:
+            raise UpstreamError('未找到身份、季集和容量均符合条件的资源',retry_after=21600)
+        desired=job['policy'].get('quality','1080p')
+        candidates.sort(key=lambda x:(media.quality(x['title'])['resolution']==desired,x['seeders'],-x['size']),reverse=True)
+        ctx['candidate']=candidates[0]
+        if job['policy']['mode']=='cloud_direct':
+            raise UpstreamError('直存网盘需驱动提供官方转存/离线下载能力；当前候选为种子，未降级到本地下载',permanent=True)
+        transition(job,'downloading',10,ctx)
+    elif job['state']=='downloading':
+        qb_rows=db.connectors('qbittorrent')
+        if not qb_rows:
+            raise UpstreamError('尚未配置下载器',permanent=True)
+        qb=adapter(qb_rows[0])
+        tag='jw-'+str(job['id'])
+        torrents=qb.find(tag)
+        if not torrents:
+            all_active=qb.api('GET','torrents/info',params={'filter':'downloading'}).json()
+            if len(all_active)>=int(job['policy'].get('max_active',2)):
+                raise Deferred('下载并发达到预算，等待空闲槽位',retry_after=60)
+            free=shutil.disk_usage(config.ROOT).free
+            needed=job['context']['candidate']['size']
+            if free-needed<float(job['policy']['min_free_gb'])*1024**3:
+                raise Deferred('磁盘低水位，下载调度已背压',retry_after=600)
+            row=next(x for x in db.connectors() if str(x['id'])==ctx['candidate']['source'])
+            torrent=adapter(row).torrent(ctx['candidate'])
+            directory=config.ROOT/'downloads'/str(job['id'])
+            directory.mkdir(parents=True,exist_ok=True)
+            qb.add(torrent,tag,str(directory),int(job['policy'].get('download_limit_kib',4096)))
+            transition(job,'downloading',10,ctx,30)
+            return
+        tor=torrents[0]
+        if float(tor.get('progress',0))>=1 and not (config.DEFAULT_POLICY | db.setting('policy',{})).get('seed_enabled',True) and tor.get('state') not in ('stoppedUP','pausedUP'):
+            qb.stop(tor['hash'])
+        if tor.get('state') in ('error','missingFiles'):
+            raise UpstreamError('下载器报告文件丢失或磁盘错误')
+        if float(tor.get('progress',0))<1:
+            transition(job,'downloading',min(55,10+int(float(tor.get('progress',0))*45)),ctx,60)
+            return
+        files=[]
+        for f in qb.files(tor['hash']):
+            if Path(f['name']).suffix.lower() not in media.VIDEO or float(f.get('progress',0))<1:
+                continue
+            p=local_path(str(config.ROOT/'downloads'/str(job['id'])/f['name']),[config.ROOT/'downloads'/str(job['id'])])
+            if p.stat().st_size!=int(f['size']) or time.time()-p.stat().st_mtime<30:
+                raise Deferred('文件尚未稳定落盘',retry_after=60)
+            files.append({'path':str(p),'name':p.name,'size':p.stat().st_size,'seeding':True})
+        files=select_files(files,identity,ctx['expected'],job['policy'].get('quality','1080p'))
+        if not coverage(files,identity,ctx['expected']):
+            raise UpstreamError('种子文件未覆盖请求的全部季集，需人工确认',permanent=True)
+        ctx['files']=files
+        ctx['seeding']=True
+        transition(job,'uploading' if job['policy']['mode']=='upload_then_delete' else 'verifying',60,ctx)
+    elif job['state']=='uploading':
+        accounts=[x for x in db.connectors('openlist') if str(x['id']) in job['policy'].get('account_ids',[])]
+        if not accounts:
+            raise UpstreamError('存储策略未选择可写网盘账号',permanent=True)
+        uploaded=ctx.setdefault('uploaded',[])
+        for f in ctx['files']:
+            if any(x.get('source')==f['path'] for x in uploaded):
+                continue
+            row=accounts[len(uploaded)%len(accounts)]
+            cloud=OpenList(row)
+            p=local_path(f['path'],[config.ROOT/'downloads',config.ROOT/'staging'])
+            staging=config.ROOT/'staging'/str(job['id'])/p.name
+            staging.parent.mkdir(parents=True,exist_ok=True)
+            if not staging.exists():
+                if shutil.disk_usage(config.ROOT).free-p.stat().st_size<float(job['policy']['min_free_gb'])*1024**3:
+                    raise Deferred('暂存空间不足，保留下载源',retry_after=600)
+                shutil.copyfile(p,staging)
+            remote=row['config'].get('root','/').rstrip('/')+'/'+safe_name(job['title'])+'/'+safe_name(p.name)
+            try:
+                info=cloud.stat(remote)
+            except UpstreamError as e:
+                if e.permanent:
+                    raise
+                info={}
+            if not info:
+                cloud.upload(staging,remote)
+                raise Deferred('上传请求已提交，等待远端完成后再校验',retry_after=60)
+            if int(info.get('size',-1))!=p.stat().st_size:
+                raise UpstreamError('远端同名文件大小不同，禁止覆盖或删本地',permanent=True)
+            rid=save_resource(job,row['id'],remote,p.stat().st_size)
+            uploaded.append({'id':str(rid),'connector_id':str(row['id']),'path':remote,'size':p.stat().st_size,
+                             'name':p.name,'source':f['path'],'staging':str(staging)})
+            transition(job,'uploading',65,ctx,10)
+            return
+        ctx['files']=uploaded
+        transition(job,'verifying',75,ctx)
+    elif job['state']=='verifying':
+        for f in ctx['files']:
+            if f.get('connector_id'):
+                row=next(x for x in db.connectors('openlist') if str(x['id'])==f['connector_id'])
+                info=OpenList(row).stat(f['path'])
+                if int(info.get('size',-1))!=f['size']:
+                    raise UpstreamError('网盘校验失败，保留本地文件')
+            else:
+                p=local_path(f['path'],[config.ROOT/'downloads',config.ROOT/'library',config.ROOT/'staging'])
+                if p.stat().st_size!=f['size'] or time.time()-p.stat().st_mtime<30:
+                    raise Deferred('文件未稳定落盘',retry_after=60)
+            f['id']=str(save_resource(job,f.get('connector_id'),f['path'],f['size']))
+        if not coverage(ctx['files'],identity,ctx['expected']):
+            raise UpstreamError('资源覆盖不完整，未标记完成',permanent=True)
+        transition(job,'importing',80,ctx)
+    elif job['state']=='importing':
+        meta=media.metadata(identity,job['title'])
+        if not ctx.get('organized'):
+            ctx['organized']=media.organize(job,ctx['files'],meta)
+            emby.changed([x.replace(str(config.ROOT/'library'),'/media/jianwei') for x in ctx['organized']])
+            transition(job,'importing',90,ctx,30)
+            return
+        found=emby.find(identity)
+        if not found:
+            raise Deferred('等待 Emby 增量识别',retry_after=60)
+        parent=found[0]
+        if identity['media_type']=='tv':
+            if identity.get('episode'):
+                mapped=found
+                # 回调核实资料源时使用父剧 ID；子集映射保留原生单集 ID。
+                series=emby.find(identity | {'episode':None})
+                parent=series[0] if series else parent
+            else:
+                episodes=emby.api('GET','/Shows/'+str(parent['Id'])+'/Episodes',params={'Season':int(identity.get('season') or 1),'Fields':'Path,ProviderIds','Limit':1000}).json().get('Items',[])
+                present={int(x.get('IndexNumber',0)) for x in episodes}
+                if not set(ctx['expected']).issubset(present):
+                    raise Deferred('Emby 尚未识别全部目标集数',retry_after=120)
+                mapped=episodes
+        else:
+            mapped=found
+        with db.tx() as c:
+            for f in ctx['files']:
+                match=next((x for x in mapped if Path(x.get('Path','')).stem==Path(f['name']).stem),None)
+                if match:
+                    c.execute('UPDATE resources SET emby_item_id=%s,mapping_version=mapping_version+1 WHERE id=%s',(str(match['Id']),f['id']))
+        ctx['emby_id']=str(parent['Id'])
+        if job['policy'].get('delete_after_upload') and job['policy']['mode']=='upload_then_delete':
+            for f in ctx['files']:
+                if f.get('staging') and Path(f['staging']).exists():
+                    row=next(x for x in db.connectors('openlist') if str(x['id'])==f['connector_id'])
+                    media.cleanup(job,f['staging'],f['path'],f['id'],OpenList(row))
+        transition(job,'completed',100,ctx)
+
+def select_files(files,identity,expected,quality):
+    ordered=sorted(files,key=lambda f:(media.quality(f['name'])['resolution']==quality,f['size']),reverse=True)
+    if identity['media_type']=='movie':
+        return ordered[:1]
+    picked={}
+    for f in ordered:
+        ep=media.episode_number(f['name'])
+        if ep and ep[0]==identity['season'] and ep[1] in expected:
+            picked.setdefault(ep[1],f)
+    return list(picked.values())
+
+def stop_seeding_if_disabled():
+    if (config.DEFAULT_POLICY | db.setting('policy',{})).get('seed_enabled',True):
+        return
+    for row in db.connectors('qbittorrent'):
+        qb=adapter(row)
+        items=qb.api('GET','torrents/info',params={'filter':'completed'}).json()
+        for item in items:
+            tags={x.strip() for x in item.get('tags','').split(',')}
+            if not any(x.startswith('jw-') for x in tags) or item.get('state') in ('stoppedUP','pausedUP'):
+                continue
+            qb.stop(item['hash'])
+            db.audit('seeding','已按后台开关停止本系统已完成任务的保种；文件保留',row['id'])
+
+def coverage(files, identity, expected):
+    if identity['media_type']=='movie':
+        return bool(files)
+    return set(expected).issubset({ep[1] for f in files if (ep:=media.episode_number(f['name'])) and ep[0]==int(identity.get('season') or 1)})
+
+def resource_entry(r):
+    return {'id':str(r['id']),'connector_id':str(r['connector_id']) if r['connector_id'] else None,'path':r['path'],'size':r['size'],'name':Path(r['path']).name}
+
+def save_resource(job, connector_id, path, size):
+    with db.tx() as c:
+        old=c.execute('SELECT id FROM resources WHERE connector_id IS NOT DISTINCT FROM %s::uuid AND path=%s',(connector_id,path)).fetchone()
+        if old:
+            c.execute('UPDATE resources SET asset_key=%s,identity=%s,labels=%s,size=%s,available=true,missing_since=NULL,verified_at=now(),mapping_version=mapping_version+1,updated_at=now() WHERE id=%s',
+                      (job['asset_key'],Jsonb(job['identity']),Jsonb(media.quality(path)),size,old['id']))
+            return old['id']
+        rid=uuid.uuid4()
+        c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,verified_at) VALUES(%s,%s,%s,%s,%s,%s,%s,now())',
+                  (rid,job['asset_key'],connector_id,path,size,Jsonb(job['identity']),Jsonb(media.quality(path))))
+        return rid
+
+def work_once(owner):
+    job=claim(owner)
+    if not job:
+        return False
+    stop=threading.Event()
+    thread=threading.Thread(target=heartbeat,args=(job,stop),daemon=True)
+    thread.start()
+    try:
+        step(job)
+    except Exception as e:
+        permanent=isinstance(e,UpstreamError) and e.permanent
+        attempt=job['attempt']+(0 if isinstance(e,Deferred) else 1)
+        failed=attempt>=job['max_attempts']
+        state='failed' if failed else 'blocked' if permanent else job['state']
+        job['context']['_resume_state']=job['state']
+        delay=max(getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))+random.randint(0,15)
+        msg=redacted_error(e)
+        with db.tx() as c:
+            c.execute("UPDATE jobs SET state=%s,last_error=%s,attempt=%s,next_run=now()+%s*interval '1 second',context=%s,updated_at=now() WHERE id=%s AND lease_owner=%s",(state,msg,attempt,delay,Jsonb(job['context']),job['id'],owner))
+            if failed:
+                emit(c,job,'failed',job['progress'],msg)
+            db.audit('task_error',msg,job['id'],{'state':state,'attempt':attempt},conn=c)
+    finally:
+        stop.set()
+        thread.join(timeout=1)
+        with db.tx() as c:
+            c.execute('UPDATE jobs SET lease_owner=NULL,lease_until=NULL WHERE id=%s AND lease_owner=%s',(job['id'],owner))
+    return True

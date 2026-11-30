@@ -1,0 +1,296 @@
+"""上游适配器：能力来自接口契约，连接成功不等于真实传输已验收。"""
+import io
+import json
+import posixpath
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from contextlib import contextmanager
+from urllib.parse import quote, urlsplit
+
+import httpx
+from psycopg.types.json import Jsonb
+from . import db
+from .security import cloud_path, endpoint, unseal
+
+class UpstreamError(RuntimeError):
+    def __init__(self, message, status=0, retry_after=60, permanent=False):
+        super().__init__(message)
+        self.safe_message, self.status, self.retry_after, self.permanent = message, status, retry_after, permanent
+
+class Deferred(UpstreamError):
+    pass
+
+CAPABILITIES = {
+ 'mteam': {'search': True, 'torrent': True, 'instant_transfer': False},
+ 'torznab': {'search': True, 'torrent': True},
+ 'openlist': {'list': True, 'upload': True, 'copy': True, 'download_link': True,
+              'delta': False, 'resumable_upload': False, 'instant_transfer': False},
+ 'qbittorrent': {'torrent': True, 'resume_download': True, 'seeding': True},
+ 'emby': {'index': True, 'targeted_refresh': True},
+ 'tmdb': {'metadata': True, 'language': 'zh-CN'},
+ 'tvdb': {'metadata': True, 'language': 'zho'},
+ 'twilight': {'requests': True, 'events': True},
+}
+
+@contextmanager
+def account_slot(row, scope='api'):
+    lease = uuid.uuid4()
+    cfg = row['config']
+    for trial in range(4):
+        wait=0
+        with db.tx() as c:
+            live = c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE', (row['id'],)).fetchone()
+            if not live or not live['enabled']:
+                raise UpstreamError('账号未启用', permanent=True)
+            flags = c.execute('SELECT extract(epoch FROM (%s-now())) AS delay, now()<%s AS open', (live['next_allowed'], live['circuit_until'])).fetchone()
+            if flags['open']:
+                raise Deferred('账号正在熔断，等待恢复或重新测试', retry_after=120)
+            wait=max(0,float(flags['delay']))
+            if wait>30:
+                raise Deferred('账号正在限速退避',retry_after=int(wait)+1)
+            if wait<=0:
+                active = c.execute('SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND expires_at>now()', (row['id'],)).fetchone()['n']
+                if active >= int(cfg.get('concurrency', 1)):
+                    raise Deferred('账号并发已满', retry_after=20)
+                c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,%s,now()+interval '20 minutes')", (lease, row['id'], scope))
+                c.execute("UPDATE connectors SET next_allowed=now()+%s*interval '1 second' WHERE id=%s", (max(1, int(cfg.get('interval_seconds', 5))), row['id']))
+                break
+        time.sleep(wait+0.05)
+    else:
+        raise Deferred('账号限速队列繁忙',retry_after=30)
+    started = time.monotonic()
+    try:
+        yield
+    except UpstreamError as e:
+        with db.tx() as c:
+            c.execute("UPDATE connectors SET failures=failures+1, circuit_until=CASE WHEN %s THEN now()+interval '365 days' WHEN failures>=2 OR %s=429 THEN now()+%s*interval '1 second' ELSE circuit_until END,health=%s WHERE id=%s",
+                      (e.permanent, e.status, min(86400, max(60, e.retry_after)), Jsonb({'status': e.status, 'message': e.safe_message}), row['id']))
+        db.audit('upstream', e.safe_message, row['id'], {'status': e.status})
+        raise
+    else:
+        with db.tx() as c:
+            c.execute('UPDATE connectors SET failures=0,circuit_until=NULL,health=%s WHERE id=%s',
+                      (Jsonb({'ok': True, 'latency_ms': round((time.monotonic()-started)*1000)}), row['id']))
+    finally:
+        with db.tx() as c:
+            c.execute('DELETE FROM account_leases WHERE id=%s', (lease,))
+
+class Adapter:
+    def __init__(self, row):
+        self.row, self.cfg, self.secret = row, row['config'], unseal(row['secret'])
+        self.base = endpoint(self.cfg['url'], bool(self.cfg.get('allow_private')))
+        self.host = urlsplit(self.base).hostname
+
+    def request(self, method, path, **kwargs):
+        url = path if path.startswith(('https://', 'http://')) else self.base + path
+        endpoint(url, bool(self.cfg.get('allow_private')), {self.host})
+        with account_slot(self.row), httpx.Client(timeout=httpx.Timeout(45, read=900), follow_redirects=False, trust_env=False) as client:
+            try:
+                r = client.request(method, url, **kwargs)
+            except httpx.HTTPError as e:
+                raise UpstreamError('上游连接失败') from e
+            if r.status_code >= 400:
+                delay = r.headers.get('Retry-After', '120')
+                if r.status_code==409:
+                    raise UpstreamError('远端状态冲突，等待重新对账',409,60)
+                raise UpstreamError('上游拒绝请求，请检查账号权限或稍后重试', r.status_code,
+                                    int(delay) if delay.isdigit() else 120, r.status_code in (401, 403))
+            if 300 <= r.status_code < 400:
+                raise UpstreamError('上游返回重定向，请配置最终接口地址', r.status_code, permanent=True)
+            return r
+
+    def json(self, method, path, **kwargs):
+        try:
+            return self.request(method, path, **kwargs).json()
+        except ValueError as e:
+            raise UpstreamError('上游返回非 JSON 数据，请检查接口地址') from e
+
+class OpenList(Adapter):
+    def call(self, operation, body):
+        data = self.json('POST', '/api/fs/'+operation, json=body, headers={'Authorization': self.secret.get('token', '')})
+        if data.get('code') != 200:
+            code = int(data.get('code', 500))
+            raise UpstreamError('网盘操作失败，请在账号页检查授权与目录权限', code, permanent=code in (401,403))
+        return data.get('data')
+
+    def path(self, path):
+        return cloud_path(path, self.cfg.get('root', '/'))
+
+    def test(self):
+        result = self.list(self.cfg.get('root', '/'), 1)
+        return {'ok': True, 'entries': len(result.get('content') or []), 'capabilities': CAPABILITIES['openlist']}
+
+    def list(self, path, page=1):
+        return self.call('list', {'path': self.path(path), 'password': self.secret.get('path_password',''),
+                                 'page': page, 'per_page': 100, 'refresh': False}) or {}
+
+    def stat(self, path):
+        return self.call('get', {'path': self.path(path), 'password': self.secret.get('path_password','')}) or {}
+
+    def link(self, path, ua):
+        data = self.json('POST', '/api/fs/get', json={'path': self.path(path), 'password': self.secret.get('path_password','')},
+                         headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua})
+        if data.get('code') != 200:
+            raise UpstreamError('无法取得网盘直链', int(data.get('code',500)))
+        result = data.get('data') or {}
+        url = result.get('raw_url', '')
+        if not url:
+            raise UpstreamError('驱动未提供直链')
+        endpoint(url)
+        # 需要 Cookie/Authorization 的链接不能给客户端发一个伪成功 302。
+        if result.get('header'):
+            raise UpstreamError('驱动直链需要额外请求头，当前不能安全 302', permanent=True)
+        return url
+
+    def upload(self, source, remote):
+        size = source.stat().st_size
+        with source.open('rb') as f:
+            result = self.request('PUT', '/api/fs/put', content=f,
+                headers={'Authorization': self.secret.get('token',''), 'File-Path': quote(self.path(remote), safe=''),
+                         'As-Task': 'false', 'Content-Length': str(size), 'Content-Type': 'application/octet-stream'}).json()
+        if result.get('code') != 200:
+            raise UpstreamError('网盘上传未完成')
+        return result
+
+    def copy(self, source, destination):
+        return self.call('copy', {'src_dir': posixpath.dirname(self.path(source)),
+                                 'dst_dir': self.path(destination), 'names': [posixpath.basename(source)]})
+
+class MTeam(Adapter):
+    def call(self, path, body=None, form=None):
+        result = self.json('POST', path, json=body, data=form, headers={'x-api-key': self.secret.get('token','')})
+        if str(result.get('code')) not in ('0', 'SUCCESS', '200'):
+            raise UpstreamError('馒头接口未授权或参数不被接受，请检查 API 地址和令牌', permanent=True)
+        return result.get('data')
+
+    def test(self):
+        self.call('/api/member/profile')
+        return {'ok': True, 'capabilities': CAPABILITIES['mteam']}
+
+    def search(self, identity, title):
+        body = {'mode': 'normal', 'keyword': title, 'pageNumber': 1, 'pageSize': 50, 'visible': 1}
+        data = self.call('/api/torrent/search', body) or {}
+        return [{'id': str(x['id']), 'title': x.get('name',''), 'size': int(x.get('size',0)),
+                 'seeders': int((x.get('status') or {}).get('seeders',0)),
+                 'imdb': x.get('imdb',''), 'source': str(self.row['id']), 'kind': 'torrent'} for x in data.get('data', [])]
+
+    def torrent(self, candidate):
+        url = self.call('/api/torrent/genDlToken', form={'id': candidate['id']})
+        if not isinstance(url, str):
+            raise UpstreamError('馒头未返回种子链接')
+        # 令牌只发送到该站 API 主机。重定向不携带 x-api-key。
+        return self.request('GET', url).content
+
+class Torznab(Adapter):
+    def api_url(self):
+        return self.base if self.base.endswith('/api') else self.base+'/api'
+
+    def test(self):
+        r = self.request('GET', self.api_url(), params={'t':'caps','apikey':self.secret.get('token','')})
+        root=ET.fromstring(r.content)
+        if root.tag!='caps':
+            raise UpstreamError('Torznab 未返回能力声明，请检查站点路径与 API Key',permanent=True)
+        return {'ok':True,'capabilities':CAPABILITIES['torznab']}
+
+    def search(self, identity, title):
+        r = self.request('GET', self.api_url(), params={'t':'search','q':title,'apikey':self.secret.get('token',''),'limit':50})
+        root = ET.fromstring(r.content)
+        if root.tag!='rss':
+            raise UpstreamError('Torznab 检索未被接受，请检查索引器状态',permanent=True)
+        rows = []
+        for item in root.findall('.//item')[:50]:
+            attrs = {x.get('name'):x.get('value') for x in item if x.tag.endswith('attr')}
+            enclosure = item.find('enclosure')
+            url = enclosure.get('url','') if enclosure is not None else item.findtext('link','')
+            rows.append({'id':item.findtext('guid',url), 'title':item.findtext('title',''),
+                         'size':int(attrs.get('size', enclosure.get('length',0) if enclosure is not None else 0)),
+                         'seeders':int(attrs.get('seeders',0)), 'source':str(self.row['id']), 'url':url,'kind':'torrent'})
+        return rows
+
+    def torrent(self, candidate):
+        return self.request('GET', candidate['url']).content
+
+class QBittorrent(Adapter):
+    def __init__(self, row):
+        super().__init__(row)
+        self.cookie = ''
+
+    def api(self, method, path, **kwargs):
+        if not self.cookie:
+            r = self.request('POST','/api/v2/auth/login',data={'username':self.secret.get('username',''), 'password':self.secret.get('password','')},headers={'Referer': self.base})
+            if r.status_code not in (200,204) or not r.cookies or (r.status_code==200 and r.text.strip()!='Ok.'):
+                raise UpstreamError('qBittorrent 登录失败', permanent=True)
+            self.cookie = r.headers.get('set-cookie','').split(';')[0]
+        return self.request(method, '/api/v2/'+path, headers={'Cookie':self.cookie, 'Referer':self.base}, **kwargs)
+
+    def test(self):
+        return {'ok':True,'version':self.api('GET','app/version').text,'capabilities':CAPABILITIES['qbittorrent']}
+
+    def find(self, tag):
+        return self.api('GET','torrents/info',params={'tag':tag}).json()
+
+    def add(self, torrent, tag, directory, limit):
+        found = self.find(tag)
+        if found:
+            return found[0]['hash']
+        if len(torrent)>10*1024*1024 or not torrent.startswith(b'd'):
+            raise UpstreamError('下载结果不是有效大小的种子文件', permanent=True)
+        r = self.api('POST','torrents/add', files={'torrents':('resource.torrent',torrent,'application/x-bittorrent')},
+                     data={'savepath':directory,'tags':tag,'autoTMM':'false','dlLimit':str(limit*1024),'paused':'false','stopped':'false'})
+        if r.status_code not in (200,204) or (r.status_code==200 and r.text.strip()!='Ok.'):
+            raise UpstreamError('下载器未接受任务')
+        return ''
+
+    def files(self, torrent_hash):
+        return self.api('GET','torrents/files',params={'hash':torrent_hash}).json()
+
+    def stop(self,torrent_hash):
+        try:
+            self.api('POST','torrents/stop',data={'hashes':torrent_hash})
+        except UpstreamError as e:
+            if e.status!=404:raise
+            self.api('POST','torrents/pause',data={'hashes':torrent_hash})
+
+class Emby(Adapter):
+    def api(self, method, path, **kwargs):
+        return self.request(method,path,headers={'X-Emby-Token':self.secret.get('token','')},**kwargs)
+
+    def test(self):
+        r = self.api('GET','/System/Info').json()
+        return {'ok':True,'version':r.get('Version'),'capabilities':CAPABILITIES['emby']}
+
+    def find(self, identity):
+        provider = identity.get('source','tmdb')
+        kind = 'Movie' if identity.get('media_type') == 'movie' else 'Series'
+        data = self.api('GET','/Items',params={'Recursive':'true','IncludeItemTypes':kind,'AnyProviderIdEquals':provider+'.'+str(identity['media_id']),
+                                              'Fields':'ProviderIds,Path,MediaSources','Limit':20}).json()
+        found=[]
+        for x in data.get('Items',[]):
+            ids={k.lower():str(v) for k,v in x.get('ProviderIds',{}).items()}
+            if ids.get(provider.lower()) != str(identity['media_id']):
+                continue
+            if kind == 'Series' and identity.get('episode'):
+                episodes=self.api('GET','/Shows/'+str(x['Id'])+'/Episodes',params={'Season':int(identity.get('season',1)),'Fields':'ProviderIds,Path','Limit':500}).json()
+                found.extend(e for e in episodes.get('Items',[]) if int(e.get('IndexNumber',0))==int(identity['episode']))
+            else:
+                found.append(x)
+        return found
+
+    def changed(self, paths):
+        self.api('POST','/Library/Media/Updated',json={'Updates':[{'Path':p,'UpdateType':'Created'} for p in paths[:100]]})
+
+class Twilight(Adapter):
+    def api(self, method, path, **kwargs):
+        r = self.request(method,path,headers={'X-API-Key':self.secret.get('token','')},**kwargs)
+        data=r.json()
+        return data.get('data',data)
+
+    def test(self):
+        data=self.api('GET','/api/v2/integrations/media-requests',params={'page':1})
+        return {'ok':True,'protocol':data.get('protocol'),'capabilities':CAPABILITIES['twilight']}
+
+REGISTRY = {'mteam':MTeam,'torznab':Torznab,'openlist':OpenList,'qbittorrent':QBittorrent,'emby':Emby,'twilight':Twilight}
+
+def adapter(row):
+    return REGISTRY[row['kind']](row)

@@ -1,0 +1,195 @@
+import os,time,uuid
+from pathlib import Path
+import pytest
+from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
+from orchestrator import db,config,workflow,media,sync
+from orchestrator.security import seal,unseal,local_path,GuardError,password_hash
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path,monkeypatch):
+    if not os.environ.get('JW_DATABASE_URL') or os.environ.get('JW_TEST_MODE')!='disposable':
+        pytest.skip('requires a disposable PostgreSQL and JW_TEST_MODE=disposable')
+    monkeypatch.setattr(config,'ROOT',tmp_path)
+    import orchestrator.security as sec
+    monkeypatch.setattr(sec,'ROOT',tmp_path)
+    db.migrate()
+    with db.tx() as c:
+        c.execute('TRUNCATE audit,cleanup_receipts,outbox,requests,resources,jobs,subscriptions,index_cursors,account_leases,link_cache,connectors,settings,sessions,rate_limits RESTART IDENTITY CASCADE')
+    (tmp_path/'staging').mkdir();(tmp_path/'downloads').mkdir()
+
+IDENT={'source':'tmdb','media_id':123,'media_type':'movie'}
+
+def test_secrets_and_path_boundaries(tmp_path):
+    cipher=seal({'token':'private-test'})
+    assert 'private-test' not in cipher
+    assert unseal(cipher)['token']=='private-test'
+    source=tmp_path/'downloads'/'x.mp4';source.write_bytes(b'123')
+    assert local_path(source,[tmp_path/'downloads'])==source
+    outside=tmp_path/'outside';outside.write_bytes(b'x')
+    link=tmp_path/'downloads'/'link';link.symlink_to(outside)
+    with pytest.raises(GuardError):local_path(link,[tmp_path/'downloads'])
+    with pytest.raises(GuardError):local_path(outside,[tmp_path/'downloads'])
+
+def test_job_dedup_and_reclaim():
+    a=workflow.create_job('fixture',IDENT)
+    b=workflow.create_job('fixture again',IDENT)
+    assert a['id']==b['id']
+    claim=workflow.claim('one');assert claim['id']==a['id']
+    assert workflow.claim('two') is None
+    with db.tx() as c:c.execute("UPDATE jobs SET lease_until=now()-interval '1 second'")
+    recovered=workflow.claim('two');assert recovered['id']==a['id']
+    with pytest.raises(Exception):workflow.transition(claim,'downloading',10)
+
+def test_transactional_outbox_and_cancel():
+    item={'require_key':'request-1','revision':1,'status':'accepted','metadata_confirmed':True,'title':'fixture',**IDENT}
+    with db.tx() as c:sync.ingest(item,c)
+    with db.tx() as c:
+        assert c.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==1
+        job=c.execute('SELECT * FROM jobs').fetchone()
+    with db.tx() as c:sync.ingest(item|{'status':'rejected','revision':2},c)
+    with db.tx() as c:
+        assert c.execute('SELECT cancel_requested FROM jobs').fetchone()['cancel_requested']
+        assert c.execute('SELECT sent_at FROM outbox').fetchone()['sent_at']
+
+def test_same_episode_different_requests_share_job():
+    for key in ['one','two']:
+        with db.tx() as c:sync.ingest({'require_key':key,'revision':1,'status':'accepted','metadata_confirmed':True,'title':'same',**IDENT},c)
+    with db.tx() as c:
+        assert c.execute('SELECT count(*) AS n FROM jobs').fetchone()['n']==1
+        assert c.execute('SELECT count(*) AS n FROM requests').fetchone()['n']==2
+
+def test_cleanup_requires_all_proofs(tmp_path):
+    job=workflow.create_job('fixture',IDENT,{'retain_seeding':True})
+    src=tmp_path/'staging'/'fixture.mp4';src.write_bytes(b'valid video bytes')
+    old=time.time()-120;os.utime(src,(old,old))
+    class Cloud:
+        def stat(self,path):return {'size':1}
+    with pytest.raises(Exception):media.cleanup(job,str(src),'/fixture.mp4',uuid.uuid4(),Cloud())
+    assert src.exists()
+    rid=workflow.save_resource(job,None,str(src),src.stat().st_size)
+    class CloudOK:
+        def stat(self,path):return {'size':src.stat().st_size}
+    with pytest.raises(Exception):media.cleanup(job,str(src),'/fixture.mp4',rid,CloudOK())
+    assert src.exists()
+    from orchestrator.security import digest
+    meta=tmp_path/'metadata'/digest(media.asset_key(IDENT))/'metadata.json';meta.parent.mkdir(parents=True);meta.write_text('{}')
+    hard=tmp_path/'staging'/'hard';os.link(src,hard)
+    assert media.cleanup(job,str(src),'/fixture.mp4',rid,CloudOK())=='retained_hardlink'
+    hard.unlink()
+    assert media.cleanup(job,str(src),'/fixture.mp4',rid,CloudOK())=='deleted'
+    assert not src.exists()
+    with db.tx() as c:assert c.execute('SELECT state FROM cleanup_receipts').fetchone()['state']=='deleted'
+
+def test_account_429_circuit(monkeypatch):
+    from orchestrator.adapters import account_slot,UpstreamError,Deferred
+    cid=uuid.uuid4()
+    with db.tx() as c:row=c.execute("INSERT INTO connectors(id,kind,name,enabled,config) VALUES(%s,'openlist','fixture',true,'{}') RETURNING *",(cid,)).fetchone()
+    with pytest.raises(UpstreamError):
+        with account_slot(row):raise UpstreamError('limited',429,120)
+    with pytest.raises(Deferred):
+        with account_slot(row):pass
+    with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM account_leases').fetchone()['n']==0
+
+def test_http_auth_csrf_and_masking():
+    from orchestrator.api import app
+    with TestClient(app) as client:
+        assert client.get('/health').status_code==200
+        assert client.get('/api/overview').status_code==401
+        password=(config.ROOT/'initial-admin.txt').read_text().strip()
+        assert client.post('/api/login',json={'password':password}).status_code==403
+        headers={'X-JW-Intent':'admin'}
+        assert client.post('/api/login',json={'password':password},headers=headers).status_code==200
+        assert client.get('/api/overview').status_code==200
+        assert client.get('/').status_code==200
+        assert client.put('/api/settings',headers=headers|{'Origin':'https://evil.invalid'},json={'system':{'paused':False}}).status_code==403
+        assert client.get('/api/connectors').status_code==200
+        assert client.get('/api/jobs').status_code==200
+        assert client.get('/api/resources').status_code==200
+
+def test_episode_coverage_and_title_matching():
+    ident={'source':'tmdb','media_id':123,'media_type':'tv','season':2}
+    assert not workflow.coverage([{'name':'Show.S02E01.mkv'}],ident,[1,2])
+    assert workflow.coverage([{'name':'Show.S02E01.mkv'},{'name':'Show.S02E02.mkv'}],ident,[1,2])
+    assert not media.matches({'title':'Other.Show.S02E01'},ident,['Requested Show'])
+
+def test_gateway_needs_internal_key():
+    from orchestrator.gateway import app
+    with TestClient(app) as client:
+        assert client.post('/internal/resolve',json={'emby_item_id':'123'}).status_code==403
+        assert client.get('/internal/source/'+str(uuid.uuid4())+'?sig=forged').status_code==403
+
+def test_remote_retry_starts_fresh_outbox_sequence():
+    item={'require_key':'retry-request','revision':1,'status':'accepted','metadata_confirmed':True,'title':'fixture',**IDENT}
+    with db.tx() as c:sync.ingest(item,c)
+    with db.tx() as c:
+        previous=c.execute('SELECT id FROM jobs').fetchone()['id']
+        c.execute("UPDATE jobs SET state='failed'")
+        sync.ingest(item|{'revision':2,'status':'failed'},c)
+    with db.tx() as c:sync.ingest(item|{'revision':3},c)
+    with db.tx() as c:
+        new=c.execute('SELECT job_id,sequence FROM requests').fetchone()
+        assert new['job_id']!=previous and new['sequence']==1
+        assert c.execute('SELECT count(*) AS n FROM outbox WHERE sent_at IS NULL').fetchone()['n']==1
+        sync.ingest(item|{'revision':2,'status':'rejected'},c)
+        assert c.execute('SELECT status FROM requests').fetchone()['status']=='accepted'
+
+def test_subscription_manual_and_daily_dedup(monkeypatch):
+    from orchestrator import indexer
+    sid=uuid.uuid4();identity={'source':'tmdb','media_id':55,'media_type':'tv','season':1}
+    with db.tx() as c:c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled,manual_requested) VALUES(%s,%s,%s,%s,false,true)',(sid,'fixture',Jsonb(identity),Jsonb({'start_episode':2})))
+    monkeypatch.setattr(media,'metadata',lambda *a,**k:{'_season':{'episodes':[{'episode_number':1,'air_date':'2020-01-01'},{'episode_number':2,'air_date':'2020-01-02'},{'episode_number':3,'air_date':'2099-01-01'}]}})
+    assert indexer.subscriptions(manual_only=True)
+    with db.tx() as c:
+        job=c.execute('SELECT identity FROM jobs').fetchone()
+        assert job['identity']['episode']==2
+        c.execute('UPDATE subscriptions SET manual_requested=true,next_run=now()')
+    assert indexer.subscriptions(manual_only=True)
+    with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM jobs').fetchone()['n']==1
+
+def test_subscription_failure_does_not_lose_manual_request(monkeypatch):
+    from orchestrator import indexer
+    sid=uuid.uuid4()
+    with db.tx() as c:c.execute('INSERT INTO subscriptions(id,title,identity,policy,manual_requested) VALUES(%s,%s,%s,%s,true)',(sid,'fixture',Jsonb({'source':'tmdb','media_id':55,'media_type':'tv','season':1}),Jsonb({})))
+    def broken(*a,**k):raise RuntimeError('offline')
+    monkeypatch.setattr(media,'metadata',broken)
+    assert indexer.subscriptions(manual_only=True)
+    with db.tx() as c:
+        row=c.execute('SELECT * FROM subscriptions').fetchone()
+        assert row['last_error'] and row['lease_until'] is None
+
+def test_seeding_switch_only_stops_owned_completed_torrents(monkeypatch):
+    db.save_setting('policy',{'seed_enabled':False})
+    stopped=[]
+    class Fake:
+        def api(self,*args,**kwargs):
+            class R:
+                def json(self):return [{'hash':'ours','tags':'jw-123','state':'uploading'},{'hash':'other','tags':'foreign','state':'uploading'},{'hash':'already','tags':'jw-456','state':'stoppedUP'}]
+            return R()
+        def stop(self,h):stopped.append(h)
+    monkeypatch.setattr(db,'connectors',lambda kind: [{'id':uuid.uuid4()}])
+    monkeypatch.setattr(workflow,'adapter',lambda row:Fake())
+    workflow.stop_seeding_if_disabled()
+    assert stopped==['ours']
+    db.save_setting('policy',{'seed_enabled':True})
+    workflow.stop_seeding_if_disabled()
+    assert stopped==['ours']
+
+def test_torznab_accepts_copied_full_api_path(monkeypatch):
+    from orchestrator.adapters import Torznab
+    item=object.__new__(Torznab);item.base='https://index.example/1/api'
+    assert item.api_url()=='https://index.example/1/api'
+    item.base='https://index.example/api/v2.0/indexers/abc/results/torznab'
+    assert item.api_url().endswith('/torznab/api')
+
+def test_overview_and_seeding_policy_http():
+    from orchestrator.api import app
+    with TestClient(app) as client:
+        headers={'X-JW-Intent':'admin'}
+        password=(config.ROOT/'initial-admin.txt').read_text().strip()
+        assert client.post('/api/login',json={'password':password},headers=headers).status_code==200
+        r=client.put('/api/settings',headers=headers,json={'policy':{'seed_enabled':False}})
+        assert r.status_code==200
+        assert client.get('/api/settings').json()['policy']['seed_enabled'] is False
+        r=client.get('/api/overview');assert r.status_code==200
+        assert all(k in r.json() for k in ['recent_jobs','subscriptions','account_load','total_gb'])

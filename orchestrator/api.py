@@ -1,0 +1,421 @@
+import hmac
+import json
+import os
+import secrets
+import shutil
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from psycopg.types.json import Jsonb
+from . import config, db, media, workflow
+from . import cloud
+from .adapters import CAPABILITIES, REGISTRY, adapter
+from .media import TMDB, TVDB
+from .security import digest, endpoint, local_path, password_check, password_hash, redacted_error, seal, unseal
+
+REGISTRY.update(tmdb=TMDB,tvdb=TVDB)
+
+@asynccontextmanager
+async def lifespan(app):
+    config.ROOT.mkdir(parents=True,exist_ok=True)
+    for name in ('metadata','staging','downloads','library/movies','library/tv'):
+        (config.ROOT/name).mkdir(parents=True,exist_ok=True)
+    db.migrate()
+    if not db.setting('admin_hash'):
+        p=config.ROOT/'initial-admin.txt'
+        initial=secrets.token_urlsafe(24)
+        with p.open('w',encoding='utf-8') as f:
+            f.write(initial+'\n')
+        os.chmod(p,0o600)
+        db.save_setting('admin_hash',password_hash(initial))
+    yield
+
+app=FastAPI(title='见微 · 媒体管家',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+
+@app.middleware('http')
+async def protection(request,call_next):
+    if int(request.headers.get('content-length','0') or 0)>131072:
+        return JSONResponse({'detail':'请求内容过大'},413)
+    if request.method not in ('GET','HEAD','OPTIONS'):
+        origin=request.headers.get('origin','')
+        allowed={x for x in os.getenv('JW_ORIGINS','http://127.0.0.1:13100,http://localhost:13100').split(',') if x}
+        if (origin and origin not in allowed) or request.headers.get('x-jw-intent')!='admin':
+            return JSONResponse({'detail':'请从媒体管家页面提交操作'},403)
+    response=await call_next(request)
+    response.headers['Cache-Control']='no-store'
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['Referrer-Policy']='no-referrer'
+    response.headers['X-Frame-Options']='DENY'
+    response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    return response
+
+@app.exception_handler(Exception)
+async def unexpected(request,exc):
+    db.audit('api_error',redacted_error(exc))
+    return JSONResponse({'detail':'操作未完成，请查看告警或检查连接配置'},500)
+
+def admin(request:Request):
+    token=request.cookies.get('jw_admin','')
+    if len(token)<32:
+        raise HTTPException(401,'请登录管理后台')
+    with db.tx() as c:
+        row=c.execute('SELECT token_hash FROM sessions WHERE token_hash=%s AND expires_at>now()',(digest(token),)).fetchone()
+    if not row:
+        raise HTTPException(401,'管理会话已过期')
+
+class Login(BaseModel):
+    password:str=Field(min_length=1,max_length=200)
+
+@app.post('/api/login')
+def login(body:Login,request:Request,response:Response):
+    ip=request.client.host
+    with db.tx() as c:
+        row=c.execute("INSERT INTO rate_limits(key,count,reset_at) VALUES(%s,1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.reset_at<now() THEN 1 ELSE rate_limits.count+1 END,reset_at=CASE WHEN rate_limits.reset_at<now() THEN excluded.reset_at ELSE rate_limits.reset_at END RETURNING count",('login:'+ip,)).fetchone()
+    if row['count']>10:
+        raise HTTPException(429,'登录尝试过多，请十分钟后再试')
+    if not password_check(body.password,db.setting('admin_hash','')):
+        raise HTTPException(401,'口令不正确')
+    token=secrets.token_urlsafe(40)
+    with db.tx() as c:
+        c.execute("INSERT INTO sessions(token_hash,expires_at) VALUES(%s,now()+interval '8 hours')",(digest(token),))
+    response.set_cookie('jw_admin',token,httponly=True,secure=request.url.scheme=='https' or request.headers.get('x-forwarded-proto')=='https',samesite='strict',max_age=28800)
+    return {'ok':True}
+
+@app.post('/api/logout',dependencies=[Depends(admin)])
+def logout(request:Request,response:Response):
+    with db.tx() as c:
+        c.execute('DELETE FROM sessions WHERE token_hash=%s',(digest(request.cookies.get('jw_admin','')),))
+    response.delete_cookie('jw_admin')
+    return {'ok':True}
+
+@app.get('/health')
+def health():
+    with db.tx() as c:
+        c.execute('SELECT 1')
+    return {'ok':True,'version':config.VERSION}
+
+@app.get('/api/cloud/drivers',dependencies=[Depends(admin)])
+def cloud_drivers():
+    return cloud.available()
+
+class CloudAccount(BaseModel):
+    name:str=Field(min_length=1,max_length=100)
+    driver:str=Field(max_length=100)
+    mount_path:str=Field(max_length=100)
+    addition:dict=Field(default_factory=dict)
+
+@app.post('/api/cloud/accounts',dependencies=[Depends(admin)])
+def cloud_account(body:CloudAccount):
+    try:
+        return cloud.save(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400,str(e)) from e
+
+@app.get('/api/overview',dependencies=[Depends(admin)])
+def overview():
+    with db.tx() as c:
+        states=c.execute('SELECT state,count(*) AS count FROM jobs GROUP BY state').fetchall()
+        counts={x['state']:x['count'] for x in states}
+        resources=c.execute('SELECT count(*) AS count FROM resources WHERE available').fetchone()['count']
+        outbox=c.execute('SELECT count(*) AS count FROM outbox WHERE sent_at IS NULL').fetchone()['count']
+        errors=c.execute("SELECT count(*) AS count FROM audit WHERE created_at>now()-interval '24 hours' AND category LIKE '%%error%%'").fetchone()['count']
+        audit=c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 12').fetchall()
+        recent=c.execute('SELECT id,title,state,progress,identity,policy,last_error,updated_at FROM jobs ORDER BY updated_at DESC LIMIT 5').fetchall()
+        subscriptions=c.execute('SELECT id,title,identity,enabled,last_checked,last_count,next_run,last_error FROM subscriptions ORDER BY last_checked DESC NULLS LAST LIMIT 6').fetchall()
+        accounts=c.execute("SELECT c.id,count(l.id) FILTER(WHERE l.expires_at>now()) AS active FROM connectors c LEFT JOIN account_leases l ON l.connector_id=c.id GROUP BY c.id").fetchall()
+        today=c.execute("SELECT count(*) AS count FROM jobs WHERE state='completed' AND updated_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'").fetchone()['count']
+    disk=shutil.disk_usage(config.ROOT)
+    return {'version':config.VERSION,'counts':counts,'resources':resources,'outbox':outbox,'errors':errors,
+            'free_gb':round(disk.free/1024**3,1),'total_gb':round(disk.total/1024**3,1),'system':db.system(),'audit':audit,
+            'recent_jobs':recent,'subscriptions':subscriptions,'account_load':accounts,'completed_today':today,
+            'worker_seen':db.setting('worker_seen',0),'metadata_writable':os.access(config.ROOT/'metadata',os.W_OK)}
+
+@app.get('/api/subscriptions/{sid}/poster',dependencies=[Depends(admin)])
+def subscription_poster(sid:uuid.UUID):
+    with db.tx() as c:
+        row=c.execute('SELECT identity FROM subscriptions WHERE id=%s',(sid,)).fetchone()
+    if not row:raise HTTPException(404,'订阅不存在')
+    p=config.ROOT/'metadata'/digest(media.asset_key(row['identity']))/'poster.jpg'
+    if not p.is_file():raise HTTPException(404,'暂无海报')
+    return FileResponse(p,media_type='image/jpeg')
+
+@app.get('/api/connectors',dependencies=[Depends(admin)])
+def connectors():
+    rows=db.connectors(enabled=False)
+    for r in rows:
+        r['configured']=bool(r.pop('secret'))
+        r['capabilities']=CAPABILITIES.get(r['kind'],{})
+    return {'items':rows,'kinds':list(REGISTRY),'dianying':{'status':'requires_approved_sdk','url':'https://m.dian115.com/openapiv2',
+            'message':'癫影必须使用审批通过的开发者应用 SDK。未装载正式 SDK 时不模拟请求、不解锁、不扣积分。'}}
+
+class Connector(BaseModel):
+    kind:str=Field(max_length=30)
+    name:str=Field(min_length=1,max_length=100)
+    enabled:bool=False
+    config:dict=Field(default_factory=dict)
+    credentials:dict|None=None
+
+@app.put('/api/connectors/{cid}',dependencies=[Depends(admin)])
+def save_connector(cid:uuid.UUID,body:Connector):
+    if body.kind not in REGISTRY:
+        raise HTTPException(400,'未支持的接口类型')
+    cfg=body.config
+    from urllib.parse import urlsplit,parse_qs
+    if any(x.lower() in ('apikey','api_key','token','password','cookie','secret') for x in parse_qs(urlsplit(cfg.get('url','')).query)):
+        raise HTTPException(400,'请将地址中的密钥移到凭据栏，避免在页面回显')
+    url=endpoint(cfg.get('url',''),bool(cfg.get('allow_private')))
+    if body.kind in ('mteam','tmdb','tvdb') and cfg.get('allow_private'):
+        raise HTTPException(400,'公共资料源不允许私网地址')
+    cfg['url']=url
+    if not 1<=int(cfg.get('concurrency',1))<=8 or not 1<=int(cfg.get('interval_seconds',5))<=3600:
+        raise HTTPException(400,'并发需为 1–8，请求间隔需为 1–3600 秒')
+    if body.kind=='openlist':
+        from .security import cloud_path
+        cloud_path(cfg.get('root','/'))
+    with db.tx() as c:
+        old=c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE',(cid,)).fetchone()
+        encrypted=seal(unseal(old['secret']) | body.credentials if old else body.credentials) if body.credentials is not None else old['secret'] if old else ''
+        if old and old['kind']!=body.kind:
+            raise HTTPException(409,'已有连接不可修改类型')
+        c.execute('INSERT INTO connectors(id,kind,name,enabled,config,secret) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,config=excluded.config,secret=excluded.secret,failures=0,circuit_until=NULL,next_allowed=now()',
+                   (cid,body.kind,body.name,body.enabled,Jsonb(cfg),encrypted))
+        c.execute('DELETE FROM link_cache WHERE connector_id=%s',(cid,))
+        db.audit('config','连接配置已保存，凭据已加密',cid,conn=c)
+    return {'ok':True,'id':cid}
+
+@app.post('/api/connectors/{cid}/test',dependencies=[Depends(admin)])
+def test_connector(cid:uuid.UUID):
+    with db.tx() as c:
+        row=c.execute('UPDATE connectors SET circuit_until=NULL,failures=0,next_allowed=now() WHERE id=%s RETURNING *',(cid,)).fetchone()
+    if not row:
+        raise HTTPException(404,'连接不存在')
+    if not row['enabled']:
+        raise HTTPException(400,'请先启用连接，再执行测试')
+    try:
+        result=adapter(row).test()
+        with db.tx() as c:
+            c.execute('UPDATE connectors SET last_test=now(),health=%s WHERE id=%s',(Jsonb(result),cid))
+        return result
+    except Exception as e:
+        db.audit('connection_error',redacted_error(e),cid)
+        raise HTTPException(400,redacted_error(e)) from e
+
+@app.get('/api/jobs',dependencies=[Depends(admin)])
+def jobs(page:int=1,state:str=''):
+    with db.tx() as c:
+        rows=c.execute('SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at FROM jobs WHERE (%s=\'\' OR state=%s) ORDER BY created_at DESC LIMIT 30 OFFSET %s',(state,state,(max(1,min(page,10000))-1)*30)).fetchall()
+        total=c.execute('SELECT count(*) AS n FROM jobs WHERE (%s=\'\' OR state=%s)',(state,state)).fetchone()['n']
+    return {'items':rows,'total':total,'page':page}
+
+class Job(BaseModel):
+    title:str=Field(min_length=1,max_length=250)
+    identity:dict
+    policy:dict=Field(default_factory=dict)
+
+@app.post('/api/jobs',dependencies=[Depends(admin)])
+def job_create(body:Job):
+    row=workflow.create_job(body.title,body.identity,body.policy)
+    return {'id':row['id'],'state':row['state']}
+
+@app.post('/api/jobs/{jid}/cancel',dependencies=[Depends(admin)])
+def cancel(jid:uuid.UUID):
+    with db.tx() as c:
+        c.execute('UPDATE jobs SET cancel_requested=true,next_run=now() WHERE id=%s',(jid,))
+        db.audit('cancel','已请求取消任务；下载源和远端文件保留',jid,conn=c)
+    return {'ok':True}
+
+@app.post('/api/jobs/{jid}/retry',dependencies=[Depends(admin)])
+def retry(jid:uuid.UUID):
+    with db.tx() as c:
+        job=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(jid,)).fetchone()
+        if not job or job['state']!='blocked':
+            raise HTTPException(409,'仅待配置任务可在此恢复；已失败求片请在原后台审核重试')
+        state=job['context'].get('_resume_state','searching')
+        c.execute("UPDATE jobs SET state=%s,cancel_requested=false,attempt=0,last_error='',next_run=now() WHERE id=%s",(state,jid))
+    return {'ok':True}
+
+@app.get('/api/requests',dependencies=[Depends(admin)])
+def requests(page:int=1):
+    with db.tx() as c:
+        rows=c.execute('SELECT require_key,job_id,revision,status,updated_at,payload->>\'title\' AS title FROM requests ORDER BY updated_at DESC LIMIT 30 OFFSET %s',((max(1,min(page,10000))-1)*30,)).fetchall()
+    return {'items':rows}
+
+@app.get('/api/resources',dependencies=[Depends(admin)])
+def resources(page:int=1):
+    with db.tx() as c:
+        rows=c.execute('SELECT r.*,c.name AS account FROM resources r LEFT JOIN connectors c ON c.id=r.connector_id ORDER BY r.updated_at DESC LIMIT 30 OFFSET %s',((max(1,min(page,10000))-1)*30,)).fetchall()
+    return {'items':rows}
+
+class ImportFile(BaseModel):
+    path:str=Field(max_length=2048)
+    identity:dict
+    title:str=Field(min_length=1,max_length=250)
+
+@app.post('/api/resources/import-local',dependencies=[Depends(admin)])
+def import_local(body:ImportFile):
+    p=local_path(body.path,[config.ROOT/'downloads',config.ROOT/'library',config.ROOT/'staging'])
+    if p.suffix.lower() not in media.VIDEO:
+        raise HTTPException(400,'不是支持的视频文件')
+    job=workflow.create_job(body.title,body.identity)
+    if job['state'] not in ('searching','blocked'):
+        raise HTTPException(409,'同媒体已有任务，请等待或取消后重试')
+    ctx=job['context'] | {'manual_files':[{'name':p.name,'path':str(p),'size':p.stat().st_size}]}
+    with db.tx() as c:
+        c.execute("UPDATE jobs SET context=%s,state='searching',next_run=now(),last_error='' WHERE id=%s",(Jsonb(ctx),job['id']))
+    return {'ok':True,'id':job['id']}
+
+class Match(BaseModel):
+    identity:dict
+
+@app.post('/api/resources/{rid}/match',dependencies=[Depends(admin)])
+def match(rid:uuid.UUID,body:Match):
+    if body.identity.get('source') not in ('tmdb','tvdb') or int(body.identity.get('media_id',0))<=0:
+        raise HTTPException(400,'请指定有效 TMDB/TVDB 编号')
+    with db.tx() as c:
+        c.execute('UPDATE resources SET identity=%s,asset_key=%s,mapping_version=mapping_version+1 WHERE id=%s',(Jsonb(body.identity),media.asset_key(body.identity),rid))
+        c.execute('DELETE FROM link_cache')
+        db.audit('metadata_match','已手工纠正资源身份',rid,conn=c)
+    return {'ok':True}
+
+@app.post('/api/metadata/rescrape',dependencies=[Depends(admin)])
+def rescrape(body:Job):
+    data=media.metadata(body.identity,body.title,force=True)
+    return {'ok':True,'title':data['_title']}
+
+class Subscription(Job):
+    enabled:bool=False
+    interval_seconds:int=Field(default=21600,ge=3600,le=604800)
+
+@app.get('/api/subscriptions',dependencies=[Depends(admin)])
+def subscriptions():
+    with db.tx() as c:
+        return {'items':c.execute('SELECT * FROM subscriptions ORDER BY created_at DESC LIMIT 100').fetchall()}
+
+@app.put('/api/subscriptions/{sid}',dependencies=[Depends(admin)])
+def subscription(sid:uuid.UUID,body:Subscription):
+    if body.identity.get('source')!='tmdb' or body.identity.get('media_type') not in ('tv','series'):
+        raise HTTPException(400,'自动追新目前使用 TMDB 剧集和明确季数')
+    if int(body.identity.get('media_id',0))<=0 or not 1<=int(body.identity.get('season',0))<=1000:
+        raise HTTPException(400,'请输入有效的剧集编号和明确季数')
+    with db.tx() as c:
+        c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled,interval_seconds) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,identity=excluded.identity,policy=excluded.policy,enabled=excluded.enabled,interval_seconds=excluded.interval_seconds,next_run=now()',
+                  (sid,body.title,Jsonb(body.identity),Jsonb(body.policy),body.enabled,body.interval_seconds))
+    return {'ok':True}
+
+@app.post('/api/subscriptions/{sid}/{operation}',dependencies=[Depends(admin)])
+def subscription_action(sid:uuid.UUID,operation:str):
+    with db.tx() as c:
+        row=c.execute('SELECT * FROM subscriptions WHERE id=%s FOR UPDATE',(sid,)).fetchone()
+        if not row:
+            raise HTTPException(404,'订阅不存在')
+        if operation=='check':
+            c.execute('UPDATE subscriptions SET manual_requested=true,next_run=now() WHERE id=%s',(sid,))
+        elif operation in ('pause','resume'):
+            c.execute('UPDATE subscriptions SET enabled=%s,next_run=now() WHERE id=%s',(operation=='resume',sid))
+        else:
+            raise HTTPException(400,'未知订阅操作')
+        db.audit('subscription','已提交订阅操作：'+operation,sid,conn=c)
+    return {'ok':True,'message':'已排队检查；全局调度暂停时仅检查已播集数，下载等待恢复'}
+
+@app.get('/api/sync/status',dependencies=[Depends(admin)])
+def sync_status():
+    rows=db.connectors('twilight')
+    if not rows:
+        return {'configured':False}
+    try:
+        info=adapter(rows[0]).api('GET','/api/v2/integrations/media-worker')
+        return {'configured':True,**info}
+    except Exception as e:
+        return {'configured':True,'error':redacted_error(e),'upgrade_required':True}
+
+@app.post('/api/sync/renew',dependencies=[Depends(admin)])
+def renew_worker(body:Login):
+    rows=db.connectors('twilight')
+    if not rows:
+        raise HTTPException(409,'尚未配置同步连接')
+    try:
+        result=adapter(rows[0]).api('POST','/api/v2/integrations/media-worker/renew',json={'password':body.password})
+    except Exception as e:
+        raise HTTPException(400,'续期未完成，请确认原后台已更新、密钥仍有效、原管理员密码正确') from e
+    db.audit('credential_renewal','求片工作器密钥已续期，权限仍为 media:sync；不保存管理员密码')
+    return result
+
+@app.get('/api/audit',dependencies=[Depends(admin)])
+def audit(page:int=1):
+    with db.tx() as c:
+        return {'items':c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 50 OFFSET %s',((max(1,min(page,10000))-1)*50,)).fetchall()}
+
+@app.get('/api/settings',dependencies=[Depends(admin)])
+def settings():
+    return {'system':db.system(),'policy':config.DEFAULT_POLICY | db.setting('policy',{}),
+            'domain':db.setting('domain',{'domain':'','enabled':False}),
+            'gateway_bound':bool(db.setting('gateway_secret'))}
+
+class Settings(BaseModel):
+    system:dict|None=None
+    policy:dict|None=None
+
+@app.put('/api/settings',dependencies=[Depends(admin)])
+def settings_save(body:Settings):
+    if body.system is not None:
+        allowed=set(config.DEFAULT_SYSTEM)
+        if not set(body.system)<=allowed:
+            raise HTTPException(400,'未知系统设置')
+        if not 30<=int(body.system.get('poll_seconds',60))<=3600 or not 1<=int(body.system.get('user_active_quota',5))<=100:
+            raise HTTPException(400,'轮询或配额超出范围')
+        db.save_setting('system',db.system() | body.system)
+    if body.policy is not None:
+        policy=config.DEFAULT_POLICY | body.policy
+        if policy['mode'] not in ('local','cloud_direct','upload_then_delete'):
+            raise HTTPException(400,'未知存储策略')
+        if not isinstance(policy.get('seed_enabled'),bool):
+            raise HTTPException(400,'保种开关必须为布尔值')
+        if not 1<=float(policy['max_size_gb'])<=200 or not 5<=float(policy['min_free_gb'])<=1000:
+            raise HTTPException(400,'容量设置超出范围')
+        db.save_setting('policy',policy)
+    db.audit('config','系统调度与存储策略已保存')
+    return {'ok':True}
+
+def control(action,body=None):
+    path=os.getenv('JW_CONTROL_SOCKET','/run/jianwei/control.sock')
+    key_path=Path('/run/jianwei/control.key')
+    if not key_path.exists():
+        raise HTTPException(503,'主机管理服务未安装')
+    with httpx.Client(transport=httpx.HTTPTransport(uds=path),timeout=30) as client:
+        response=client.post('http://localhost/action',headers={'X-Control-Key':key_path.read_text().strip()},json={'action':action,'body':body or {}})
+        if response.status_code!=200:
+            raise HTTPException(400,'主机操作未完成，请查看系统更新状态')
+        return response.json()
+
+@app.get('/api/system/status',dependencies=[Depends(admin)])
+def host_status():
+    return control('status')
+
+class HostAction(BaseModel):
+    action:str
+    body:dict=Field(default_factory=dict)
+
+@app.post('/api/system/action',dependencies=[Depends(admin)])
+def host_action(body:HostAction):
+    if body.action not in ('check','upgrade','backup','rollback','domain_apply','domain_disable','certificate_renew','certificate_delete','credentials'):
+        raise HTTPException(400,'未开放的主机操作')
+    result=control(body.action,body.body)
+    db.audit('host_action','已提交主机操作：'+body.action)
+    if body.action=='domain_apply':
+        db.save_setting('domain',{'domain':body.body.get('domain',''),'enabled':True})
+    elif body.action=='domain_disable':
+        value=db.setting('domain',{}) | {'enabled':False}
+        db.save_setting('domain',value)
+    return result
+
+app.mount('/static',StaticFiles(directory=Path(__file__).with_name('static')),name='static')
+
+@app.get('/')
+def index():
+    return FileResponse(Path(__file__).with_name('static')/'index.html')

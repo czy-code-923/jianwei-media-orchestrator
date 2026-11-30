@@ -1,0 +1,18 @@
+[project]
+name = "jianwei-media-orchestrator"
+version = "0.2.0"
+description = "见微媒体管家：持久化求片、追新、整理与多盘调度"
+requires-python = ">=3.12"
+dependencies = [
+ "fastapi==0.165.0", "uvicorn==0.55.0", "httpx==0.28.1",
+ "psycopg[binary,pool]==3.3.9", "cryptography==50.0.2"
+]
+[project.optional-dependencies]
+test = ["pytest==9.0.2"]
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+[tool.setuptools.package-data]
+orchestrator = ["schema.sql", "static/*"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]

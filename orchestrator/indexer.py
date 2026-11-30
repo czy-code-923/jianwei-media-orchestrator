@@ -1,0 +1,125 @@
+import hashlib
+import json
+import posixpath
+import re
+import uuid
+from pathlib import Path
+from psycopg.types.json import Jsonb
+from . import config, db, media, workflow
+from .adapters import OpenList
+
+def infer_identity(path):
+    m=re.search(r'(?i)\[(tmdb|tvdb)(?:id)?[=:-](\d+)\]',path)
+    if not m:
+        return None
+    episode=media.episode_number(Path(path).name)
+    identity={'source':m[1].lower(),'media_id':int(m[2]),'media_type':'tv' if episode else 'movie'}
+    if episode:
+        identity['season']=episode[0]
+        # 季的资源归并为一个 asset_key，保留单集标签供映射。
+    return identity
+
+def one():
+    rows=db.connectors('openlist')
+    for row in rows:
+        with db.tx() as c:
+            c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],row['config'].get('root','/')))
+            cursor=c.execute('SELECT * FROM index_cursors WHERE connector_id=%s AND next_run<=now() ORDER BY next_run LIMIT 1',(row['id'],)).fetchone()
+        if not cursor:
+            continue
+        cloud=OpenList(row)
+        data=cloud.list(cursor['path'],cursor['page'])
+        content=data.get('content')
+        if content is None:
+            # 空值与真实空目录分开；失败不能触发失效或删索引。
+            raise ValueError('网盘没有返回有效目录快照')
+        with db.tx() as c:
+            for entry in content:
+                name=entry.get('name','')
+                if not name or '/' in name or '\\' in name or name in ('.','..'):
+                    continue
+                path=posixpath.join(cursor['path'],name)
+                if entry.get('is_dir'):
+                    count=c.execute('SELECT count(*) AS n FROM index_cursors WHERE connector_id=%s',(row['id'],)).fetchone()['n']
+                    if count<int(db.system()['index_max_dirs']):
+                        c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],path))
+                elif Path(name).suffix.lower() in media.VIDEO:
+                    identity=infer_identity(path)
+                    key=media.asset_key(identity) if identity else 'unmatched:'+hashlib.sha256(path.encode()).hexdigest()
+                    c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(COALESCE(connector_id,\'00000000-0000-0000-0000-000000000000\'::uuid),path) DO UPDATE SET size=excluded.size,available=true,missing_since=NULL,updated_at=now()',
+                               (uuid.uuid4(),key,row['id'],path,int(entry.get('size',0)),Jsonb(identity or {}),Jsonb(media.quality(name))))
+            total=int(data.get('total',len(content)))
+            more=cursor['page']*100<total and bool(content)
+            c.execute("UPDATE index_cursors SET page=%s,next_run=now()+%s*interval '1 second',last_success=now(),fingerprint=%s WHERE connector_id=%s AND path=%s",
+                      (cursor['page']+1 if more else 1,30 if more else max(3600,int(db.system()['index_interval'])),
+                       hashlib.sha256(json.dumps(content,sort_keys=True).encode()).hexdigest(),row['id'],cursor['path']))
+        # 不支持变化游标的驱动做有界低频分页对账；删除由单资源可用性复核处理。
+        return True
+    return False
+
+def subscriptions(manual_only=False):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from .security import redacted_error
+    with db.tx() as c:
+        row=c.execute('SELECT * FROM subscriptions WHERE (lease_until IS NULL OR lease_until<now()) AND (manual_requested OR (enabled AND NOT %s)) AND next_run<=now() ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1',(manual_only,)).fetchone()
+        if not row:
+            return False
+        c.execute("UPDATE subscriptions SET lease_until=now()+interval '5 minutes',manual_requested=false WHERE id=%s",(row['id'],))
+    try:
+        identity=row['identity']
+        meta=media.metadata(identity,row['title'],force=True)
+        today=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+        episodes=[x for x in meta.get('_season',{}).get('episodes',[]) if x.get('air_date') and x['air_date']<=today]
+        start=int(row['policy'].get('start_episode',1))
+        episodes=[x for x in episodes if int(x.get('episode_number',0))>=start]
+        for ep in episodes:
+            workflow.create_job(row['title'],identity | {'episode':int(ep['episode_number'])},row['policy'])
+        with db.tx() as c:
+            c.execute("UPDATE subscriptions SET next_run=CASE WHEN manual_requested THEN now() ELSE now()+interval_seconds*interval '1 second' END,last_error='',last_checked=now(),last_count=%s,lease_until=NULL WHERE id=%s",(len(episodes),row['id']))
+            db.audit('subscription','已核实播出集数，重复剧集自动去重',row['id'],{'episodes':len(episodes)},conn=c)
+    except Exception as e:
+        with db.tx() as c:
+            c.execute("UPDATE subscriptions SET next_run=now()+interval '30 minutes',last_error=%s,lease_until=NULL WHERE id=%s",(redacted_error(e),row['id']))
+        db.audit('subscription_error',redacted_error(e),row['id'])
+    return True
+
+def main():
+    import threading
+    import time
+    from . import sync
+    from .security import redacted_error
+    db.migrate()
+    owner='worker-'+uuid.uuid4().hex
+    last_pull=0
+    last_cloud=0
+    while True:
+        try:
+            if time.time()-last_pull>=max(30,db.system()['poll_seconds']):
+                last_pull=time.time()
+                db.save_setting('worker_seen',int(time.time()))
+                try:
+                    sync.pull()
+                except Exception as e:
+                    db.audit('sync_error',redacted_error(e))
+            paused=db.system()['paused']
+            # 一个上游故障不能饿死其他调度分支。
+            tasks=[sync.dispatch_one,lambda: subscriptions(manual_only=paused)]
+            if time.time()-last_cloud>=60:
+                from . import cloud
+                last_cloud=time.time()
+                tasks.append(cloud.reconcile)
+                tasks.append(workflow.stop_seeding_if_disabled)
+            if not paused:
+                tasks.extend([one,lambda: workflow.work_once(owner)])
+            for task in tasks:
+                try:
+                    task()
+                except Exception as e:
+                    db.audit('worker_error',redacted_error(e))
+        except Exception as e:
+            db.audit('worker_error',redacted_error(e))
+        time.sleep(3)
+
+if __name__=='__main__':
+    main()

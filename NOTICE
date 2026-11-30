@@ -1,0 +1,17 @@
+Jianwei Media Orchestrator
+Copyright (C) 2026 czy-code-923 contributors
+Source: https://github.com/czy-code-923/jianwei-media-orchestrator
+License: GNU AGPL version 3 or later.
+
+Integration counterpart:
+Twilight, Copyright (C) 2025-2026 Prejudice Studio
+https://github.com/Prejudice-Studio/Twilight
+The modified integration source and its additional attribution terms remain at:
+https://github.com/czy-code-923/emby-cloud-runtime
+
+External software is not relicensed by this project:
+OpenList: https://github.com/OpenListTeam/OpenList (AGPL-3.0)
+qBittorrent: https://github.com/qbittorrent/qBittorrent (GPL-2.0-or-later)
+Prowlarr: https://github.com/Prowlarr/Prowlarr (GPL-3.0)
+Jackett: https://github.com/Jackett/Jackett (GPL-2.0)
+Provider capabilities and account permissions belong to each upstream service.

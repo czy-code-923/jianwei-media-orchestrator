@@ -1,0 +1,9 @@
+ARG PYTHON_IMAGE=python:3.13-slim
+FROM ${PYTHON_IMAGE}
+WORKDIR /app
+COPY pyproject.toml ./
+COPY orchestrator ./orchestrator
+RUN pip install --no-cache-dir . && useradd -u 10004 -m jianwei
+USER 10004:10004
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+CMD ["uvicorn","orchestrator.api:app","--host","0.0.0.0","--port","8080","--no-access-log","--proxy-headers","--forwarded-allow-ips=*"]

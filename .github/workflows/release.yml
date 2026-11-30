@@ -1,0 +1,49 @@
+name: Verify and release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_USER: jwtest, POSTGRES_PASSWORD: ci_disposable_only, POSTGRES_DB: jwtest}
+        ports: ['5432:5432']
+        options: --health-cmd 'pg_isready -U jwtest -d jwtest' --health-interval 5s --health-retries 12
+    env:
+      JW_DATABASE_URL: postgresql://jwtest:ci_disposable_only@127.0.0.1:5432/jwtest
+      JW_TEST_MODE: disposable
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.13'}
+      - run: pip install '.[test]'
+      - run: python -m pytest -q tests
+      - run: node --check orchestrator/static/app.js && node --check orchestrator/static/dashboard.js
+      - run: python -m compileall -q orchestrator scripts && sh -n install.sh uninstall.sh
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+      - name: Build verified image
+        run: |
+          version=$(cat VERSION)
+          docker pull python:3.13-slim
+          base=$(docker image inspect python:3.13-slim --format '{{index .RepoDigests 0}}')
+          docker build --build-arg PYTHON_IMAGE="$base" -t "jianwei-media:$version" .
+          mkdir dist
+          docker save "jianwei-media:$version" | gzip -1 > "dist/jianwei-media-$version-image.tar.gz"
+          python3 scripts/package.py
+      - name: Publish source, image and checksums
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          tag="v$(cat VERSION)"
+          gh release create "$tag" dist/* --title "$tag · 见微媒体管家" --notes-file docs/release-notes.md --target "$GITHUB_SHA"

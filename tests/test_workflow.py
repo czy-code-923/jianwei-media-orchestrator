@@ -181,6 +181,44 @@ def test_subscription_manual_and_daily_dedup(monkeypatch):
     assert indexer.subscriptions(manual_only=True)
     with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM jobs').fetchone()['n']==1
 
+def test_empty_openlist_directory_advances_cursor(monkeypatch):
+    from orchestrator import indexer
+    cid=uuid.uuid4()
+    with db.tx() as c:
+        c.execute("INSERT INTO connectors(id,kind,name,enabled,config) VALUES(%s,'openlist','fixture',true,%s)",(cid,Jsonb({'root':'/fixture'})))
+    class Cloud:
+        def __init__(self,row):pass
+        def list(self,*args):return {'content':None,'total':0}
+    monkeypatch.setattr(indexer,'OpenList',Cloud)
+    assert indexer.one()
+    with db.tx() as c:
+        row=c.execute('SELECT *,next_run>now() AS delayed FROM index_cursors').fetchone()
+        assert row['last_success'] and row['delayed'] and row['failures']==0
+    assert not indexer.one()
+
+def test_missing_directory_snapshot_backs_off_and_preserves_index(monkeypatch):
+    from orchestrator import indexer
+    cid=uuid.uuid4();calls=[]
+    with db.tx() as c:
+        c.execute("INSERT INTO connectors(id,kind,name,enabled,config) VALUES(%s,'openlist','fixture',true,%s)",(cid,Jsonb({'root':'/fixture'})))
+        c.execute("INSERT INTO resources(id,asset_key,connector_id,path,size) VALUES(%s,'existing',%s,'/fixture/movie.mp4',123)",(uuid.uuid4(),cid))
+    class Cloud:
+        def __init__(self,row):pass
+        def list(self,*args):
+            calls.append(1)
+            return {'content':None,'total':1}
+    monkeypatch.setattr(indexer,'OpenList',Cloud)
+    assert indexer.one()
+    assert not indexer.one() and len(calls)==1
+    with db.tx() as c:
+        row=c.execute('SELECT *,extract(epoch FROM next_run-now()) AS delay FROM index_cursors').fetchone()
+        assert row['failures']==1 and row['last_error'] and row['delay']>=60
+        assert row['last_success'] is None
+        assert c.execute('SELECT available FROM resources').fetchone()['available']
+        c.execute("UPDATE index_cursors SET next_run=now()-interval '1 second'")
+    assert indexer.one()
+    with db.tx() as c:assert c.execute('SELECT failures FROM index_cursors').fetchone()['failures']==2
+
 def test_subscription_failure_does_not_lose_manual_request(monkeypatch):
     from orchestrator import indexer
     sid=uuid.uuid4()

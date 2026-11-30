@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS subscriptions(
  id uuid PRIMARY KEY, title text NOT NULL, identity jsonb NOT NULL, policy jsonb NOT NULL,
  enabled boolean NOT NULL DEFAULT false, interval_seconds integer NOT NULL DEFAULT 21600 CHECK(interval_seconds>=3600),
  next_run timestamptz NOT NULL DEFAULT now(), last_error text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE index_cursors ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0;
+ALTER TABLE index_cursors ADD COLUMN IF NOT EXISTS last_error text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS cleanup_receipts(
  job_id uuid NOT NULL REFERENCES jobs(id), path text NOT NULL, proof jsonb NOT NULL,
  state text NOT NULL DEFAULT 'prepared', created_at timestamptz NOT NULL DEFAULT now(),

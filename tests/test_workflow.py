@@ -69,6 +69,21 @@ def test_unsupported_metadata_does_not_block_other_requests():
         assert row['job_id'] is None and row['payload']['dispatch_note']
         assert c.execute('SELECT count(*) AS n FROM jobs').fetchone()['n']==1
 
+def test_production_uppercase_wire_status_stays_dispatchable(monkeypatch):
+    item={'require_key':'upper-wire','revision':1,'status':'ACCEPTED','metadata_confirmed':True,'title':'fixture','source':'TMDB','media_id':123,'media_type':'MOVIE'}
+    with db.tx() as c:sync.ingest(item,c)
+    class Remote:
+        def api(self,*args,**kwargs):return {'revision':2,'status':'ACCEPTED'}
+    monkeypatch.setattr(db,'connectors',lambda kind:[{}])
+    monkeypatch.setattr(sync,'adapter',lambda row:Remote())
+    assert sync.dispatch_one()
+    job=workflow.claim('upper-fixture')
+    assert job is not None
+    workflow.transition(job,'downloading',10)
+    with db.tx() as c:
+        assert c.execute('SELECT status FROM requests').fetchone()['status']=='accepted'
+        assert c.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==2
+
 def test_cleanup_requires_all_proofs(tmp_path):
     job=workflow.create_job('fixture',IDENT,{'retain_seeding':True})
     src=tmp_path/'staging'/'fixture.mp4';src.write_bytes(b'valid video bytes')

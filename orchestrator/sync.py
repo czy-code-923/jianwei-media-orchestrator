@@ -7,6 +7,9 @@ from .adapters import adapter, UpstreamError
 from .security import digest, redacted_error
 
 def ingest(item, c):
+    # The existing production API serializes enum statuses in uppercase.
+    # Persist one canonical form for quotas, cancellation and event emission.
+    item=dict(item,status=str(item['status']).lower(),source=str(item.get('source','')).lower(),media_type=str(item.get('media_type','')).lower())
     key=item['require_key']
     previous=c.execute('SELECT * FROM requests WHERE require_key=%s FOR UPDATE',(key,)).fetchone()
     if previous and int(item['revision'])<previous['revision']:
@@ -88,7 +91,7 @@ def dispatch_one():
             response=upstream.api('POST','/api/v2/integrations/media-requests/'+quote(item['require_key'],safe='')+'/events',json=payload)
             c.execute('UPDATE outbox SET sent_at=now(),last_error=%s WHERE id=%s',('',item['id']))
             c.execute('UPDATE requests SET revision=%s,status=%s,remote_job=%s,updated_at=now() WHERE require_key=%s',
-                      (response['revision'],response['status'],str(item['job_id']),item['require_key']))
+                      (response['revision'],str(response['status']).lower(),str(item['job_id']),item['require_key']))
         except Exception as e:
             attempts=item['attempts']+1
             wait=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempts,9)))

@@ -6,7 +6,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urljoin
 
 import httpx
 from psycopg.types.json import Jsonb
@@ -106,6 +106,34 @@ class Adapter:
         except ValueError as e:
             raise UpstreamError('上游返回非 JSON 数据，请检查接口地址') from e
 
+    def download_torrent(self,url):
+        # Download links may legitimately redirect to a CDN. No account headers
+        # or cookies are copied from API calls; validate every hop and bound data.
+        with httpx.Client(timeout=30,follow_redirects=False,trust_env=False) as client:
+            for hop in range(4):
+                host=urlsplit(url).hostname
+                private=bool(self.cfg.get('allow_private')) and host==self.host
+                endpoint(url,private)
+                if urlsplit(url).scheme!='https' and not private:
+                    raise UpstreamError('种子下载仅允许 HTTPS 或已授权的内网索引器',permanent=True)
+                with account_slot(self.row),client.stream('GET',url,headers={'User-Agent':'Jianwei-Media-Orchestrator'}) as response:
+                    if response.status_code in (301,302,303,307,308):
+                        location=response.headers.get('location','')
+                        if not location:raise UpstreamError('种子下载跳转缺少目标地址')
+                        url=urljoin(url,location)
+                        continue
+                    if response.status_code!=200:
+                        raise UpstreamError('种子下载未完成',response.status_code,120,response.status_code in (401,403))
+                    data=bytearray();started=time.monotonic()
+                    for chunk in response.iter_bytes():
+                        data.extend(chunk)
+                        if len(data)>10*1024**2 or time.monotonic()-started>45:
+                            raise UpstreamError('种子文件大小或下载时间超过限制',permanent=True)
+                    if not data.startswith(b'd'):
+                        raise UpstreamError('下载结果不是有效种子文件',permanent=True)
+                    return bytes(data)
+        raise UpstreamError('种子下载跳转次数超过限制',permanent=True)
+
 class OpenList(Adapter):
     def call(self, operation, body):
         data = self.json('POST', '/api/fs/'+operation, json=body, headers={'Authorization': self.secret.get('token', '')})
@@ -180,7 +208,7 @@ class MTeam(Adapter):
         if not isinstance(url, str):
             raise UpstreamError('馒头未返回种子链接')
         # 令牌只发送到该站 API 主机。重定向不携带 x-api-key。
-        return self.request('GET', url).content
+        return self.download_torrent(url)
 
 class Torznab(Adapter):
     def api_url(self):
@@ -209,7 +237,7 @@ class Torznab(Adapter):
         return rows
 
     def torrent(self, candidate):
-        return self.request('GET', candidate['url']).content
+        return self.download_torrent(candidate['url'])
 
 class QBittorrent(Adapter):
     def __init__(self, row):

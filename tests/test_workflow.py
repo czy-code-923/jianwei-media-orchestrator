@@ -216,6 +216,23 @@ def test_torznab_accepts_copied_full_api_path(monkeypatch):
     item.base='https://index.example/api/v2.0/indexers/abc/results/torznab'
     assert item.api_url().endswith('/torznab/api')
 
+def test_torrent_cdn_redirect_is_bounded_and_does_not_forward_credentials(monkeypatch):
+    import httpx,socket
+    from contextlib import nullcontext
+    from orchestrator import adapters
+    base=httpx.Client;seen=[]
+    def respond(request):
+        seen.append(request)
+        if request.url.host=='index.example':return httpx.Response(302,headers={'Location':'https://cdn.example/file'})
+        return httpx.Response(200,content=b'd4:infodee')
+    monkeypatch.setattr(adapters.httpx,'Client',lambda **kw:base(transport=httpx.MockTransport(respond),**kw))
+    monkeypatch.setattr(adapters,'account_slot',lambda *a,**k:nullcontext())
+    monkeypatch.setattr(socket,'getaddrinfo',lambda host,*a:[(socket.AF_INET,socket.SOCK_STREAM,6,'',(host if host=='127.0.0.1' else '8.8.8.8',443))])
+    item=object.__new__(adapters.Adapter);item.host='index.example';item.cfg={};item.row={}
+    assert item.download_torrent('https://index.example/file')==b'd4:infodee'
+    assert len(seen)==2 and all('Authorization' not in r.headers and 'x-api-key' not in r.headers for r in seen)
+    with pytest.raises(ValueError):item.download_torrent('http://127.0.0.1/private')
+
 def test_overview_and_seeding_policy_http():
     from orchestrator.api import app
     with TestClient(app) as client:

@@ -95,9 +95,9 @@ def upgrade(body):
         # The verified source is retained for audit; host scripts and compose are
         # updated from the same release and restored together on failure.
         previous_source=STATE/'previous-source';previous_source.mkdir(exist_ok=True)
-        for name in ['compose.yaml','VERSION','scripts/manager.py']:
-            target=previous_source/name;target.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(ROOT/name,target)
+        for source_name in ['compose.yaml','VERSION','scripts/manager.py']:
+            target=previous_source/source_name;target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(ROOT/source_name,target)
         backup_info=backup();old=environ();oldversion=(ROOT/'VERSION').read_text().strip()
         write('previous.json',{'env':old,'version':oldversion,'backup':backup_info})
         run(['docker','load','-i',str(temp/name)])

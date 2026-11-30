@@ -1,0 +1,51 @@
+import hashlib
+import importlib.util
+import io
+import json
+import tarfile
+from pathlib import Path
+import pytest
+
+def test_verified_upgrade_loads_image_and_rolls_back_source(tmp_path,monkeypatch):
+    pytest.importorskip('fcntl')
+    path=Path(__file__).parents[1]/'scripts'/'manager.py'
+    spec=importlib.util.spec_from_file_location('manager_under_test',path)
+    manager=importlib.util.module_from_spec(spec);spec.loader.exec_module(manager)
+    monkeypatch.setattr(manager,'ROOT',tmp_path)
+    state=tmp_path/'runtime'/'host';state.mkdir(parents=True)
+    monkeypatch.setattr(manager,'STATE',state)
+    (tmp_path/'scripts').mkdir()
+    for name,content in [('compose.yaml','old compose'),('VERSION','0.2.0'),('scripts/manager.py','old manager'),('.env','JW_IMAGE=sha256:old\n')]:
+        (tmp_path/name).write_text(content)
+    version='0.2.3'
+    image=f'jianwei-media-{version}-image.tar.gz'
+    source=f'jianwei-media-{version}-source.tar.gz'
+    archive=io.BytesIO()
+    with tarfile.open(fileobj=archive,mode='w:gz') as tar:
+        for name,content in [('VERSION',version),('compose.yaml','new compose'),('scripts/manager.py','new manager')]:
+            raw=content.encode();info=tarfile.TarInfo('source/'+name);info.size=len(raw);tar.addfile(info,io.BytesIO(raw))
+    blobs={image:b'fake-image',source:archive.getvalue(),'release.json':json.dumps({'version':version,'schema':1}).encode()}
+    blobs['SHA256SUMS']='\n'.join(hashlib.sha256(raw).hexdigest()+'  '+name for name,raw in blobs.items()).encode()
+    release={'draft':False,'assets':[{'name':name,'browser_download_url':'https://assets.example/'+name} for name in blobs]}
+    def fetch(url,asset=False):
+        return io.BytesIO(blobs[url.rsplit('/',1)[1]] if asset else json.dumps(release).encode())
+    monkeypatch.setattr(manager,'fetch',fetch)
+    loaded=[]
+    def run(args,**kwargs):
+        if args[:2]==['docker','load']:
+            target=Path(args[-1]);assert target.is_file() and target.name==image
+            loaded.append(target.name);return b'loaded'
+        if args[:3]==['docker','image','inspect']:return b'sha256:new\n'
+        raise AssertionError(args)
+    monkeypatch.setattr(manager,'run',run)
+    monkeypatch.setattr(manager,'backup',lambda:{'file':'verified.age'})
+    monkeypatch.setattr(manager,'dc',lambda *args:b'')
+    monkeypatch.setattr(manager,'health',lambda:None)
+    manager.upgrade({'tag':'v'+version})
+    assert loaded==[image]
+    assert manager.environ()['JW_IMAGE']=='sha256:new'
+    assert (tmp_path/'compose.yaml').read_text()=='new compose'
+    manager.rollback()
+    assert manager.environ()['JW_IMAGE']=='sha256:old'
+    assert (tmp_path/'scripts/manager.py').read_text()=='old manager'
+    assert (tmp_path/'VERSION').read_text()=='0.2.0'

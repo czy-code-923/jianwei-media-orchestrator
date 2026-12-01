@@ -253,8 +253,14 @@ def _expire_claim(row):
     try:
         try:info=remote.stat(row['path'])
         except UpstreamError as e:
-            if e.status not in (404,):raise
-            info=None
+            if e.status==404:info=None
+            elif not e.permanent:
+                parent,name=row['path'].rsplit('/',1)
+                listing=remote.call('list',{'path':parent,'page':1,'per_page':100,'refresh':True}) or {}
+                entries=listing.get('content') or []
+                if not isinstance(entries,list) or type(listing.get('total')) is not int or listing['total']!=len(entries) or any(x.get('name')==name for x in entries):raise e
+                info=None
+            else:raise
         if info is not None:
             if int(info.get('size',-1))!=row['size']:raise UpstreamError('副本大小已变更，停止自动删除',permanent=True)
             remote.call('remove',{'dir':row['path'].rsplit('/',1)[0],'names':[row['path'].rsplit('/',1)[1]]})

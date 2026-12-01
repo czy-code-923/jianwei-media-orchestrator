@@ -17,9 +17,11 @@ def fingerprint(entry):
 def observed(c,row,path,entry):
     fid,sha=fingerprint(entry);size=int(entry.get('size') or 0)
     prior=c.execute('SELECT * FROM resources WHERE connector_id=%s AND path=%s',(row['id'],path)).fetchone()
-    if not prior and (fid or sha):
-        matches=c.execute("SELECT * FROM resources WHERE connector_id=%s AND size=%s AND retired_at IS NULL AND ((%s<>'' AND provider_file_id=%s) OR (%s<>'' AND provider_hash=%s)) LIMIT 2",(row['id'],size,fid,fid,sha,sha)).fetchall()
-        if len(matches)==1 and matches[0]['missing_since']:
+    if (not prior or not prior['emby_item_id']) and (fid or sha):
+        matches=c.execute("SELECT * FROM resources WHERE connector_id=%s AND size=%s AND retired_at IS NULL AND id<>%s AND ((%s<>'' AND provider_file_id=%s) OR (%s<>'' AND provider_hash=%s AND missing_since IS NOT NULL)) LIMIT 2",(row['id'],size,prior['id'] if prior else uuid.UUID(int=0),fid,fid,sha,sha)).fetchall()
+        busy=prior and (c.execute("SELECT 1 FROM jobs WHERE state NOT IN ('completed','cancelled','failed') AND context::text LIKE %s LIMIT 1",('%'+str(prior['id'])+'%',)).fetchone() or c.execute('SELECT 1 FROM replica_tasks WHERE source_id=%s LIMIT 1',(prior['id'],)).fetchone())
+        if len(matches)==1 and not busy:
+            if prior:c.execute('DELETE FROM resources WHERE id=%s',(prior['id'],))
             prior=matches[0]
             c.execute('UPDATE resources SET path=%s,missing_since=NULL,available=true,mapping_version=mapping_version+1 WHERE id=%s',(path,prior['id']))
             c.execute('DELETE FROM link_cache WHERE connector_id=%s',(row['id'],))

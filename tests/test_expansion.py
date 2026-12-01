@@ -58,6 +58,35 @@ def test_missing_without_stable_fingerprint_never_merges_by_name():
         reconcile.observed(c,{'id':cid},'/drive/two/file.mkv',{'name':'file.mkv','size':10})
         assert c.execute('SELECT count(*) AS n FROM resources').fetchone()['n']==2
 
+
+def test_move_reconciles_when_new_directory_was_scanned_first():
+    cid=connector('/drive');old=uuid.uuid4();sha='b'*40
+    with db.tx() as c:
+        c.execute("INSERT INTO resources(id,asset_key,connector_id,path,size,emby_item_id,provider_hash) VALUES(%s,'one',%s,'/drive/old/file.mkv',10,'native',%s)",(old,cid,sha))
+        reconcile.observed(c,{'id':cid},'/drive/new/file.mkv',{'size':10,'hash_info':{'sha1':sha}})
+        assert c.execute('SELECT count(*) AS n FROM resources').fetchone()['n']==2
+        c.execute('UPDATE resources SET missing_since=now() WHERE id=%s',(old,))
+        reconcile.observed(c,{'id':cid},'/drive/new/file.mkv',{'size':10,'hash_info':{'sha1':sha}})
+        rows=c.execute('SELECT * FROM resources').fetchall()
+        assert len(rows)==1 and rows[0]['id']==old and rows[0]['emby_item_id']=='native' and rows[0]['path']=='/drive/new/file.mkv'
+
+
+def test_replica_cleanup_recovers_after_remote_delete_before_commit(monkeypatch):
+    main,secondary,source,target,task,path=replica_fixture()
+    with db.tx() as c:c.execute('INSERT INTO remote_delete_receipts(resource_id,proof) VALUES(%s,%s)',(target,Jsonb({'path':path})))
+    class Cloud:
+        def __init__(self,row):self.row=row
+        def stat(self,p):
+            if self.row['id']==main:return {'size':10}
+            from orchestrator.adapters import UpstreamError
+            raise UpstreamError('provider uses generic 500 for missing file',500)
+        def call(self,op,body):
+            assert op=='list' and body['refresh'] is True
+            return {'total':0,'content':None}
+    monkeypatch.setattr(replicas,'OpenList',Cloud)
+    assert replicas.expire_one()
+    with db.tx() as c:assert c.execute('SELECT state FROM remote_delete_receipts').fetchone()['state']=='deleted'
+
 def replica_fixture():
     main=connector('/main');secondary=connector('/secondary');source,target,task=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
     path='/secondary/见微副本/'+str(task)+'/payload.mp4'

@@ -44,7 +44,8 @@ def test_verified_upgrade_loads_image_and_rolls_back_source(tmp_path,monkeypatch
     ownership=[]
     monkeypatch.setattr(manager.os,'chown',lambda path,uid,gid:ownership.append((path,uid,gid)))
     manager.upgrade({'tag':'v'+version})
-    assert ownership==[(tmp_path/'runtime/openlist-transfer',10004,10004)]
+    # tarfile may also request chown(-1,-1) when tests run as root.
+    assert [entry for entry in ownership if entry[1:]!=( -1,-1)]==[(tmp_path/'runtime/openlist-transfer',10004,10004)]
     assert (tmp_path/'runtime/openlist-transfer').stat().st_mode & 0o777==0o700
     assert loaded==[image]
     assert manager.environ()['JW_IMAGE']=='sha256:new'

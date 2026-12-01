@@ -124,10 +124,11 @@ def attach(jid,body):
     return {'ok':True,'id':str(jid)}
 
 def install(app,admin):
-    from . import feeds,notifications,replicas
+    from . import feeds,notifications,replicas,metadata_history
     feeds.install(app,admin)
     notifications.install(app,admin)
     replicas.install(app,admin)
+    metadata_history.install(app,admin)
 
     @app.get('/api/cloud/browse',dependencies=[Depends(admin)])
     def browse(account:uuid.UUID,path:str='',page:int=1):

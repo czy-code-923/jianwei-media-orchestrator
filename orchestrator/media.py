@@ -5,9 +5,10 @@ import shutil
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from pathlib import Path
 from . import config, db
-from .adapters import Adapter, UpstreamError
+from .adapters import Adapter, UpstreamError, Deferred
 from .security import digest, local_path, safe_name
 from .records import tracked
 
@@ -109,8 +110,35 @@ class TVDB(Adapter):
         self.json('POST','/v4/login',json={'apikey':self.secret.get('token',''),'pin':self.secret.get('pin','')})
         return {'ok':True,'language':'zho'}
 
+@contextmanager
+def metadata_guard(identity):
+    with db.tx() as connection:
+        locked=connection.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,7)) AS locked',(asset_key(identity),)).fetchone()['locked']
+        if not locked:raise Deferred('该媒体资料正在更新，请稍后重试',retry_after=5)
+        yield
+
+
+def snapshot_metadata(directory):
+    current=local_path(directory/'metadata.json',[config.ROOT/'metadata'])
+    if current.stat().st_size>4*1024*1024:raise UpstreamError('元数据快照超出容量限制',permanent=True)
+    version=str(time.time_ns())
+    poster=directory/'poster.jpg'
+    if poster.exists():
+        poster=local_path(poster,[config.ROOT/'metadata'])
+        if poster.stat().st_size>8*1024*1024:raise UpstreamError('海报快照超出容量限制',permanent=True)
+        atomic_write(directory/'history'/(version+'.jpg'),poster.read_bytes())
+    # JSON written last is the commit marker for this bounded snapshot.
+    atomic_write(directory/'history'/(version+'.json'),current.read_bytes())
+    return version+'.json'
+
+
 @tracked('scrape')
 def metadata(identity, title, force=False):
+    with metadata_guard(identity):
+        return _metadata(identity,title,force)
+
+
+def _metadata(identity, title, force=False):
     key=digest(asset_key(identity))
     directory=config.ROOT/'metadata'/key
     current=directory/'metadata.json'
@@ -137,7 +165,7 @@ def metadata(identity, title, force=False):
     data['_identity']=identity
     data['_title']=data.get('title') or data.get('name') or title
     if current.exists():
-        atomic_write(directory/('history/'+str(time.time_ns())+'.json'), current.read_bytes())
+        snapshot_metadata(directory)
     atomic_write(current,json.dumps(data,ensure_ascii=False,indent=2).encode())
     # 海报独立于视频生命周期；下载失败保留元数据，允许后续重刮。
     if data.get('poster_path'):

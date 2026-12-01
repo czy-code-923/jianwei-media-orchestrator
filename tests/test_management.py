@@ -17,6 +17,43 @@ def test_xian_ni_matches_verified_english_alias_and_exact_episode():
     assert not media.matches(candidate|{'title':'Renegade Immortal S01E168 2160p'},identity,['Renegade Immortal'])
     assert not media.matches(candidate|{'title':'Other Show S01E169 2160p'},identity,['仙逆','Renegade Immortal'])
 
+def test_metadata_history_restore_preserves_media_and_rejects_stale_or_foreign_versions(tmp_path):
+    from orchestrator import metadata_history
+    from orchestrator.security import GuardError
+    from fastapi import HTTPException
+    ident={'source':'tmdb','media_id':123,'media_type':'movie'}
+    root=metadata_history.directory(ident);root.mkdir(parents=True)
+    first={'_identity':ident,'_title':'旧版标题','id':123,'overview':'旧版简介'}
+    second=first|{'_title':'新版标题','overview':'新版简介'}
+    media.atomic_write(root/'metadata.json',json.dumps(first).encode())
+    media.atomic_write(root/'poster.jpg',b'old-poster')
+    version=media.snapshot_metadata(root)
+    media.atomic_write(root/'metadata.json',json.dumps(second).encode())
+    media.atomic_write(root/'poster.jpg',b'new-poster')
+    video=tmp_path/'downloads'/'source.mkv';video.write_bytes(b'untouched-video')
+    before=metadata_history.history(ident)
+    assert before['items'][0]['title']=='旧版标题' and before['items'][0]['poster_saved']
+    result=metadata_history.restore(ident,version,before['current_sha256'])
+    assert result['poster_restored'] and json.loads((root/'metadata.json').read_bytes())==first
+    assert (root/'poster.jpg').read_bytes()==b'old-poster' and video.read_bytes()==b'untouched-video'
+    with pytest.raises(HTTPException) as stale:
+        metadata_history.restore(ident,version,before['current_sha256'])
+    assert stale.value.status_code==409
+    current=metadata_history.history(ident)
+    metadata_history.restore(ident,result['undo_version'],current['current_sha256'])
+    assert json.loads((root/'metadata.json').read_bytes())==second and (root/'poster.jpg').read_bytes()==b'new-poster'
+    foreign=first|{'_identity':ident|{'media_id':999}}
+    media.atomic_write(root/'history'/'1.json',json.dumps(foreign).encode())
+    with pytest.raises(HTTPException) as wrong:
+        metadata_history.restore(ident,'1.json',metadata_history.history(ident)['current_sha256'])
+    assert wrong.value.status_code==409
+    outside=tmp_path/'outside.json';outside.write_text(json.dumps(first))
+    (root/'history'/'2.json').symlink_to(outside)
+    with pytest.raises(GuardError):metadata_history.history(ident)
+    with db.tx() as c:
+        assert c.execute("SELECT count(*) AS n FROM media_operations WHERE kind='metadata_restore' AND state='completed'").fetchone()['n']==2
+
+
 def test_share_detection_and_bounded_rss():
     assert identify('https://115cdn.com/s/example?password=redacted')['provider']=='115'
     assert identify('https://drive.google.com/file/d/example/view')['provider']=='google'

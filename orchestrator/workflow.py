@@ -232,12 +232,7 @@ def step(job):
             row=accounts[len(uploaded)%len(accounts)]
             cloud=OpenList(row)
             p=local_path(f['path'],[config.ROOT/'downloads',config.ROOT/'staging'])
-            staging=config.ROOT/'staging'/str(job['id'])/p.name
-            staging.parent.mkdir(parents=True,exist_ok=True)
-            if not staging.exists():
-                if shutil.disk_usage(config.ROOT).free-p.stat().st_size<float(job['policy']['min_free_gb'])*1024**3:
-                    raise Deferred('暂存空间不足，保留下载源',retry_after=600)
-                shutil.copyfile(p,staging)
+            staging=stage_upload(job,p,int(f['size']))
             remote=row['config'].get('root','/').rstrip('/')+'/'+safe_name(job['title'])+'/'+safe_name(p.name)
             try:
                 info=cloud.stat(remote)
@@ -246,7 +241,7 @@ def step(job):
                     raise
                 info={}
             if not info:
-                cloud.upload(staging,remote)
+                cloud.upload(staging,remote,int(job['policy'].get('upload_limit_kib',job['policy'].get('download_limit_kib',4096))))
                 raise Deferred('上传请求已提交，等待远端完成后再校验',retry_after=60)
             if int(info.get('size',-1))!=p.stat().st_size:
                 raise UpstreamError('远端同名文件大小不同，禁止覆盖或删本地',permanent=True)
@@ -353,6 +348,32 @@ def stop_owned_download(job):
     qb=adapter(rows[0])
     for torrent in qb.find('jw-'+str(job['id'])):
         qb.stop(torrent['hash'])
+
+def stage_upload(job,source,expected):
+    """Copy atomically; a crashed previous copy must never become an upload source."""
+    import os
+    info=source.stat()
+    if info.st_size!=expected or time.time()-info.st_mtime<30:raise Deferred('下载源尚未稳定或大小变化，未执行上传',retry_after=60)
+    directory=config.ROOT/'staging'/str(job['id'])
+    directory.mkdir(parents=True,exist_ok=True)
+    staging=directory/source.name
+    if staging.exists():
+        local_path(staging,[config.ROOT/'staging'])
+        if staging.stat().st_nlink!=1:raise UpstreamError('上传暂存与其他文件存在硬链接，停止覆盖',permanent=True)
+        if staging.stat().st_size==expected:return staging
+    if shutil.disk_usage(config.ROOT).free-expected<float(job['policy']['min_free_gb'])*1024**3:raise Deferred('暂存空间不足，保留下载源',retry_after=600)
+    temporary=directory/(source.name+'.copying')
+    if temporary.exists():
+        local_path(temporary,[config.ROOT/'staging'])
+        if temporary.stat().st_nlink!=1:raise UpstreamError('暂存复制路径异常',permanent=True)
+    with source.open('rb') as original,temporary.open('wb') as copied:
+        while chunk:=original.read(1024*1024):copied.write(chunk)
+        copied.flush();os.fsync(copied.fileno())
+    after=source.stat()
+    if (info.st_ino,info.st_size,info.st_mtime_ns)!=(after.st_ino,after.st_size,after.st_mtime_ns) or temporary.stat().st_size!=expected:raise Deferred('暂存复制期间源文件改变，保留源文件并重试',retry_after=60)
+    with temporary.open('rb') as copied:os.fsync(copied.fileno())
+    temporary.replace(staging)
+    return staging
 
 def coverage(files, identity, expected):
     if identity['media_type']=='movie':

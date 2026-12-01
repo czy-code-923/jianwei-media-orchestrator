@@ -20,6 +20,12 @@ def write(name,data):
     p=STATE/name;t=p.with_suffix('.tmp');t.write_text(json.dumps(data,indent=2));t.chmod(0o600);t.replace(p)
 def progress(phase,**kw):write('status.json',{'phase':phase,'at':int(time.time()),**kw})
 def dc(*args):return run(['docker','compose','--env-file',str(ROOT/'.env'),'-f',str(ROOT/'compose.yaml'),*args])
+
+def transfer_directory():
+    directory=ROOT/'runtime/openlist-transfer'
+    if directory.is_symlink():raise ValueError('OpenList temporary directory must not be a symlink')
+    directory.mkdir(parents=True,exist_ok=True)
+    os.chown(directory,10004,10004);directory.chmod(0o700)
 def environ():return dict(line.split('=',1) for line in (ROOT/'.env').read_text().splitlines() if '=' in line and not line.startswith('#'))
 def saveenv(values):
     text='\n'.join(k+'='+str(v) for k,v in values.items())+'\n'
@@ -64,7 +70,7 @@ def rollback():
     for name in ['compose.yaml','VERSION','scripts/manager.py']:
         source=STATE/'previous-source'/name
         if source.exists():shutil.copyfile(source,ROOT/name)
-    saveenv(previous['env']);dc('up','-d','--no-deps','api','worker','scheduler');health()
+    saveenv(previous['env']);dc('up','-d','--no-deps','openlist','api','worker','scheduler');health()
     progress('rolled_back',version=previous['version'])
     return {'message':'已回滚应用；加法数据库结构保留'}
 def upgrade(body):
@@ -105,7 +111,8 @@ def upgrade(body):
         try:
             for name in ['compose.yaml','VERSION','scripts/manager.py']:
                 shutil.copyfile(tree/name,ROOT/name)
-            saveenv(old|{'JW_IMAGE':image});dc('up','-d','--no-deps','api','worker','scheduler');health()
+            transfer_directory()
+            saveenv(old|{'JW_IMAGE':image});dc('up','-d','--no-deps','openlist','api','worker','scheduler');health()
             releases=ROOT/'releases';releases.mkdir(exist_ok=True)
             shutil.copyfile(temp/source,releases/source)
             progress('completed',version=version)
@@ -219,6 +226,7 @@ def install():
             run(['docker','pull',reference]);env[variable]=run(['docker','image','inspect',reference,'--format','{{index .RepoDigests 0}}']).decode().strip()
     env.setdefault('OPENLIST_ADMIN_PASSWORD',secrets.token_urlsafe(32))
     saveenv(env)
+    transfer_directory()
     for name in ['qbittorrent','data/downloads']:
         p=ROOT/'runtime'/name;p.mkdir(parents=True,exist_ok=True);os.chown(p,10004,10004);p.chmod(0o700)
     for p in [ROOT/'runtime/data',LEGACY/'runtime/media/jianwei']:

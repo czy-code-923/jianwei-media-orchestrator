@@ -214,3 +214,18 @@ def test_cancel_blocked_task_is_claimable_and_stops_only_its_download(monkeypatc
     monkeypatch.setattr(workflow,'adapter',lambda row:QB())
     workflow.stop_owned_download(job|{'context':{'candidate':{'id':'resource'}}})
     assert calls==[('find','jw-'+str(job['id'])),('stop','owned')]
+
+def test_staging_copy_recovers_interrupted_copy_and_rejects_hardlink(tmp_path):
+    from orchestrator import workflow
+    from orchestrator.adapters import UpstreamError
+    from orchestrator import config
+    import os
+    source=tmp_path/'downloads'/'fixture.mkv';source.write_bytes(b'complete-file')
+    os.utime(source,(time.time()-90,time.time()-90))
+    job={'id':uuid.uuid4(),'policy':{'min_free_gb':0}}
+    folder=tmp_path/'staging'/str(job['id']);folder.mkdir()
+    staging=folder/source.name;staging.write_bytes(b'partial')
+    completed=workflow.stage_upload(job,source,source.stat().st_size)
+    assert completed.read_bytes()==b'complete-file' and source.read_bytes()==b'complete-file'
+    completed.unlink();os.link(source,completed)
+    with pytest.raises(UpstreamError,match='硬链接'):workflow.stage_upload(job,source,source.stat().st_size)

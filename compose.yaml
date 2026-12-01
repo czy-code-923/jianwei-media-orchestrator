@@ -32,8 +32,9 @@ services:
     pids_limit: 96
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    environment: {TZ: Asia/Shanghai, UMASK: '077', OPENLIST_ADMIN_PASSWORD: '${OPENLIST_ADMIN_PASSWORD}'}
+    environment: {TZ: Asia/Shanghai, UMASK: '077', OPENLIST_ADMIN_PASSWORD: '${OPENLIST_ADMIN_PASSWORD}', TEMP_DIR: /opt/openlist-transfer}
     tmpfs: ["/opt/openlist/data:size=134217728,uid=10004,gid=10004,mode=0700"]
+    volumes: ["./runtime/openlist-transfer:/opt/openlist-transfer"]
     ports: [127.0.0.1:13102:5244]
     logging: {driver: json-file, options: {max-size: 5m, max-file: '2'}}
   downloader:

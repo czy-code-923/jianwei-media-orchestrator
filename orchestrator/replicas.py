@@ -16,7 +16,7 @@ from . import db,config,workflow
 from .adapters import OpenList,UpstreamError,Deferred
 from .security import digest,local_path,cloud_path,safe_name,endpoint,redacted_error
 
-DEFAULT={'auto_replicate':False,'hot_threshold':3,'max_replicas':3,'target_accounts':[],'daily_budget_gb':20,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
+DEFAULT={'auto_replicate':False,'hot_threshold':2,'max_replicas':3,'target_accounts':[],'daily_budget_gb':20,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
 
 def policy():return DEFAULT|db.setting('gateway_policy',{})
 
@@ -180,7 +180,7 @@ def plan_hot():
 
 class Policy(BaseModel):
     auto_replicate:bool=False
-    hot_threshold:int=Field(default=3,ge=2,le=100)
+    hot_threshold:int=Field(default=2,ge=2,le=100)
     max_replicas:int=Field(default=3,ge=1,le=10)
     target_accounts:list[uuid.UUID]=Field(default_factory=list,max_length=30)
     daily_budget_gb:int=Field(default=20,ge=1,le=1000)

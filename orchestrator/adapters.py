@@ -143,11 +143,13 @@ class Adapter:
     def request(self, method, path, **kwargs):
         url = path if path.startswith(('https://', 'http://')) else self.base + path
         endpoint(url, bool(self.cfg.get('allow_private')), {self.host})
-        with account_slot(self.row,'upload' if method.upper()=='PUT' and '/api/fs/put' in url else 'api'), httpx.Client(timeout=httpx.Timeout(45, read=900), follow_redirects=False, trust_env=False) as client:
+        uploading=method.upper()=='PUT' and '/api/fs/put' in url
+        with account_slot(self.row,'upload' if uploading else 'api'), httpx.Client(timeout=httpx.Timeout(45, read=900,write=900 if uploading else 45), follow_redirects=False, trust_env=False) as client:
             try:
                 r = client.request(method, url, **kwargs)
             except httpx.HTTPError as e:
-                raise UpstreamError('上游连接失败') from e
+                kind=type(e).__name__
+                raise UpstreamError('上游传输暂未完成（'+kind+'）' if uploading else '上游连接失败（'+kind+'）') from e
             if r.status_code >= 400:
                 delay = r.headers.get('Retry-After', '120')
                 if r.status_code==409:

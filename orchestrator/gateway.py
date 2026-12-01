@@ -12,7 +12,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from . import config, db
-from .adapters import OpenList, UpstreamError
+from .adapters import OpenList, UpstreamError, Deferred
 from .security import digest, endpoint, seal, unseal
 
 def shared_secret():
@@ -30,22 +30,53 @@ class Resolve(BaseModel):
     ua: str=Field(default='',max_length=1000)
     ip: str=Field(default='',max_length=100)
     method: str=Field(default='GET',pattern=r'^(GET|HEAD)$')
+    viewer: str=Field(default='',max_length=64,pattern=r'^[a-f0-9]*$')
+    media_source_id:str=Field(default='',max_length=100,pattern=r'^[A-Za-z0-9_-]*$')
 
-def choose(item_id,ua,ip):
+def reserve(connector,item_id,viewer,media_source_id=''):
+    """同账号事务串行分配；API 并发和实际播放槽位分别计算。"""
     with db.tx() as c:
-        rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND r.available AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(item_id,)).fetchall()
+        account=c.execute('SELECT config FROM connectors WHERE id=%s FOR UPDATE',(connector,)).fetchone()
+        cfg=account['config']
+        own=c.execute('SELECT * FROM playback_leases WHERE viewer=%s AND item_id=%s FOR UPDATE',(viewer,item_id)).fetchone()
+        live=own and own['connector_id']==connector and own['media_source_id']==media_source_id and own['expires_at']>c.execute('SELECT now() AS n').fetchone()['n']
+        if live:
+            c.execute("UPDATE playback_leases SET expires_at=greatest(expires_at,now()+interval '90 seconds'),updated_at=now() WHERE viewer=%s AND item_id=%s",(viewer,item_id))
+            return True
+        active=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(connector,)).fetchone()['n']
+        starts=c.execute("SELECT count(*) AS n FROM playback_starts WHERE connector_id=%s AND created_at>now()-%s*interval '1 second'",(connector,int(cfg.get('play_window_seconds',60)))).fetchone()['n']
+        if active>=int(cfg.get('play_max_concurrent',2)) or starts>=int(cfg.get('play_max_starts',10)):
+            return False
+        c.execute("INSERT INTO playback_leases(viewer,item_id,connector_id,media_source_id,expires_at) VALUES(%s,%s,%s,%s,now()+interval '90 seconds') ON CONFLICT(viewer,item_id) DO UPDATE SET connector_id=excluded.connector_id,media_source_id=excluded.media_source_id,state='reserved',created_at=now(),updated_at=now(),expires_at=excluded.expires_at",(viewer,item_id,connector,media_source_id))
+        c.execute('INSERT INTO playback_starts(connector_id,item_id) VALUES(%s,%s)',(connector,item_id))
+        return True
+
+def release(connector,item_id,viewer):
+    with db.tx() as c:
+        c.execute('DELETE FROM playback_leases WHERE connector_id=%s AND item_id=%s AND viewer=%s',(connector,item_id,viewer))
+
+def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
+    with db.tx() as c:
+        rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s OR r.emby_source_id='') AND r.available AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(item_id,media_source_id,media_source_id)).fetchall()
+    if not media_source_id and any(r['labels'].get('primary_source') for r in rows):
+        rows=[r for r in rows if r['labels'].get('primary_source')]
     candidates=[]
     for row in rows:
         if not row['config'].get('redirect_compatible',False):
             continue
         with db.tx() as c:
-            count=c.execute("SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND scope='playback_hint' AND expires_at>now()",(row['connector_id'],)).fetchone()['n']
+            count=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['connector_id'],)).fetchone()['n']
         weight=float(row['config'].get('weight',1))/(1+count+row['failures']*3+row['health'].get('latency_ms',0)/1000)
         candidates.append((weight,row))
     candidates.sort(key=lambda x:x[0],reverse=True)
+    capacity=False
+    viewer=viewer or digest(ip+'\0'+ua)
     for _,r in candidates:
+        if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id']):
+            capacity=True
+            continue
         # 缓存隔离至账号、资源、UA、客户端 IP 和映射版本。
-        key=digest(str(r['id'])+'\0'+ua+'\0'+ip+'\0'+str(r['mapping_version']))
+        key=digest(str(r['id'])+'\0'+viewer+'\0'+ua+'\0'+ip+'\0'+str(r['mapping_version']))
         with db.tx() as c:
             # 数据库事务锁实现跨工作进程 singleflight；缓存前始终由旧后台鉴权。
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,1))',(key,))
@@ -64,14 +95,20 @@ def choose(item_id,ua,ip):
                         next(response.iter_bytes(chunk_size=1),b'')
                 ttl=min(90,max(5,int(r['config'].get('link_ttl',30))))
                 c.execute("INSERT INTO link_cache(cache_key,connector_id,ciphertext,expires_at,mapping_version) VALUES(%s,%s,%s,now()+%s*interval '1 second',%s) ON CONFLICT(cache_key) DO UPDATE SET ciphertext=excluded.ciphertext,expires_at=excluded.expires_at,mapping_version=excluded.mapping_version",(key,r['connector_id'],seal({'url':target}),ttl,r['mapping_version']))
-                c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'playback_hint',now()+interval '90 seconds')",(uuid.uuid4(),r['connector_id']))
                 c.execute('UPDATE resources SET verified_at=now() WHERE id=%s',(r['id'],))
                 db.audit('resolve','已签发直链；实际播放以 Emby 事件为准',r['id'],{'account':str(r['connector_id'])},conn=c)
                 return target
             except Exception as e:
+                if enforce:
+                    release(r['connector_id'],item_id,viewer)
+                if isinstance(e,Deferred):
+                    capacity=True
+                    continue
                 c.execute("UPDATE connectors SET failures=failures+1,circuit_until=now()+interval '120 seconds' WHERE id=%s",(r['connector_id'],))
                 c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
                 db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],conn=c)
+    if capacity:
+        raise HTTPException(429,'健康账号的播放槽位已满，请稍后重试',headers={'Retry-After':'10'})
     raise HTTPException(404,'没有已验证可用于 302 的健康副本')
 
 @app.get('/health')
@@ -85,7 +122,42 @@ def resolve(body:Resolve,x_jw_resolver:str=Header(default='')):
     secret=shared_secret()
     if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):
         raise HTTPException(403,'内部网关验证失败')
-    return {'url':choose(body.emby_item_id,body.ua,body.ip),'ttl':30}
+    return {'url':choose(body.emby_item_id,body.ua,body.ip,body.viewer,body.method!='HEAD',body.media_source_id),'ttl':30}
+
+class PlaybackEvent(BaseModel):
+    viewer:str=Field(min_length=32,max_length=64,pattern=r'^[a-f0-9]+$')
+    item_id:str=Field(min_length=1,max_length=100,pattern=r'^[A-Za-z0-9_-]+$')
+    event:str=Field(pattern=r'^(start|progress|stop)$')
+
+@app.post('/internal/playback')
+def playback(body:PlaybackEvent,x_jw_resolver:str=Header(default='')):
+    secret=shared_secret()
+    if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):
+        raise HTTPException(403,'内部网关验证失败')
+    with db.tx() as c:
+        if body.event=='stop':
+            c.execute('DELETE FROM playback_leases WHERE viewer=%s AND item_id=%s',(body.viewer,body.item_id))
+        else:
+            c.execute("UPDATE playback_leases SET state='playing',updated_at=now(),expires_at=now()+interval '180 seconds' WHERE viewer=%s AND item_id=%s AND expires_at>now()",(body.viewer,body.item_id))
+    return {'ok':True}
+
+class MediaInfo(BaseModel):
+    ids:list[str]=Field(max_length=200)
+
+@app.post('/internal/media-info')
+def media_info(body:MediaInfo,x_jw_resolver:str=Header(default='')):
+    secret=shared_secret()
+    if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):
+        raise HTTPException(403,'内部网关验证失败')
+    with db.tx() as c:
+        rows=c.execute("SELECT emby_item_id,emby_source_id,size,path,labels FROM resources WHERE emby_item_id=ANY(%s) AND available AND verified_at IS NOT NULL ORDER BY coalesce((labels->>'primary_source')::boolean,false),mapping_version",(body.ids,)).fetchall()
+    items={}
+    for r in rows:
+        entry={'size':r['size'],'extension':r['path'].rsplit('.',1)[-1].lower(),'labels':r['labels']}
+        old=items.setdefault(r['emby_item_id'],{'sources':{}})
+        old.update(entry)
+        if r['emby_source_id']:old['sources'][r['emby_source_id']]=entry
+    return {'items':items}
 
 @app.api_route('/internal/source/{rid}',methods=['GET','HEAD'])
 def source(rid:uuid.UUID,request:Request,sig:str=''):
@@ -94,10 +166,10 @@ def source(rid:uuid.UUID,request:Request,sig:str=''):
     if len(secret)<32 or not hmac.compare_digest(expected,sig):
         raise HTTPException(403,'无效源引用')
     with db.tx() as c:
-        row=c.execute('SELECT emby_item_id FROM resources WHERE id=%s AND available',(rid,)).fetchone()
+        row=c.execute('SELECT emby_item_id,emby_source_id FROM resources WHERE id=%s AND available',(rid,)).fetchone()
     if not row or not row['emby_item_id']:
         raise HTTPException(503,'资源尚未映射')
-    return RedirectResponse(choose(row['emby_item_id'],request.headers.get('user-agent',''),request.client.host),302,
+    return RedirectResponse(choose(row['emby_item_id'],request.headers.get('user-agent',''),request.client.host,enforce=False,media_source_id=row['emby_source_id']),302,
                             headers={'Cache-Control':'no-store'})
 
 @app.api_route('/internal/source/{rid}/{filename}',methods=['GET','HEAD'])

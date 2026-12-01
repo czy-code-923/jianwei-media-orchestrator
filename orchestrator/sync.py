@@ -33,7 +33,7 @@ def ingest(item, c):
         requester=str(item.get('requester_id','legacy'))
         quota=int(db.system()['user_active_quota'])
         active_count=c.execute("SELECT count(*) AS n FROM requests WHERE requester=%s AND status IN ('accepted','downloading') AND job_id IS NOT NULL AND require_key<>%s",(requester,key)).fetchone()['n']
-        if not job and active_count<quota:
+        if not job and (quota<=0 or active_count<quota):
             job=workflow.create_job(item['title'],identity,conn=c)
         elif not job:
             db.audit('quota','用户活动求片配额已满，等待前序任务结束',key,conn=c)
@@ -55,6 +55,10 @@ def pull():
     if not rows:
         return
     upstream=adapter(rows[0])
+    import time
+    info=upstream.api('GET','/api/v2/integrations/media-worker')
+    if info.get('request_limits'):
+        db.save_setting('sync_limits',info['request_limits']|{'source':'user-management','synced_at':int(time.time())})
     for page in range(1,101):
         data=upstream.api('GET','/api/v2/integrations/media-requests',params={'page':page})
         for item in data.get('items',[]):

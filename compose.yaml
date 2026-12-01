@@ -60,6 +60,9 @@ services:
     healthcheck: {test: [CMD-SHELL, pg_isready -U jianwei -d jianwei], interval: 5s, timeout: 3s, retries: 20}
   api:
     <<: *app
+    networks:
+      default: {}
+      media: {aliases: [jianwei-manager-api]}
     ports: [127.0.0.1:13100:8080]
     volumes:
       - ./runtime/data:/data

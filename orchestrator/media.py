@@ -9,6 +9,7 @@ from pathlib import Path
 from . import config, db
 from .adapters import Adapter, UpstreamError
 from .security import digest, local_path, safe_name
+from .records import tracked
 
 VIDEO = {'.mkv','.mp4','.avi','.m4v','.ts','.m2ts','.mov'}
 
@@ -19,12 +20,18 @@ def episode_number(name):
     match=re.search(r'(?i)S(\d{1,3})[ ._-]*E(\d{1,4})', name)
     return (int(match[1]),int(match[2])) if match else None
 
+def entry_name(name,identity,title):
+    if identity.get('media_type')=='tv' and identity.get('episode') and not episode_number(name):
+        return safe_name(title)+'.S'+str(int(identity.get('season') or 1)).zfill(2)+'E'+str(int(identity['episode'])).zfill(2)+Path(name).suffix.lower()
+    return name
+
 def matches(candidate, identity, titles):
     name=candidate['title']
     normal=lambda s: re.sub(r'[^\w]', '', s).casefold()
-    if not any(normal(t) and normal(t) in normal(name) for t in titles):
+    title_text=normal(name+' '+candidate.get('alt_title',''))
+    if not any(normal(t) and normal(t) in title_text for t in titles):
         return False
-    if identity.get('year') and str(identity['year']) not in name:
+    if identity.get('media_type')=='movie' and identity.get('year') and str(identity['year']) not in name:
         return False
     if identity.get('media_type') in ('tv','series'):
         season=int(identity.get('season') or 1)
@@ -37,8 +44,25 @@ def matches(candidate, identity, titles):
 
 def quality(name):
     n=name.lower()
-    return {'resolution': '2160p' if re.search('2160|4k',n) else '1080p' if '1080' in n else '720p' if '720' in n else 'unknown',
-            'hdr':bool(re.search('hdr|dolby.vision|dovi',n)), 'codec':'hevc' if re.search('hevc|x265|h265',n) else 'h264', 'bitrate':None}
+    resolution=next((str(x)+'p' for x in (4320,2160,1440,1080,720,576,480,360,240,180) if str(x) in n),'2160p' if '4k' in n else 'unknown')
+    return {'resolution': resolution,
+            'hdr':bool(re.search('hdr|dolby.vision|dovi',n)), 'codec':'hevc' if re.search(r'hevc|x265|h[ ._-]?265',n) else 'h264' if re.search(r'avc|x264|h[ ._-]?264',n) else 'unknown', 'bitrate':None}
+
+def resolution_rank(value):
+    match=re.match(r'(\d+)p$',value or '')
+    return int(match[1]) if match else 0
+
+def native_labels(labels,item):
+    result=dict(labels)
+    source=next(iter(item.get('MediaSources') or []),{})
+    streams=item.get('MediaStreams') or source.get('MediaStreams') or []
+    video=next((x for x in streams if x.get('Type')=='Video'),{})
+    if video.get('Height'):result.update(resolution=str(video['Height'])+'p',width=video.get('Width'),height=video['Height'])
+    if video.get('Codec'):result['codec']=video['Codec']
+    bitrate=source.get('Bitrate') or source.get('BitRate') or video.get('BitRate')
+    if bitrate:result['bitrate']=int(bitrate)
+    if item.get('RunTimeTicks'):result['runtime_ticks']=int(item['RunTimeTicks'])
+    return result
 
 def atomic_write(path, data):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -50,10 +74,10 @@ def atomic_write(path, data):
     os.replace(temp,path)
 
 class TMDB(Adapter):
-    def get(self,path):
+    def get(self,path,language='zh-CN',**query):
         token=self.secret.get('token','')
         headers={'Authorization':'Bearer '+token} if len(token)>45 else {}
-        params={'language':'zh-CN'}
+        params={'language':language,**query}
         if not headers:
             params['api_key']=token
         return self.json('GET','/3/'+path,headers=headers,params=params)
@@ -65,6 +89,8 @@ class TMDB(Adapter):
     def metadata(self, identity):
         kind='movie' if identity['media_type']=='movie' else 'tv'
         data=self.get(kind+'/'+str(identity['media_id']))
+        english=self.get(kind+'/'+str(identity['media_id']),language='en-US')
+        data['_aliases']=list(dict.fromkeys(x for x in (english.get('title'),english.get('name'),english.get('original_title'),english.get('original_name')) if x))
         if kind=='tv':
             data['_season']=self.get('tv/'+str(identity['media_id'])+'/season/'+str(identity.get('season') or 1))
         return data
@@ -83,12 +109,21 @@ class TVDB(Adapter):
         self.json('POST','/v4/login',json={'apikey':self.secret.get('token',''),'pin':self.secret.get('pin','')})
         return {'ok':True,'language':'zho'}
 
+@tracked('scrape')
 def metadata(identity, title, force=False):
     key=digest(asset_key(identity))
     directory=config.ROOT/'metadata'/key
     current=directory/'metadata.json'
     if current.exists() and not force:
-        return json.loads(current.read_text(encoding='utf-8'))
+        cached=json.loads(current.read_text(encoding='utf-8'))
+        if identity.get('source','tmdb')=='tmdb' and '_aliases' not in cached:
+            rows=db.connectors('tmdb')
+            if rows:
+                kind='movie' if identity['media_type']=='movie' else 'tv'
+                english=TMDB(rows[0]).get(kind+'/'+str(identity['media_id']),language='en-US')
+                cached['_aliases']=list(dict.fromkeys(x for x in (english.get('title'),english.get('name'),english.get('original_title'),english.get('original_name')) if x))
+                atomic_write(current,json.dumps(cached,ensure_ascii=False,indent=2).encode())
+        return cached
     source=identity.get('source','tmdb')
     rows=db.connectors(source)
     if not rows:
@@ -130,13 +165,29 @@ def expected_episodes(meta, identity):
     # 未播出集同样留在待补齐范围内，不能把正在更新的一季提前完成。
     return {int(x['episode_number']) for x in episodes}
 
-def nfo(meta, identity, filename=None):
+def nfo(meta, identity, filename=None,size=0):
     kind='movie' if identity.get('media_type')=='movie' else 'episodedetails' if filename else 'tvshow'
     root=ET.Element(kind)
     episode=episode_number(filename) if filename else None
     episode_meta=next((x for x in meta.get('_season',{}).get('episodes',[]) if episode and int(x.get('episode_number',0))==episode[1]),{})
     ET.SubElement(root,'title').text=episode_meta.get('name') or meta['_title']
-    ET.SubElement(root,'plot').text=meta.get('overview','')
+    ET.SubElement(root,'plot').text=episode_meta.get('overview') or meta.get('overview','')
+    original=meta.get('original_title') or meta.get('original_name')
+    if original:ET.SubElement(root,'originaltitle').text=original
+    date=episode_meta.get('air_date') or meta.get('release_date') or meta.get('first_air_date') or ''
+    if date:
+        ET.SubElement(root,'year').text=date[:4]
+        ET.SubElement(root,'aired' if filename else 'premiered').text=date
+    if meta.get('vote_average') is not None:
+        ET.SubElement(root,'rating').text=str(meta['vote_average'])
+        ET.SubElement(root,'votes').text=str(meta.get('vote_count',0))
+    for genre in meta.get('genres',[]):
+        if genre.get('name'):ET.SubElement(root,'genre').text=genre['name']
+    for company in meta.get('production_companies',[])[:8]:
+        if company.get('name'):ET.SubElement(root,'studio').text=company['name']
+    for country in meta.get('production_countries',[]):
+        if country.get('name'):ET.SubElement(root,'country').text=country['name']
+    if size>0:ET.SubElement(root,'filesize').text=str(int(size))
     provider_id=episode_meta.get('id') if filename else identity['media_id']
     if provider_id:
         ET.SubElement(root,'uniqueid',type=identity.get('source','tmdb'),default='true').text=str(provider_id)
@@ -147,6 +198,7 @@ def nfo(meta, identity, filename=None):
             ET.SubElement(root,'episode').text=str(ep[1])
     return ET.tostring(root,encoding='utf-8',xml_declaration=True)
 
+@tracked('organize')
 def organize(job, files, meta):
     identity=job['identity']
     folder=safe_name(meta['_title'])+' ['+identity.get('source','tmdb')+'id='+str(identity['media_id'])+']'
@@ -175,12 +227,13 @@ def organize(job, files, meta):
             source=local_path(entry['path'],[config.ROOT/'downloads',config.ROOT/'library'])
             if source!=target and not target.exists():
                 os.link(source,target)  # 保种源保留；上传后删除只针对独立暂存副本。
-        atomic_write(target.with_suffix('.nfo'),nfo(meta,identity,filename if identity['media_type']!='movie' else None))
+        atomic_write(target.with_suffix('.nfo'),nfo(meta,identity,filename if identity['media_type']!='movie' else None,int(entry.get('size',0))))
         paths.append(str(target))
-    atomic_write(base/('movie.nfo' if identity['media_type']=='movie' else 'tvshow.nfo'),nfo(meta,identity))
+    atomic_write(base/('movie.nfo' if identity['media_type']=='movie' else 'tvshow.nfo'),nfo(meta,identity,size=sum(int(f['size']) for f in files) if identity['media_type']=='movie' else 0))
     poster=config.ROOT/'metadata'/digest(asset_key(identity))/'poster.jpg'
     if poster.exists():
         atomic_write(base/'poster.jpg',poster.read_bytes())
+    atomic_write(base/'resource-manifest.json',json.dumps({'identity':identity,'files':[{'name':f['name'],'size':int(f['size']),'labels':quality(f['name'])} for f in files]},ensure_ascii=False,indent=2).encode())
     return paths
 
 def cleanup(job, source, remote, resource_id, adapter):

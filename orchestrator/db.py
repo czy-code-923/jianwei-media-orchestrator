@@ -57,7 +57,10 @@ def audit(category, message, entity='', details=None, conn=None):
             c.execute('INSERT INTO audit(category,entity,message,details) VALUES(%s,%s,%s,%s)', args)
 
 def system():
-    return config.DEFAULT_SYSTEM | setting('system', {})
+    value=config.DEFAULT_SYSTEM | setting('system', {})
+    synced=setting('sync_limits',{})
+    if 'user_active' in synced:value['user_active_quota']=synced['user_active']
+    return value
 
 def connectors(kind=None, enabled=True):
     with tx() as c:

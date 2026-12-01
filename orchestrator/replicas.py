@@ -1,0 +1,201 @@
+"""受预算约束的热门等价副本。保留原生媒体身份，跨盘复制不重建 Emby 条目。"""
+import hashlib
+import json
+import os
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urljoin
+import httpx
+from fastapi import Depends,HTTPException
+from pydantic import BaseModel,Field
+from psycopg.types.json import Jsonb
+from . import db,config,workflow
+from .adapters import OpenList,UpstreamError,Deferred
+from .security import digest,local_path,cloud_path,safe_name,endpoint,redacted_error
+
+DEFAULT={'auto_replicate':False,'hot_threshold':3,'max_replicas':3,'target_accounts':[],'daily_budget_gb':20,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
+
+def policy():return DEFAULT|db.setting('gateway_policy',{})
+
+def enqueue(source_id,target_id):
+    cfg=policy()
+    with db.tx() as c:
+        c.execute('SELECT pg_advisory_xact_lock(67922111)')
+        source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL',(source_id,)).fetchone()
+        target=c.execute("SELECT * FROM connectors WHERE id=%s AND kind='openlist' AND enabled",(target_id,)).fetchone()
+        if not source or not source['connector_id'] or not source['emby_item_id']:raise HTTPException(409,'请选择已校验并映射至 Emby 的网盘资源')
+        if not target or target['config'].get('provider_capabilities',{}).get('no_upload') or not target['config'].get('redirect_compatible'):
+            raise HTTPException(409,'目标账号需可上传并通过 302 直链能力验证')
+        if source['connector_id']==target_id:raise HTTPException(409,'源账号与目标账号相同，无需复制')
+        existing=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND connector_id=%s AND available AND verified_at IS NOT NULL',(source['emby_item_id'],source['emby_source_id'],target_id)).fetchone()
+        if existing:return {'skipped':True,'resource_id':str(existing['id'])}
+        old=c.execute('SELECT * FROM replica_tasks WHERE source_id=%s AND target_id=%s',(source_id,target_id)).fetchone()
+        if old and old['state']!='failed':return {'id':str(old['id']),'state':old['state']}
+        budget=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.created_at>=date_trunc('day',now()) AND t.state<>'failed'").fetchone()['n']
+        if budget+source['size']>float(cfg['daily_budget_gb'])*1024**3:raise HTTPException(409,'副本每日容量预算已满，请调整预算或次日再试')
+        task=uuid.uuid4()
+        if old:
+            task=old['id'];c.execute("UPDATE replica_tasks SET state='queued',attempts=0,error='',next_run=now() WHERE id=%s",(task,))
+        else:c.execute('INSERT INTO replica_tasks(id,source_id,target_id) VALUES(%s,%s,%s)',(task,source_id,target_id))
+        db.audit('replica','已提交等价副本复制，保持 Emby 媒体与版本编号不变',task,{'size':source['size']},conn=c)
+    return {'id':str(task),'state':'queued'}
+
+def update(task,state,context,wait=3):
+    with db.tx() as c:c.execute("UPDATE replica_tasks SET state=%s,context=%s,error='',updated_at=now(),next_run=now()+%s*interval '1 second' WHERE id=%s",(state,Jsonb(context),wait,task['id']))
+
+def download(source,row,path,limit):
+    expected=source['size']
+    path.parent.mkdir(parents=True,exist_ok=True)
+    if path.exists() and (path.is_symlink() or path.stat().st_nlink!=1):raise UpstreamError('副本暂存路径异常',permanent=True)
+    offset=path.stat().st_size if path.exists() else 0
+    if offset==expected:return
+    if offset>expected:raise UpstreamError('副本暂存大小异常',permanent=True)
+    if shutil.disk_usage(config.ROOT).free-(expected-offset)<20*1024**3:raise Deferred('副本复制触发空间低水位',retry_after=600)
+    ua='JianweiReplica/1'
+    target=OpenList(row).link(source['path'],ua)
+    for redirect in range(4):
+        endpoint(target)
+        with httpx.Client(timeout=45,trust_env=False,follow_redirects=False) as client:
+            with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes='+str(offset)+'-'}) as response:
+                if response.status_code in (301,302,303,307,308):
+                    target=urljoin(target,response.headers.get('location',''));continue
+                if response.status_code not in (200,206):raise UpstreamError('副本源下载暂未成功',response.status_code,120)
+                if response.status_code==206:
+                    content_range=response.headers.get('content-range','')
+                    if not content_range.startswith('bytes '+str(offset)+'-') or not content_range.endswith('/'+str(expected)):raise UpstreamError('副本断点范围未通过校验',permanent=True)
+                elif offset:offset=0
+                started=time.monotonic();written=0
+                with path.open('ab' if offset else 'wb') as f:
+                    for chunk in response.iter_bytes(chunk_size=65536):
+                        if offset+written+len(chunk)>expected:raise UpstreamError('副本下载超出原文件大小',permanent=True)
+                        f.write(chunk);written+=len(chunk)
+                        delay=written/max(1,limit*1024)-(time.monotonic()-started)
+                        if delay>0:time.sleep(min(delay,1))
+                    f.flush();os.fsync(f.fileno())
+                if path.stat().st_size!=expected:raise UpstreamError('副本下载尚未完成，保留断点')
+                return
+    raise UpstreamError('副本源重定向次数过多',permanent=True)
+
+def step(task):
+    cfg=policy();ctx=task['context']
+    with db.tx() as c:
+        source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL',(task['source_id'],)).fetchone()
+    if not source:raise UpstreamError('源资源已不可用，未生成副本',permanent=True)
+    source_account=next((x for x in db.connectors('openlist') if x['id']==source['connector_id']),None)
+    target_account=next((x for x in db.connectors('openlist') if x['id']==task['target_id']),None)
+    if not source_account or not target_account:raise Deferred('副本账号暂未启用',retry_after=600)
+    path=config.ROOT/'staging'/'replicas'/str(task['id'])/'payload.part'
+    target=OpenList(target_account)
+    folder=target_account['config']['root'].rstrip('/')+'/见微副本/'+str(task['id'])
+    remote=folder+'/'+safe_name(Path(source['path']).name)
+    cloud_path(remote,target_account['config']['root'])
+    if task['state'] in ('queued','downloading'):
+        download(source,source_account,path,int(cfg['copy_limit_kib']))
+        with path.open('rb') as file:ctx['local_sha256']=hashlib.file_digest(file,'sha256').hexdigest()
+        update(task,'uploading',ctx);return
+    if task['state']=='uploading':
+        for directory in (folder.rsplit('/',1)[0],folder):
+            try:info=target.stat(directory)
+            except UpstreamError as e:
+                if e.permanent:raise
+                target.call('mkdir',{'path':directory})
+        try:info=target.stat(remote)
+        except UpstreamError as e:
+            if e.permanent:raise
+            info={}
+        if info and int(info.get('size',-1))!=source['size']:raise UpstreamError('副本远端同名大小不符，保留暂存并停止覆盖',permanent=True)
+        if not info:
+            local_path(path,[config.ROOT/'staging'/'replicas'])
+            target.upload(path,remote,int(cfg['copy_limit_kib']))
+        ctx['remote']=remote;ctx['size']=source['size']
+        update(task,'verifying',ctx,30);return
+    if task['state']=='verifying':
+        info=target.stat(remote)
+        if int(info.get('size',-1))!=source['size'] or info.get('is_dir'):raise UpstreamError('副本远端大小尚未通过校验')
+        link=target.link(remote,'JianweiReplica/1');endpoint(link)
+        with httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
+            with client.stream('GET',link,headers={'User-Agent':'JianweiReplica/1','Range':'bytes=0-0'}) as response:
+                if response.status_code not in (200,206):raise UpstreamError('副本直链可用性尚未确认',response.status_code)
+                if response.status_code==206 and not response.headers.get('content-range','').endswith('/'+str(source['size'])):raise UpstreamError('副本直链大小与源不一致')
+                next(response.iter_bytes(chunk_size=1),b'')
+        resource_id=uuid.uuid4()
+        with db.tx() as c:
+            labels=source['labels']|{'replica_of':str(source['id'])}
+            saved=c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,emby_item_id,emby_source_id,verified_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now()) ON CONFLICT(COALESCE(connector_id,\'00000000-0000-0000-0000-000000000000\'::uuid),path) DO UPDATE SET available=true,verified_at=now() RETURNING id',
+                            (resource_id,source['asset_key'],target_account['id'],remote,source['size'],Jsonb(source['identity']),Jsonb(labels),source['emby_item_id'],source['emby_source_id'])).fetchone()
+            ctx['resource_id']=str(saved['id']);ctx['verified']=True
+        update(task,'cleaning',ctx);return
+    if task['state']=='cleaning':
+        if not ctx.get('verified') or not ctx.get('resource_id'):raise UpstreamError('副本缺少持久化校验凭证，保留暂存',permanent=True)
+        if path.exists():
+            p=local_path(path,[config.ROOT/'staging'/'replicas']);st=p.stat()
+            if st.st_nlink!=1 or st.st_size!=source['size'] or time.time()-st.st_mtime<30:raise Deferred('副本暂存尚不满足安全清理条件',retry_after=30)
+            ctx['cleanup_proof']={'size':st.st_size,'inode':st.st_ino,'mtime_ns':st.st_mtime_ns,'sha256':ctx['local_sha256'],'remote':remote,'resource_id':ctx['resource_id']}
+            update(task,'cleaning',ctx)
+            current=p.stat()
+            if (current.st_ino,current.st_mtime_ns,current.st_size,current.st_nlink)!=(st.st_ino,st.st_mtime_ns,st.st_size,1):raise UpstreamError('副本暂存发生变化，已保留')
+            p.unlink()
+        update(task,'completed',ctx)
+        db.audit('replica_complete','等价副本已校验并加入调度，独立暂存已清理，原媒体身份保留',task['id'])
+
+def one():
+    with db.tx() as c:
+        task=c.execute("SELECT * FROM replica_tasks WHERE state NOT IN ('completed','failed') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
+        if not task:return False
+        c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
+    stop=threading.Event()
+    def heartbeat():
+        while not stop.wait(25):
+            with db.tx() as c:c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
+    thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
+    try:step(task)
+    except Exception as e:
+        attempt=task['attempts']+(0 if isinstance(e,Deferred) else 1)
+        delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))
+        with db.tx() as c:c.execute("UPDATE replica_tasks SET state=CASE WHEN %s THEN 'failed' ELSE state END,attempts=%s,error=%s,next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(getattr(e,'permanent',False) or attempt>=8,attempt,redacted_error(e),delay,task['id']))
+    finally:
+        stop.set();thread.join(timeout=1)
+        with db.tx() as c:c.execute('UPDATE replica_tasks SET lease_until=NULL WHERE id=%s',(task['id'],))
+    return True
+
+def plan_hot():
+    cfg=policy()
+    if not cfg['auto_replicate']:return
+    with db.tx() as c:
+        hot=c.execute("SELECT item_id,media_source_id,count(DISTINCT viewer) AS n FROM playback_leases WHERE state='playing' AND expires_at>now() GROUP BY item_id,media_source_id HAVING count(DISTINCT viewer)>=%s ORDER BY n DESC LIMIT 10",(int(cfg['hot_threshold']),)).fetchall()
+    for item in hot:
+        with db.tx() as c:
+            resources=c.execute('SELECT * FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND available AND verified_at IS NOT NULL ORDER BY mapping_version DESC',(item['item_id'],item['media_source_id'])).fetchall()
+        if not resources:continue
+        source=resources[0];existing={str(x['connector_id']) for x in resources if x['emby_source_id']==source['emby_source_id']}
+        if len(existing)>=int(cfg['max_replicas']):continue
+        for target in cfg['target_accounts']:
+            if target in existing:continue
+            try:enqueue(source['id'],uuid.UUID(target))
+            except HTTPException as e:db.audit('replica_budget',str(e.detail),source['id'])
+            break
+
+class Policy(BaseModel):
+    auto_replicate:bool=False
+    hot_threshold:int=Field(default=3,ge=2,le=100)
+    max_replicas:int=Field(default=3,ge=1,le=10)
+    target_accounts:list[uuid.UUID]=Field(default_factory=list,max_length=30)
+    daily_budget_gb:int=Field(default=20,ge=1,le=1000)
+    copy_limit_kib:int=Field(default=4096,ge=128,le=10240)
+
+class Copy(BaseModel):target_id:uuid.UUID
+
+def install(app,admin):
+    @app.get('/api/replicas',dependencies=[Depends(admin)])
+    def tasks():
+        with db.tx() as c:return {'policy':policy(),'items':c.execute('SELECT t.id,t.state,t.error,t.attempts,t.updated_at,r.path,r.size,c.name AS target FROM replica_tasks t JOIN resources r ON r.id=t.source_id JOIN connectors c ON c.id=t.target_id ORDER BY t.updated_at DESC LIMIT 50').fetchall()}
+    @app.put('/api/gateway/policy',dependencies=[Depends(admin)])
+    def save_policy(body:Policy):
+        value=body.model_dump();value['target_accounts']=[str(x) for x in body.target_accounts]
+        db.save_setting('gateway_policy',DEFAULT|value);db.audit('gateway_config','热门等价副本策略与容量、速率预算已保存')
+        return {'ok':True}
+    @app.post('/api/resources/{rid}/replicate',dependencies=[Depends(admin)])
+    def replicate(rid:uuid.UUID,body:Copy):return enqueue(rid,body.target_id)

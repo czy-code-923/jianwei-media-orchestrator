@@ -3,6 +3,7 @@ import io
 import json
 import posixpath
 import time
+import threading
 import uuid
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
@@ -21,7 +22,53 @@ class UpstreamError(RuntimeError):
 class Deferred(UpstreamError):
     pass
 
+def torrent_payload_size(raw):
+    """Validate payload size and torrent paths before handing data to qBittorrent."""
+    if len(raw)>10*1024*1024:raise UpstreamError('种子元数据过大',permanent=True)
+    pos=0;nodes=0
+    def decode(depth=0):
+        nonlocal pos,nodes
+        nodes+=1
+        if depth>30 or nodes>200000 or pos>=len(raw):raise ValueError()
+        marker=raw[pos:pos+1]
+        if marker==b'i':
+            end=raw.index(b'e',pos);value=int(raw[pos+1:end]);pos=end+1;return value
+        if marker in (b'l',b'd'):
+            pos+=1;value=[] if marker==b'l' else {}
+            while raw[pos:pos+1]!=b'e':
+                item=decode(depth+1)
+                if marker==b'l':value.append(item)
+                else:
+                    if not isinstance(item,bytes):raise ValueError()
+                    value[item]=decode(depth+1)
+            pos+=1;return value
+        end=raw.index(b':',pos);length=int(raw[pos:end]);pos=end+1
+        if length<0 or pos+length>len(raw):raise ValueError()
+        value=raw[pos:pos+length];pos+=length;return value
+    def safe(part):
+        return isinstance(part,bytes) and part not in (b'',b'.',b'..') and not any(c in part for c in (b'/',b'\\',b':',b'\x00'))
+    try:
+        decoded=decode()
+        if pos!=len(raw) or not isinstance(decoded,dict):raise ValueError()
+        info=decoded[b'info']
+        if not safe(info.get(b'name.utf-8') or info.get(b'name')):raise ValueError()
+        if b'files' in info:
+            total=0
+            for entry in info[b'files']:
+                if b'symlink path' in entry or b's' in entry.get(b'attr',b''):raise ValueError()
+                path=entry.get(b'path.utf-8') or entry[b'path']
+                if not path or not all(safe(x) for x in path):raise ValueError()
+                size=entry[b'length']
+                if not isinstance(size,int) or size<0:raise ValueError()
+                total+=size
+        else:total=info[b'length']
+        if not isinstance(total,int) or total<=0:raise ValueError()
+        return total
+    except (ValueError,KeyError,TypeError,IndexError,OverflowError,AttributeError) as e:
+        raise UpstreamError('种子元数据或文件路径无效；纯 v2 种子需提供兼容版本',permanent=True) from e
+
 CAPABILITIES = {
+ 'rss': {'search': True,'torrent':True,'subscription':True},
  'mteam': {'search': True, 'torrent': True, 'instant_transfer': False},
  'torznab': {'search': True, 'torrent': True},
  'openlist': {'list': True, 'upload': True, 'copy': True, 'download_link': True,
@@ -50,16 +97,25 @@ def account_slot(row, scope='api'):
             if wait>30:
                 raise Deferred('账号正在限速退避',retry_after=int(wait)+1)
             if wait<=0:
-                active = c.execute('SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND expires_at>now()', (row['id'],)).fetchone()['n']
-                if active >= int(cfg.get('concurrency', 1)):
+                active = c.execute('SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND scope=%s AND expires_at>now()', (row['id'],scope)).fetchone()['n']
+                limit=int(cfg.get('transfer_concurrency',1)) if scope=='upload' else int(cfg.get('concurrency',1))
+                if active >= limit:
                     raise Deferred('账号并发已满', retry_after=20)
-                c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,%s,now()+interval '20 minutes')", (lease, row['id'], scope))
+                c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,%s,now()+interval '3 minutes')", (lease, row['id'], scope))
                 c.execute("UPDATE connectors SET next_allowed=now()+%s*interval '1 second' WHERE id=%s", (max(1, int(cfg.get('interval_seconds', 5))), row['id']))
                 break
         time.sleep(wait+0.05)
     else:
         raise Deferred('账号限速队列繁忙',retry_after=30)
     started = time.monotonic()
+    stopped=threading.Event()
+    def heartbeat():
+        while not stopped.wait(40):
+            try:
+                with db.tx() as c:c.execute("UPDATE account_leases SET expires_at=now()+interval '3 minutes' WHERE id=%s",(lease,))
+            except Exception:
+                pass
+    keeper=threading.Thread(target=heartbeat,daemon=True);keeper.start()
     try:
         yield
     except UpstreamError as e:
@@ -70,9 +126,11 @@ def account_slot(row, scope='api'):
         raise
     else:
         with db.tx() as c:
-            c.execute('UPDATE connectors SET failures=0,circuit_until=NULL,health=%s WHERE id=%s',
-                      (Jsonb({'ok': True, 'latency_ms': round((time.monotonic()-started)*1000)}), row['id']))
+            metric='last_transfer_ms' if scope=='upload' else 'latency_ms'
+            c.execute('UPDATE connectors SET failures=0,circuit_until=NULL,health=health||%s WHERE id=%s',
+                      (Jsonb({'ok': True, metric: round((time.monotonic()-started)*1000)}), row['id']))
     finally:
+        stopped.set();keeper.join(timeout=1)
         with db.tx() as c:
             c.execute('DELETE FROM account_leases WHERE id=%s', (lease,))
 
@@ -85,7 +143,7 @@ class Adapter:
     def request(self, method, path, **kwargs):
         url = path if path.startswith(('https://', 'http://')) else self.base + path
         endpoint(url, bool(self.cfg.get('allow_private')), {self.host})
-        with account_slot(self.row), httpx.Client(timeout=httpx.Timeout(45, read=900), follow_redirects=False, trust_env=False) as client:
+        with account_slot(self.row,'upload' if method.upper()=='PUT' and '/api/fs/put' in url else 'api'), httpx.Client(timeout=httpx.Timeout(45, read=900), follow_redirects=False, trust_env=False) as client:
             try:
                 r = client.request(method, url, **kwargs)
             except httpx.HTTPError as e:
@@ -171,10 +229,17 @@ class OpenList(Adapter):
             raise UpstreamError('驱动直链需要额外请求头，当前不能安全 302', permanent=True)
         return url
 
-    def upload(self, source, remote):
+    def upload(self, source, remote,rate_kib=0):
         size = source.stat().st_size
         with source.open('rb') as f:
-            result = self.request('PUT', '/api/fs/put', content=f,
+            def chunks():
+                start=time.monotonic();sent=0
+                while data:=f.read(65536):
+                    yield data
+                    sent+=len(data)
+                    delay=sent/max(1,rate_kib*1024)-(time.monotonic()-start)
+                    if delay>0:time.sleep(min(delay,1))
+            result = self.request('PUT', '/api/fs/put', content=chunks() if rate_kib else f,
                 headers={'Authorization': self.secret.get('token',''), 'File-Path': quote(self.path(remote), safe=''),
                          'As-Task': 'false', 'Content-Length': str(size), 'Content-Type': 'application/octet-stream'}).json()
         if result.get('code') != 200:
@@ -199,7 +264,7 @@ class MTeam(Adapter):
     def search(self, identity, title):
         body = {'mode': 'normal', 'keyword': title, 'pageNumber': 1, 'pageSize': 50, 'visible': 1}
         data = self.call('/api/torrent/search', body) or {}
-        return [{'id': str(x['id']), 'title': x.get('name',''), 'size': int(x.get('size',0)),
+        return [{'id': str(x['id']), 'title': x.get('name',''), 'alt_title':x.get('smallDescr',''), 'size': int(x.get('size',0)),
                  'seeders': int((x.get('status') or {}).get('seeders',0)),
                  'imdb': x.get('imdb',''), 'source': str(self.row['id']), 'kind': 'torrent'} for x in data.get('data', [])]
 
@@ -237,7 +302,20 @@ class Torznab(Adapter):
         return rows
 
     def torrent(self, candidate):
-        return self.download_torrent(candidate['url'])
+        return self.download_torrent(unseal(candidate['url_secret'])['url'] if candidate.get('url_secret') else candidate['url'])
+
+class RSS(Adapter):
+    def search(self,identity,title):
+        from .feeds import parse_rss,fetch_rss
+        with account_slot(self.row):raw=fetch_rss(self.secret['feed_url'])
+        return [{'id':x['guid'],'title':x['title'],'size':x['size'],'seeders':1,'source':str(self.row['id']),'url':x['url'],'rss':True} for x in parse_rss(raw)]
+
+    def test(self):
+        self.search({},'')
+        return {'ok':True,'capabilities':CAPABILITIES['rss']}
+
+    def torrent(self,candidate):
+        return self.download_torrent(unseal(candidate['url_secret'])['url'] if candidate.get('url_secret') else candidate['url'])
 
 class QBittorrent(Adapter):
     def __init__(self, row):
@@ -299,7 +377,7 @@ class Emby(Adapter):
             if ids.get(provider.lower()) != str(identity['media_id']):
                 continue
             if kind == 'Series' and identity.get('episode'):
-                episodes=self.api('GET','/Shows/'+str(x['Id'])+'/Episodes',params={'Season':int(identity.get('season',1)),'Fields':'ProviderIds,Path','Limit':500}).json()
+                episodes=self.api('GET','/Shows/'+str(x['Id'])+'/Episodes',params={'Season':int(identity.get('season',1)),'Fields':'ProviderIds,Path,MediaSources,MediaStreams','Limit':500}).json()
                 found.extend(e for e in episodes.get('Items',[]) if int(e.get('IndexNumber',0))==int(identity['episode']))
             else:
                 found.append(x)
@@ -318,7 +396,7 @@ class Twilight(Adapter):
         data=self.api('GET','/api/v2/integrations/media-requests',params={'page':1})
         return {'ok':True,'protocol':data.get('protocol'),'capabilities':CAPABILITIES['twilight']}
 
-REGISTRY = {'mteam':MTeam,'torznab':Torznab,'openlist':OpenList,'qbittorrent':QBittorrent,'emby':Emby,'twilight':Twilight}
+REGISTRY = {'mteam':MTeam,'torznab':Torznab,'rss':RSS,'openlist':OpenList,'qbittorrent':QBittorrent,'emby':Emby,'twilight':Twilight}
 
 def adapter(row):
     return REGISTRY[row['kind']](row)

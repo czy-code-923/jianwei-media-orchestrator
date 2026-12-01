@@ -42,6 +42,9 @@ app=FastAPI(title='见微 · 媒体管家',docs_url=None,redoc_url=None,openapi_
 async def protection(request,call_next):
     if int(request.headers.get('content-length','0') or 0)>131072:
         return JSONResponse({'detail':'请求内容过大'},413)
+    if request.headers.get('x-jw-admin-signature'):
+        import hashlib
+        request.state.body_hash=hashlib.sha256(await request.body()).hexdigest()
     if request.method not in ('GET','HEAD','OPTIONS'):
         origin=request.headers.get('origin','')
         allowed={x for x in os.getenv('JW_ORIGINS','http://127.0.0.1:13100,http://localhost:13100').split(',') if x}
@@ -61,6 +64,9 @@ async def unexpected(request,exc):
     return JSONResponse({'detail':'操作未完成，请查看告警或检查连接配置'},500)
 
 def admin(request:Request):
+    from .management import bridge_admin
+    if bridge_admin(request):
+        return
     token=request.cookies.get('jw_admin','')
     if len(token)<32:
         raise HTTPException(401,'请登录管理后台')
@@ -71,6 +77,8 @@ def admin(request:Request):
 
 class Login(BaseModel):
     password:str=Field(min_length=1,max_length=200)
+    username:str=Field(default='',max_length=100)
+    otp:str=Field(default='',max_length=10)
 
 @app.post('/api/login')
 def login(body:Login,request:Request,response:Response):
@@ -79,8 +87,11 @@ def login(body:Login,request:Request,response:Response):
         row=c.execute("INSERT INTO rate_limits(key,count,reset_at) VALUES(%s,1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.reset_at<now() THEN 1 ELSE rate_limits.count+1 END,reset_at=CASE WHEN rate_limits.reset_at<now() THEN excluded.reset_at ELSE rate_limits.reset_at END RETURNING count",('login:'+ip,)).fetchone()
     if row['count']>10:
         raise HTTPException(429,'登录尝试过多，请十分钟后再试')
-    if not password_check(body.password,db.setting('admin_hash','')):
-        raise HTTPException(401,'口令不正确')
+    if not hmac.compare_digest(body.username.encode(),db.setting('admin_username','admin').encode()) or not password_check(body.password,db.setting('admin_hash','')):
+        raise HTTPException(401,'账号或密码不正确')
+    from .management import verify_otp
+    if db.setting('admin_totp') and not verify_otp(unseal(db.setting('admin_totp'))['secret'],body.otp):
+        raise HTTPException(401,'请输入有效的动态验证码')
     token=secrets.token_urlsafe(40)
     with db.tx() as c:
         c.execute("INSERT INTO sessions(token_hash,expires_at) VALUES(%s,now()+interval '8 hours')",(digest(token),))
@@ -128,7 +139,7 @@ def overview():
         audit=c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 12').fetchall()
         recent=c.execute('SELECT id,title,state,progress,identity,policy,last_error,updated_at FROM jobs ORDER BY updated_at DESC LIMIT 5').fetchall()
         subscriptions=c.execute('SELECT id,title,identity,enabled,last_checked,last_count,next_run,last_error FROM subscriptions ORDER BY last_checked DESC NULLS LAST LIMIT 6').fetchall()
-        accounts=c.execute("SELECT c.id,count(l.id) FILTER(WHERE l.expires_at>now()) AS active FROM connectors c LEFT JOIN account_leases l ON l.connector_id=c.id GROUP BY c.id").fetchall()
+        accounts=c.execute("SELECT c.id,count(l.viewer) FILTER(WHERE l.expires_at>now()) AS active FROM connectors c LEFT JOIN playback_leases l ON l.connector_id=c.id GROUP BY c.id").fetchall()
         today=c.execute("SELECT count(*) AS count FROM jobs WHERE state='completed' AND updated_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'").fetchone()['count']
     disk=shutil.disk_usage(config.ROOT)
     return {'version':config.VERSION,'counts':counts,'resources':resources,'outbox':outbox,'errors':errors,
@@ -207,10 +218,10 @@ def test_connector(cid:uuid.UUID):
         raise HTTPException(400,redacted_error(e)) from e
 
 @app.get('/api/jobs',dependencies=[Depends(admin)])
-def jobs(page:int=1,state:str=''):
+def jobs(page:int=1,state:str='',archived:bool=False):
     with db.tx() as c:
-        rows=c.execute('SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at FROM jobs WHERE (%s=\'\' OR state=%s) ORDER BY created_at DESC LIMIT 30 OFFSET %s',(state,state,(max(1,min(page,10000))-1)*30)).fetchall()
-        total=c.execute('SELECT count(*) AS n FROM jobs WHERE (%s=\'\' OR state=%s)',(state,state)).fetchone()['n']
+        rows=c.execute('SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at FROM jobs WHERE (%s=\'\' OR state=%s) AND (archived_at IS NOT NULL)=%s ORDER BY created_at DESC LIMIT 30 OFFSET %s',(state,state,archived,(max(1,min(page,10000))-1)*30)).fetchall()
+        total=c.execute('SELECT count(*) AS n FROM jobs WHERE (%s=\'\' OR state=%s) AND (archived_at IS NOT NULL)=%s',(state,state,archived)).fetchone()['n']
     return {'items':rows,'total':total,'page':page}
 
 class Job(BaseModel):
@@ -283,10 +294,28 @@ def match(rid:uuid.UUID,body:Match):
         db.audit('metadata_match','已手工纠正资源身份',rid,conn=c)
     return {'ok':True}
 
+class Rescrape(Job):
+    force:bool=True
+
 @app.post('/api/metadata/rescrape',dependencies=[Depends(admin)])
-def rescrape(body:Job):
-    data=media.metadata(body.identity,body.title,force=True)
-    return {'ok':True,'title':data['_title']}
+def rescrape(body:Rescrape):
+    data=media.metadata(body.identity,body.title,force=body.force)
+    with db.tx() as c:
+        rows=c.execute("SELECT * FROM resources WHERE available AND identity->>'source'=%s AND identity->>'media_id'=%s ORDER BY updated_at DESC LIMIT 100",(body.identity['source'],str(body.identity['media_id']))).fetchall()
+    changed=[]
+    for resource in rows:
+        ident=resource['identity']
+        if body.identity.get('media_type')=='tv' and int(ident.get('season') or 1)!=int(body.identity.get('season') or 1):continue
+        entry=workflow.resource_entry(resource)
+        entry['name']=media.entry_name(entry['name'],ident,data['_title'])
+        changed.extend(media.organize({'id':resource['id'],'title':data['_title'],'identity':ident},[entry],data))
+    if changed:
+        rows_emby=db.connectors('emby')
+        if rows_emby:
+            client=adapter(rows_emby[0]);client.changed([p.replace(str(config.ROOT/'library'),'/media/jianwei') for p in changed])
+            for rid in {r['emby_item_id'] for r in rows if r['emby_item_id']}:
+                client.api('POST','/Items/'+rid+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'FullRefresh','ImageRefreshMode':'Default','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
+    return {'ok':True,'title':data['_title'],'organized_files':len(changed)}
 
 class Subscription(Job):
     enabled:bool=False
@@ -355,7 +384,7 @@ def audit(page:int=1):
 def settings():
     return {'system':db.system(),'policy':config.DEFAULT_POLICY | db.setting('policy',{}),
             'domain':db.setting('domain',{'domain':'','enabled':False}),
-            'gateway_bound':bool(db.setting('gateway_secret'))}
+            'gateway_bound':bool(db.setting('gateway_secret')),'sync_limits':db.setting('sync_limits',{})}
 
 class Settings(BaseModel):
     system:dict|None=None
@@ -367,6 +396,8 @@ def settings_save(body:Settings):
         allowed=set(config.DEFAULT_SYSTEM)
         if not set(body.system)<=allowed:
             raise HTTPException(400,'未知系统设置')
+        if 'user_active_quota' in body.system and db.setting('sync_limits'):
+            raise HTTPException(400,'用户求片限额由用户管理系统统一设置，请在该系统调整')
         if not 30<=int(body.system.get('poll_seconds',60))<=3600 or not 1<=int(body.system.get('user_active_quota',5))<=100:
             raise HTTPException(400,'轮询或配额超出范围')
         db.save_setting('system',db.system() | body.system)
@@ -413,6 +444,9 @@ def host_action(body:HostAction):
         value=db.setting('domain',{}) | {'enabled':False}
         db.save_setting('domain',value)
     return result
+
+from . import management
+management.install(app,admin)
 
 app.mount('/static',StaticFiles(directory=Path(__file__).with_name('static')),name='static')
 

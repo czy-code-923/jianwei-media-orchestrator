@@ -103,12 +103,24 @@ def subscriptions(manual_only=False):
 def main():
     import threading
     import time
+    from concurrent.futures import ThreadPoolExecutor
     from . import sync
     from .security import redacted_error
     db.migrate()
     owner='worker-'+uuid.uuid4().hex
     last_pull=0
     last_cloud=0
+    last_maintenance=0
+    last_hot=0
+    executor=ThreadPoolExecutor(max_workers=4,thread_name_prefix='media-task')
+    running={}
+    def background(name,fn):
+        future=running.get(name)
+        if future and not future.done():return
+        if future:
+            try:future.result()
+            except Exception as e:db.audit('background_error',redacted_error(e))
+        running[name]=executor.submit(fn)
     while True:
         try:
             if time.time()-last_pull>=max(30,db.system()['poll_seconds']):
@@ -121,13 +133,25 @@ def main():
             paused=db.system()['paused']
             # 一个上游故障不能饿死其他调度分支。
             tasks=[sync.dispatch_one,lambda: subscriptions(manual_only=paused)]
+            from . import feeds,notifications,replicas
+            background('workflow',lambda flag=paused: workflow.work_once(owner,manual_only=flag))
+            background('feed-scan',lambda flag=paused: feeds.one(manual_only=flag))
+            background('feed-transfer',lambda flag=paused: feeds.transfer_one(manual_only=flag))
+            if not paused:background('replica',replicas.one)
+            tasks.append(notifications.one)
+            if not paused and time.time()-last_hot>=60:
+                last_hot=time.time();tasks.append(replicas.plan_hot)
+            if time.time()-last_maintenance>=3600:
+                from . import records
+                last_maintenance=time.time()
+                tasks.append(records.maintain)
             if time.time()-last_cloud>=60:
                 from . import cloud
                 last_cloud=time.time()
                 tasks.append(cloud.reconcile)
                 tasks.append(workflow.stop_seeding_if_disabled)
             if not paused:
-                tasks.extend([one,lambda: workflow.work_once(owner)])
+                tasks.append(one)
             for task in tasks:
                 try:
                     task()

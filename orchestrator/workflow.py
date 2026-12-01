@@ -35,7 +35,7 @@ def create_job(title, identity, policy=None, conn=None):
     def save(c):
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(key,))
         old=c.execute('SELECT * FROM jobs WHERE asset_key=%s ORDER BY generation DESC LIMIT 1',(key,)).fetchone()
-        if old and old['state'] not in ('failed','cancelled'):
+        if old and old['state'] not in ('failed','cancelled') and not (old['state']=='completed' and (policy or {}).get('upgrade')):
             return old
         ident_id=uuid.uuid4()
         generation=old['generation']+1 if old else 1
@@ -66,11 +66,14 @@ def transition(job, state, progress, context=None, wait=1):
             raise Deferred('任务已取消或租约已移交',retry_after=30)
         c.execute("UPDATE jobs SET state=%s,progress=%s,context=%s,attempt=0,last_error='',next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(state,progress,Jsonb(job['context']),wait,job['id']))
         emit(c,job,state,progress,LABEL.get(state,state))
+        if state=='completed':
+            from . import notifications
+            notifications.enqueue(c,job)
         db.audit('task',LABEL.get(state,state),job['id'],{'state':state,'progress':progress},conn=c)
 
-def claim(owner):
+def claim(owner,manual_only=False):
     with db.tx() as c:
-        row=c.execute("SELECT * FROM jobs WHERE state NOT IN ('completed','failed','cancelled','blocked') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
+        row=c.execute("SELECT * FROM jobs WHERE state NOT IN ('completed','failed','cancelled','blocked') AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true') AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not row:
             return None
         return c.execute("UPDATE jobs SET lease_owner=%s,lease_until=now()+interval '120 seconds' WHERE id=%s RETURNING *",(owner,row['id'])).fetchone()
@@ -97,7 +100,7 @@ def step(job):
     if job['state']=='searching':
         found=emby.find(identity)
         # 电影已有时验证实际文件或已核实的资源映射，避免幽灵条目被报为完成。
-        if (identity['media_type']=='movie' or identity.get('episode')) and found:
+        if not job['policy'].get('upgrade') and (identity['media_type']=='movie' or identity.get('episode')) and found:
             item=found[0]
             path=item.get('Path','')
             mapped=False
@@ -115,7 +118,7 @@ def step(job):
             raise UpstreamError('缺少完整季集资料，需指定单集或补全资料',permanent=True)
         with db.tx() as c:
             existing=c.execute("SELECT * FROM resources WHERE available AND identity->>'source'=%s AND identity->>'media_id'=%s AND identity->>'media_type'=%s ORDER BY verified_at DESC NULLS LAST",(identity['source'],str(identity['media_id']),identity['media_type'])).fetchall()
-        if existing:
+        if existing and not job['policy'].get('upgrade'):
             chosen=[]
             for resource in existing:
                 ep=media.episode_number(Path(resource['path']).name)
@@ -142,22 +145,24 @@ def step(job):
             ctx['files']=ctx['manual_files']
             transition(job,'uploading' if job['policy']['mode']=='upload_then_delete' else 'verifying',60,ctx)
             return
-        titles=[job['title'],meta.get('original_title',''),meta.get('original_name',''),meta.get('_title','')]
-        candidates=[]
-        for row in db.connectors():
-            if row['kind'] not in ('mteam','torznab'):
+        titles=[job['title'],meta.get('original_title',''),meta.get('original_name',''),meta.get('_title',''),*meta.get('_aliases',[])]
+        candidates=[ctx['selected_candidate']] if ctx.get('selected_candidate') else []
+        for row in ([] if candidates else db.connectors()):
+            if row['kind'] not in ('mteam','torznab','rss') or row['config'].get('subscription_only'):
                 continue
             try:
                 candidates.extend(x for x in adapter(row).search(identity,job['title']) if media.matches(x,identity,titles))
             except UpstreamError as e:
                 db.audit('source_error',redacted_error(e),row['id'])
                 continue
-        candidates=[x for x in candidates if 0<x['size']<=float(job['policy']['max_size_gb'])*1024**3 and x['seeders']>0]
+        candidates=[x for x in candidates if (x['size']>0 or x.get('rss')) and x['size']<=float(job['policy']['max_size_gb'])*1024**3 and x['seeders']>0]
         if not candidates:
             raise UpstreamError('未找到身份、季集和容量均符合条件的资源',retry_after=21600)
-        desired=job['policy'].get('quality','1080p')
-        candidates.sort(key=lambda x:(media.quality(x['title'])['resolution']==desired,x['seeders'],-x['size']),reverse=True)
-        ctx['candidate']=candidates[0]
+        desired=job['policy'].get('quality','2160p')
+        candidates.sort(key=lambda x:(media.quality(x['title'])['resolution']==desired,media.resolution_rank(media.quality(x['title'])['resolution']),x['seeders'],-x['size']),reverse=True)
+        ctx['candidate']=dict(candidates[0])
+        if ctx['candidate'].get('url'):
+            ctx['candidate']['url_secret']=seal({'url':ctx['candidate'].pop('url')})
         if job['policy']['mode']=='cloud_direct':
             raise UpstreamError('直存网盘需驱动提供官方转存/离线下载能力；当前候选为种子，未降级到本地下载',permanent=True)
         transition(job,'downloading',10,ctx)
@@ -178,6 +183,12 @@ def step(job):
                 raise Deferred('磁盘低水位，下载调度已背压',retry_after=600)
             row=next(x for x in db.connectors() if str(x['id'])==ctx['candidate']['source'])
             torrent=adapter(row).torrent(ctx['candidate'])
+            from .adapters import torrent_payload_size
+            actual_size=torrent_payload_size(torrent)
+            if actual_size>float(job['policy']['max_size_gb'])*1024**3:
+                raise UpstreamError('实际种子文件总容量超过任务预算，未下单',permanent=True)
+            if free-actual_size<float(job['policy']['min_free_gb'])*1024**3:
+                raise Deferred('实际种子容量触发磁盘低水位，未下单',retry_after=600)
             directory=config.ROOT/'downloads'/str(job['id'])
             directory.mkdir(parents=True,exist_ok=True)
             qb.add(torrent,tag,str(directory),int(job['policy'].get('download_limit_kib',4096)))
@@ -285,7 +296,11 @@ def step(job):
             for f in ctx['files']:
                 match=next((x for x in mapped if Path(x.get('Path','')).stem==Path(f['name']).stem),None)
                 if match:
-                    c.execute('UPDATE resources SET emby_item_id=%s,mapping_version=mapping_version+1 WHERE id=%s',(str(match['Id']),f['id']))
+                    sources=match.get('MediaSources') or []
+                    source=next((s for s in sources if f['id'] in s.get('Path','')),sources[0] if len(sources)==1 else {})
+                    probe=match|{'MediaSources':[source],'MediaStreams':source.get('MediaStreams',[])} if source else match
+                    labels=media.native_labels(media.quality(f['name']),probe)|{'primary_source':bool(source and sources and source.get('Id')==sources[0].get('Id'))}
+                    c.execute('UPDATE resources SET emby_item_id=%s,emby_source_id=%s,labels=%s,mapping_version=mapping_version+1 WHERE id=%s',(str(match['Id']),str(source.get('Id') or ''),Jsonb(labels),f['id']))
         ctx['emby_id']=str(parent['Id'])
         if not ctx.get('mapping_refreshed'):
             # STRM probing can precede its Emby ID mapping. Refresh only mapped
@@ -303,7 +318,7 @@ def step(job):
         transition(job,'completed',100,ctx)
 
 def select_files(files,identity,expected,quality):
-    ordered=sorted(files,key=lambda f:(media.quality(f['name'])['resolution']==quality,f['size']),reverse=True)
+    ordered=sorted(files,key=lambda f:(media.quality(f['name'])['resolution']==quality,media.resolution_rank(media.quality(f['name'])['resolution']),f['size']),reverse=True)
     if identity['media_type']=='movie':
         return ordered[:1]
     picked={}
@@ -346,8 +361,8 @@ def save_resource(job, connector_id, path, size):
                   (rid,job['asset_key'],connector_id,path,size,Jsonb(job['identity']),Jsonb(media.quality(path))))
         return rid
 
-def work_once(owner):
-    job=claim(owner)
+def work_once(owner,manual_only=False):
+    job=claim(owner,manual_only)
     if not job:
         return False
     stop=threading.Event()

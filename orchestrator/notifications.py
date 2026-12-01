@@ -1,0 +1,119 @@
+"""入库频道播报发件箱；个人求片通知仍由用户管理系统定向发送。"""
+import html
+import json
+import re
+import uuid
+from pathlib import Path
+import httpx
+from fastapi import Depends,HTTPException
+from pydantic import BaseModel,Field
+from psycopg.types.json import Jsonb
+from . import db,config,media
+from .security import seal,unseal,digest,redacted_error
+from .adapters import UpstreamError
+
+def enqueue(c,job,force=False):
+    settings=db.setting('notifications',{})
+    if not force and (not settings.get('enabled') or not job['context'].get('organized')):return
+    key=digest(job['asset_key']+'\0'+json.dumps([(f.get('path'),f.get('size')) for f in job['context'].get('files',[])],sort_keys=True))
+    if force:key+=':'+uuid.uuid4().hex
+    c.execute('INSERT INTO notification_outbox(id,event_key,job_id,payload) VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING',
+              (uuid.uuid4(),key,job['id'],Jsonb({'title':job['title'],'identity':job['identity'],'emby_id':job['context'].get('emby_id',''),'size':sum(f.get('size',0) for f in job['context'].get('files',[]))})))
+
+def caption(payload,metadata):
+    identity=payload['identity'];title=metadata.get('_title') or payload['title']
+    year=(metadata.get('release_date') or metadata.get('first_air_date') or '')[:4]
+    episode=f" · 第 {identity.get('season',1)} 季" if identity.get('media_type')=='tv' else ''
+    if identity.get('episode'):episode+=f" 第 {identity['episode']} 集"
+    size=payload.get('size',0)
+    info=('%.2f GB'%(size/1024**3)) if size>=1024**3 else ('%.1f MB'%(size/1024**2))
+    text='<b>见微 · 新资源入库</b>\n\n<b>'+html.escape(title)+((' ('+year+')') if year else '')+'</b>'+html.escape(episode)
+    score=metadata.get('vote_average')
+    text+='\n'+(('评分 %.1f · '%score) if score else '')+info+' · 已入库'
+    genres=' / '.join(x.get('name','') for x in metadata.get('genres',[])[:3])
+    if genres:text+='\n'+html.escape(genres)
+    overview=(metadata.get('overview') or '内容已完成刮削与资源校验。').strip()
+    text+='\n\n'+html.escape(overview[:280])+('…' if len(overview)>280 else '')
+    text+='\n\n<i>打开见微，继续这一段故事。</i>'
+    return text
+
+def bot_call(token,method,body,files=None):
+    if not re.fullmatch(r'\d{5,20}:[A-Za-z0-9_-]{20,100}',token):raise UpstreamError('机器人 Token 格式不正确',permanent=True)
+    with httpx.Client(timeout=25,follow_redirects=False,trust_env=False) as client:
+        try:r=client.post('https://api.telegram.org/bot'+token+'/'+method,data=body,files=files)
+        except httpx.HTTPError as e:raise UpstreamError('频道通知连接失败') from e
+    try:data=r.json()
+    except ValueError as e:raise UpstreamError('频道通知暂未返回有效结果') from e
+    if not data.get('ok'):
+        delay=int((data.get('parameters') or {}).get('retry_after',120))
+        raise UpstreamError('频道发送未成功，请检查机器人频道权限或稍后重试',r.status_code,delay,r.status_code in (401,403))
+    return data.get('result')
+
+def one():
+    settings=db.setting('notifications',{})
+    if not settings.get('enabled'):return False
+    token=unseal(db.setting('notification_secret','')).get('token','')
+    channel=settings.get('channel','')
+    if not token or not channel:return False
+    with db.tx() as c:
+        row=c.execute("SELECT * FROM notification_outbox WHERE state='pending' AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
+        if not row:return False
+        c.execute("UPDATE notification_outbox SET lease_until=now()+interval '2 minutes' WHERE id=%s",(row['id'],))
+    try:
+        payload=row['payload']
+        directory=config.ROOT/'metadata'/digest(media.asset_key(payload['identity']))
+        current=directory/'metadata.json'
+        metadata=json.loads(current.read_text(encoding='utf-8')) if current.is_file() else {}
+        body={'chat_id':channel,'parse_mode':'HTML','disable_notification':str(settings.get('silent',False)).lower()}
+        if settings.get('view_url'):body['reply_markup']=json.dumps({'inline_keyboard':[[{'text':'打开见微 · 查看资源','url':settings['view_url']}]]})
+        poster=directory/'poster.jpg'
+        if poster.is_file():
+            body['caption']=caption(payload,metadata)
+            with poster.open('rb') as f:bot_call(token,'sendPhoto',body,{'photo':('poster.jpg',f,'image/jpeg')})
+        else:
+            body['text']=caption(payload,metadata)
+            bot_call(token,'sendMessage',body)
+        with db.tx() as c:
+            c.execute("UPDATE notification_outbox SET state='sent',sent_at=now(),lease_until=NULL,error='' WHERE id=%s",(row['id'],))
+            db.audit('channel_notification','入库频道播报已发送',row['job_id'],conn=c)
+    except Exception as e:
+        delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(row['attempts']+1,9)))
+        with db.tx() as c:c.execute("UPDATE notification_outbox SET attempts=attempts+1,state=%s,next_run=now()+%s*interval '1 second',lease_until=NULL,error=%s WHERE id=%s",('failed' if row['attempts']>=7 or getattr(e,'permanent',False) else 'pending',delay,redacted_error(e),row['id']))
+    return True
+
+class Settings(BaseModel):
+    enabled:bool=False
+    channel:str=Field(default='',max_length=100)
+    token:str=Field(default='',max_length=200)
+    view_url:str=Field(default='',max_length=500)
+    silent:bool=False
+
+def install(app,admin):
+    @app.get('/api/notifications',dependencies=[Depends(admin)])
+    def settings():
+        config=db.setting('notifications',{})
+        with db.tx() as c:rows=c.execute('SELECT id,job_id,state,attempts,error,sent_at FROM notification_outbox ORDER BY next_run DESC LIMIT 50').fetchall()
+        return {'settings':config,'configured':bool(db.setting('notification_secret')),'items':rows}
+
+    @app.put('/api/notifications',dependencies=[Depends(admin)])
+    def save(body:Settings):
+        if body.channel and not re.fullmatch(r'(@[A-Za-z][A-Za-z0-9_]{4,50}|-100\d{5,20})',body.channel):raise HTTPException(400,'请输入频道 @名称或 -100 开头的频道编号')
+        if body.view_url:
+            from .security import endpoint
+            endpoint(body.view_url)
+            if not body.view_url.startswith('https://'):raise HTTPException(400,'查看链接需要 HTTPS')
+        if body.token:db.save_setting('notification_secret',seal({'token':body.token}))
+        db.save_setting('notifications',body.model_dump(exclude={'token'}))
+        db.audit('notification_config','频道播报设置已更新，机器人凭据不回显')
+        return {'ok':True}
+
+    @app.post('/api/notifications/test',dependencies=[Depends(admin)])
+    def test():
+        cfg=db.setting('notifications',{})
+        token=unseal(db.setting('notification_secret','')).get('token','')
+        if not cfg.get('channel') or not token:raise HTTPException(409,'请先填写频道与机器人凭据')
+        bot=bot_call(token,'getMe',{})
+        member=bot_call(token,'getChatMember',{'chat_id':cfg['channel'],'user_id':str(bot['id'])})
+        if member.get('status') not in ('administrator','creator'):raise HTTPException(400,'请将机器人设为频道管理员并允许发布消息')
+        if member.get('status')!='creator' and not member.get('can_post_messages'):raise HTTPException(400,'机器人没有频道发布权限，请启用发布消息')
+        return {'ok':True,'bot':bot.get('username'),'can_post':member.get('can_post_messages',member.get('status')=='creator')}

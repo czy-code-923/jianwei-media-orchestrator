@@ -1,0 +1,351 @@
+"""有界 RSS 与网盘分享订阅。分享口令和 RSS 凭据只存加密字段。"""
+import json
+import posixpath
+import re
+import time
+import threading
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import urlsplit,parse_qs
+import httpx
+from fastapi import Depends,HTTPException
+from pydantic import BaseModel,Field
+from psycopg.types.json import Jsonb
+from . import db,cloud,media,workflow,config
+from .adapters import OpenList,UpstreamError,account_slot
+from .security import endpoint,seal,unseal,digest,safe_name,redacted_error,cloud_path
+
+PROVIDERS={'115cdn.com':'115','115.com':'115','anxia.com':'115','alipan.com':'aliyun','aliyundrive.com':'aliyun','pan.quark.cn':'quark','drive.uc.cn':'uc','pan.baidu.com':'baidu','drive.google.com':'google','1drv.ms':'onedrive','onedrive.live.com':'onedrive'}
+
+def identify(url):
+    parsed=urlsplit(url.strip())
+    if parsed.scheme!='https' or parsed.username or parsed.password or not parsed.hostname:raise ValueError('请输入有效的 HTTPS 订阅或分享地址')
+    host=parsed.hostname.lower()
+    provider=next((v for k,v in PROVIDERS.items() if host==k or host.endswith('.'+k)),None)
+    if host.endswith('.sharepoint.com'):provider='onedrive'
+    return {'provider':provider or 'rss','host':host,'kind':'share' if provider else 'rss'}
+
+def parse_rss(raw):
+    if len(raw)>2*1024*1024 or b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():raise ValueError('RSS 内容超出限制或包含不安全声明')
+    root=ET.fromstring(raw)
+    entries=[]
+    for item in list(root.findall('.//item'))+list(root.findall('{http://www.w3.org/2005/Atom}entry')):
+        def text(name):return item.findtext(name) or item.findtext('{http://www.w3.org/2005/Atom}'+name) or ''
+        enclosure=item.find('enclosure')
+        link=text('link')
+        if enclosure is not None:link=enclosure.get('url',link)
+        if not link:
+            atom=item.find('{http://www.w3.org/2005/Atom}link')
+            if atom is not None:link=atom.get('href','')
+        if not link:continue
+        size=int(enclosure.get('length','0') or 0) if enclosure is not None else 0
+        entries.append({'title':text('title')[:500],'url':link,'guid':text('guid') or text('id') or link,'size':size})
+        if len(entries)>=200:break
+    return entries
+
+def fetch_rss(url):
+    endpoint(url)
+    with httpx.Client(timeout=30,follow_redirects=False,trust_env=False) as client:
+        with client.stream('GET',url,headers={'User-Agent':'JianweiMedia/1'}) as response:
+            if response.status_code!=200:raise UpstreamError('RSS 请求暂未成功',response.status_code,600)
+            raw=bytearray()
+            for chunk in response.iter_bytes():
+                raw.extend(chunk)
+                if len(raw)>2*1024*1024:raise UpstreamError('RSS 超过 2 MB 限制',permanent=True)
+    return bytes(raw)
+
+def scan_mounted(feed):
+    """共享驱动由 OpenList 处理各供应商授权；只读取用户明确绑定的目录。"""
+    cfg=feed['config']
+    source=next((x for x in db.connectors('openlist') if str(x['id'])==cfg.get('source_account')),None)
+    if not source or not cfg.get('source_path'):raise UpstreamError('此分享需在网盘连接中授权来源挂载，再指定来源账号与目录',permanent=True)
+    root=cloud_path(cfg['source_path'],source['config']['root'])
+    queue=cfg.get('scan_queue') or [{'path':root,'page':1}]
+    cursor=queue.pop(0);path=cloud_path(cursor['path'],root)
+    data=OpenList(source).list(path,cursor['page']);entries=data.get('content') or []
+    for entry in entries:
+        name=entry.get('name','')
+        if not name or '/' in name or '\\' in name or name in ('.','..'):continue
+        full=path.rstrip('/')+'/'+name
+        if entry.get('is_dir'):
+            if len(queue)<200:queue.append({'path':full,'page':1})
+        elif Path(name).suffix.lower() in media.VIDEO:
+            record_entry(feed,{'title':name,'size':int(entry.get('size') or 0)},
+                         {'guid':full,'source_account':str(source['id']),'source_path':full},entry_identity(feed,name))
+    if cursor['page']*100<int(data.get('total',0)):queue.insert(0,{'path':path,'page':cursor['page']+1})
+    with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'scan_queue':queue}),feed['id']))
+    return 30 if queue else 21600
+
+def driver_addition(row):
+    saved=unseal(db.setting('cloud_storages','')).get('items',[])
+    mounted=next((x for x in saved if x.get('mount_path')==row['config'].get('root')),None)
+    if not mounted:raise UpstreamError('找不到对应网盘的加密授权快照',permanent=True)
+    return json.loads(mounted.get('addition') or '{}')
+
+class Share115:
+    def __init__(self,row):
+        self.row=row
+        self.addition=driver_addition(row)
+        self.cookie=self.addition.get('cookie','')
+        if row['config'].get('driver')!='115 Cloud' or not self.cookie:raise UpstreamError('115 分享转存需要已授权的 115 Cloud 账号',permanent=True)
+
+    def request(self,method,path,**kwargs):
+        host='https://115cdn.com' if path.startswith('/webapi/share/snap') else 'https://webapi.115.com'
+        endpoint(host)
+        with account_slot(self.row),httpx.Client(timeout=40,trust_env=False,follow_redirects=False) as client:
+            try:r=client.request(method,host+path,headers={'Cookie':self.cookie,'User-Agent':'Mozilla/5.0','Referer':'https://115.com/'},**kwargs)
+            except httpx.HTTPError as e:raise UpstreamError('115 分享连接失败') from e
+            if r.status_code==429:raise UpstreamError('115 分享接口限流，等待退避',429,600)
+            if r.status_code!=200:raise UpstreamError('115 分享接口暂不可用',r.status_code,600)
+            try:data=r.json()
+            except ValueError as e:raise UpstreamError('115 返回验证页面，请在账号页处理授权',permanent=True) from e
+            if data.get('state') is not True:
+                code=int(data.get('errno') or data.get('errNo') or data.get('code') or 0)
+                raise UpstreamError('115 拒绝分享操作，请检查提取码、分享有效期或账号验证',code,600,code in (99,401,403,990009,4100008))
+            return data
+
+    def scan(self,url,cid='0',offset=0):
+        u=urlsplit(url);code=u.path.rstrip('/').rsplit('/',1)[-1]
+        if not re.fullmatch(r'[A-Za-z0-9]{5,30}',code):raise UpstreamError('115 分享编号无效',permanent=True)
+        password=(parse_qs(u.query).get('password') or parse_qs(u.query).get('receive_code') or [''])[0]
+        data=self.request('GET','/webapi/share/snap',params={'share_code':code,'receive_code':password,'cid':cid,'limit':100,'offset':offset,'format':'json'})['data']
+        return data,{'share_code':code,'receive_code':password}
+
+    def destination(self,feed):
+        cfg=feed['config'];root=str(self.addition.get('root_folder_id') or '0')
+        name='见微订阅-'+safe_name(feed['name'])
+        if cfg.get('target_cid'):return str(cfg['target_cid']),cfg.get('target_path') or self.row['config']['root']+'/'+name
+        found=None
+        for offset in range(0,1000,100):
+            data=self.request('GET','/files',params={'aid':1,'cid':root,'limit':100,'offset':offset,'show_dir':1,'format':'json'})
+            entries=data.get('data') or []
+            found=next((x for x in entries if x.get('n')==name and not x.get('fid')),None)
+            if found or len(entries)<100:break
+        if found:cid=str(found['cid'])
+        else:
+            data=self.request('POST','/files/add',data={'pid':root,'cname':name})
+            cid=str(data.get('cid') or (data.get('data') or {}).get('cid') or '')
+        if not cid.isdigit():raise UpstreamError('115 没有确认目标目录，未执行转存')
+        target=self.row['config']['root'].rstrip('/')+'/'+name
+        with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'target_cid':cid,'target_path':target}),feed['id']))
+        return cid,target
+
+    def receive(self,link,file_id,cid):
+        if not str(file_id).isdigit() or not str(cid).isdigit():raise ValueError('目录或文件编号无效')
+        return self.request('POST','/share/receive',data={**link,'file_id':str(file_id),'cid':str(cid)})
+
+def record_entry(feed,entry,secret,identity=None):
+    fingerprint=digest(str(secret.get('fid') or secret.get('guid') or entry.get('url'))+'\0'+str(entry.get('size',0)))
+    with db.tx() as c:
+        return c.execute("INSERT INTO feed_entries(id,feed_id,fingerprint,title,secret,size,identity) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(feed_id,fingerprint) DO NOTHING RETURNING id",(uuid.uuid4(),feed['id'],fingerprint,entry['title'][:500],seal(secret),int(entry.get('size',0)),Jsonb(identity or {}))).fetchone()
+
+def entry_identity(feed,title):
+    identity=dict(feed['config'].get('identity') or {})
+    if not identity:identity=__import__('orchestrator.indexer',fromlist=['infer_identity']).infer_identity(title) or {}
+    ep=media.episode_number(title)
+    if ep and identity:
+        identity.update(media_type='tv',season=ep[0],episode=ep[1])
+    return identity
+
+def scan(feed):
+    secret=unseal(feed['secret']);cfg=feed['config']
+    if feed['kind']=='rss':
+        for entry in parse_rss(fetch_rss(secret['url'])):
+            record_entry(feed,entry,{'url':entry['url'],'guid':entry['guid']},entry_identity(feed,entry['title']))
+        return 21600
+    row=next((x for x in db.connectors('openlist') if str(x['id'])==cfg.get('target_account')),None)
+    if not row:raise UpstreamError('请先选择已授权的目标网盘账号',permanent=True)
+    if feed['provider']!='115' or cfg.get('source_account'):return scan_mounted(feed)
+    provider=Share115(row)
+    queue=cfg.get('scan_queue') or [{'cid':'0','offset':0}]
+    cursor=queue.pop(0)
+    data,link=provider.scan(secret['url'],cursor['cid'],cursor['offset'])
+    entries=data.get('list')
+    if not isinstance(entries,list):raise UpstreamError('115 没有返回有效分享目录快照')
+    for entry in entries:
+        if entry.get('fid'):
+            if Path(entry.get('n','')).suffix.lower() in media.VIDEO:
+                title=entry['n'];size=int(entry.get('s') or 0)
+                record_entry(feed,{'title':title,'size':size},{'fid':str(entry['fid']),**link},entry_identity(feed,title))
+        elif str(entry.get('cid','')).isdigit() and len(queue)<200:
+            queue.append({'cid':str(entry['cid']),'offset':0})
+    if cursor['offset']+len(entries)<int(data.get('count',0)) and entries:queue.insert(0,{'cid':cursor['cid'],'offset':cursor['offset']+len(entries)})
+    with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'scan_queue':queue}),feed['id']))
+    return 30 if queue else 21600
+
+def transfer_entry(entry):
+    cfg=entry['config']
+    if entry['kind']=='rss':
+        secret=unseal(entry['secret'])
+        info=identify(secret['url'])
+        if info['kind']=='share':
+            fid=uuid.uuid5(entry['feed_id'],entry['fingerprint'])
+            with db.tx() as c:
+                c.execute('INSERT INTO feeds(id,name,kind,provider,secret,config,enabled) VALUES(%s,%s,%s,%s,%s,%s,true) ON CONFLICT DO NOTHING',(fid,entry['title'][:100],info['kind'],info['provider'],seal({'url':secret['url']}),Jsonb(cfg|{'identity':entry['identity']})))
+                c.execute("UPDATE feed_entries SET state='delegated' WHERE id=%s",(entry['id'],))
+            return True
+        if not entry['identity'].get('media_id'):
+            with db.tx() as c:c.execute("UPDATE feed_entries SET state='review',error='请确认资料编号后执行' WHERE id=%s",(entry['id'],))
+            return True
+        job=workflow.create_job(entry.get('display_title') or entry['title'],entry['identity'],{'mode':cfg.get('mode','upload_then_delete'),'account_ids':[cfg['target_account']] if cfg.get('target_account') else [],'quality':cfg.get('quality','2160p')})
+        candidate={'id':entry['fingerprint'],'title':entry['title'],'source':str(entry['feed_id']),'url_secret':seal({'url':secret['url']}),'size':entry['size'],'seeders':1,'rss':True}
+        with db.tx() as c:
+            if job['state']=='searching':c.execute('UPDATE jobs SET context=context||%s,next_run=now() WHERE id=%s',(Jsonb({'selected_candidate':candidate,'manual_run':bool(entry['manual_run'])}),job['id']))
+            c.execute("UPDATE feed_entries SET state='importing',job_id=%s WHERE id=%s",(job['id'],entry['id']))
+        return True
+    row=next((x for x in db.connectors('openlist') if str(x['id'])==cfg.get('target_account')),None)
+    if not row:raise UpstreamError('目标网盘账号尚未启用',retry_after=3600)
+    if entry['size']<=0 or entry['size']>float(cfg.get('max_size_gb',30))*1024**3:
+        with db.tx() as c:c.execute("UPDATE feed_entries SET state='review' WHERE id=%s",(entry['id'],))
+        return True
+    secret=unseal(entry['secret'])
+    mounted=bool(secret.get('source_path'))
+    provider=None if mounted else Share115(row)
+    if mounted:
+        target=row['config']['root'].rstrip('/')+'/见微订阅-'+safe_name(entry['feed_name'])
+    else:cid,target=provider.destination({'id':entry['feed_id'],'name':entry['feed_name'],'config':cfg})
+    remote=target+'/'+entry['title']
+    drive=OpenList(row)
+    try:info=drive.stat(remote)
+    except UpstreamError as e:
+        if e.permanent:raise
+        info={}
+    if not info:
+        if entry['state']=='transferring' and entry.get('transfer_started_at'):
+            from datetime import datetime,timezone
+            if (datetime.now(timezone.utc)-entry['transfer_started_at']).total_seconds()>7200:raise UpstreamError('转存两小时后仍未确认目标文件，请检查来源或网盘任务后手动重试',permanent=True)
+        if entry['state']=='pending':
+            if mounted:
+                source=next((x for x in db.connectors('openlist') if str(x['id'])==secret['source_account']),None)
+                if not source:raise UpstreamError('来源挂载尚未启用',retry_after=3600)
+                # fs/copy 需要同一 OpenList 实例和凭据，拒绝跨服务隐式授权。
+                if source['config']['url'].rstrip('/')!=row['config']['url'].rstrip('/') or unseal(source['secret']).get('token')!=unseal(row['secret']).get('token'):
+                    raise UpstreamError('跨盘转存需来源与目标位于同一个已授权 OpenList 实例',permanent=True)
+                try:drive.stat(target)
+                except UpstreamError as error:
+                    if error.permanent:raise
+                    drive.call('mkdir',{'path':drive.path(target)})
+                drive.call('copy',{'src_dir':posixpath.dirname(OpenList(source).path(secret['source_path'])),'dst_dir':drive.path(target),'names':[posixpath.basename(secret['source_path'])]})
+            else:provider.receive({k:secret[k] for k in ('share_code','receive_code')},secret['fid'],cid)
+            with db.tx() as c:c.execute("UPDATE feed_entries SET state='transferring',transfer_started_at=now() WHERE id=%s",(entry['id'],))
+        return True
+    if int(info.get('size',-1))!=entry['size']:raise UpstreamError('分享转存后大小不一致，未触发刮削入库',permanent=True)
+    identity=entry['identity']
+    job=None
+    if identity.get('media_id') and cfg.get('auto_import'):
+        job=workflow.create_job(entry.get('display_title') or entry['title'],identity,{'mode':'cloud_direct'})
+        if job['state'] in ('searching','blocked'):
+            title=entry.get('display_title') or entry['title'];meta=media.metadata(identity,title)
+            context={'files':[{'name':media.entry_name(entry['title'],identity,title),'path':remote,'size':entry['size'],'connector_id':str(row['id'])}],'expected':sorted(media.expected_episodes(meta,identity)),'manual_run':bool(entry['manual_run'])}
+            with db.tx() as c:c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',next_run=now() WHERE id=%s",(Jsonb(context),job['id']))
+    with db.tx() as c:
+        c.execute("UPDATE feed_entries SET state=%s,job_id=%s,secret=%s,transferred_at=now() WHERE id=%s",('importing' if job else 'transferred',job['id'] if job else None,seal(secret|{'remote_path':remote,'account':str(row['id'])}),entry['id']))
+        db.audit('share_transfer','分享文件转存与大小校验完成'+('，已排队入库' if job else '，等待确认资料编号'),entry['id'],conn=c)
+    return True
+
+def transfer_one(manual_only=False):
+    with db.tx() as c:
+        entry=c.execute("SELECT e.*,f.config,f.secret AS feed_secret,f.name AS feed_name,f.provider,f.kind FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE (e.manual_run OR (NOT %s AND f.enabled AND f.config->>'auto_transfer'='true')) AND e.state IN ('pending','transferring') AND e.next_run<=now() AND (e.lease_until IS NULL OR e.lease_until<now()) ORDER BY e.next_run FOR UPDATE OF e SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
+        if not entry:return False
+        used=c.execute("SELECT coalesce(sum(size),0) AS n FROM feed_entries WHERE feed_id=%s AND transferred_at>=date_trunc('day',now())",(entry['feed_id'],)).fetchone()['n']
+        if used+entry['size']>float(entry['config'].get('daily_budget_gb',20))*1024**3:
+            c.execute("UPDATE feed_entries SET next_run=date_trunc('day',now())+interval '1 day',error='已达到订阅日转存容量预算' WHERE id=%s",(entry['id'],))
+            return True
+        c.execute("UPDATE feed_entries SET lease_until=now()+interval '3 minutes' WHERE id=%s",(entry['id'],))
+    stop=threading.Event()
+    def heartbeat():
+        while not stop.wait(30):
+            with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=now()+interval '3 minutes' WHERE id=%s",(entry['id'],))
+    thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
+    try:
+        transfer_entry(entry)
+        with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=NULL,next_run=now()+interval '60 seconds',error='' WHERE id=%s",(entry['id'],))
+    except Exception as e:
+        delay=max(60,getattr(e,'retry_after',0),min(21600,60*2**min(entry['attempts']+1,8)))
+        with db.tx() as c:
+            c.execute("UPDATE feed_entries SET lease_until=NULL,next_run=now()+%s*interval '1 second',attempts=attempts+1,error=%s,state=CASE WHEN %s THEN 'review' ELSE state END WHERE id=%s",(delay,redacted_error(e),getattr(e,'permanent',False) or entry['attempts']>=9,entry['id']))
+            if entry['attempts'] in (0,2,7):db.audit('transfer_error',redacted_error(e),entry['id'],conn=c)
+    finally:
+        stop.set();thread.join(timeout=1)
+    return True
+
+def one(manual_only=False):
+    with db.tx() as c:
+        feed=c.execute('SELECT * FROM feeds WHERE (manual_requested OR (enabled AND NOT %s)) AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1',(manual_only,)).fetchone()
+        if not feed:return False
+        c.execute("UPDATE feeds SET lease_until=now()+interval '5 minutes',manual_requested=false WHERE id=%s",(feed['id'],))
+    try:
+        delay=scan(feed)
+        with db.tx() as c:c.execute("UPDATE feeds SET next_run=now()+%s*interval '1 second',lease_until=NULL,failures=0,last_error='',last_success=now() WHERE id=%s",(delay,feed['id']))
+    except Exception as e:
+        delay=max(300,getattr(e,'retry_after',0),min(21600,60*2**min(feed['failures']+1,8)))
+        with db.tx() as c:
+            c.execute("UPDATE feeds SET next_run=now()+%s*interval '1 second',lease_until=NULL,failures=failures+1,last_error=%s WHERE id=%s",(delay,redacted_error(e),feed['id']))
+            db.audit('feed_error',redacted_error(e),feed['id'],conn=c)
+    return True
+
+class Feed(BaseModel):
+    name:str=Field(min_length=1,max_length=100)
+    url:str=Field(default='',max_length=2048)
+    enabled:bool=False
+    config:dict=Field(default_factory=dict)
+
+def install(app,admin):
+    @app.post('/api/feeds/identify',dependencies=[Depends(admin)])
+    def identify_feed(body:Feed):return identify(body.url)
+
+    @app.get('/api/feeds',dependencies=[Depends(admin)])
+    def feeds():
+        with db.tx() as c:return {'items':c.execute('SELECT id,name,kind,provider,config,enabled,next_run,last_success,last_error FROM feeds ORDER BY created_at DESC LIMIT 100').fetchall()}
+
+    @app.put('/api/feeds/{fid}',dependencies=[Depends(admin)])
+    def save_feed(fid:uuid.UUID,body:Feed):
+        with db.tx() as c:old=c.execute('SELECT * FROM feeds WHERE id=%s',(fid,)).fetchone()
+        url=body.url or (unseal(old['secret'])['url'] if old else '')
+        info=identify(url);endpoint(url)
+        cfg=body.config
+        if cfg.get('identity'):
+            ident=cfg['identity']
+            if ident.get('source') not in ('tmdb','tvdb') or int(ident.get('media_id',0))<=0:raise HTTPException(400,'请填写有效的统一资料编号')
+        if old and (url!=unseal(old['secret'])['url'] or cfg.get('source_path')!=old['config'].get('source_path')):
+            cfg.pop('scan_queue',None)
+            cfg.pop('target_cid',None)
+        if not 1<=float(cfg.get('max_size_gb',30))<=200 or not 1<=float(cfg.get('daily_budget_gb',20))<=1000:raise HTTPException(400,'单文件与每日转存预算超出范围')
+        if info['kind']=='share' and not cfg.get('target_account'):raise HTTPException(400,'请选择分享资源保存的目标网盘账号')
+        with db.tx() as c:
+            c.execute('INSERT INTO feeds(id,name,kind,provider,secret,config,enabled) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,provider=excluded.provider,secret=excluded.secret,config=excluded.config,enabled=excluded.enabled,next_run=now()',
+                      (fid,body.name,info['kind'],info['provider'],seal({'url':url}),Jsonb(cfg),body.enabled))
+            db.audit('feed_config','资源订阅已保存，分享口令或 RSS 凭据已加密',fid,conn=c)
+            if info['kind']=='rss':
+                c.execute("INSERT INTO connectors(id,kind,name,enabled,config,secret) VALUES(%s,'rss',%s,true,%s,%s) ON CONFLICT(id) DO UPDATE SET enabled=true,config=excluded.config,secret=excluded.secret",(fid,'RSS · '+body.name,Jsonb({'url':'https://'+info['host'],'interval_seconds':5,'concurrency':1,'subscription_only':True}),seal({'feed_url':url})))
+        return {'ok':True,**info}
+
+    @app.post('/api/feeds/{fid}/check',dependencies=[Depends(admin)])
+    def check(fid:uuid.UUID):
+        with db.tx() as c:c.execute('UPDATE feeds SET next_run=now(),manual_requested=true WHERE id=%s',(fid,))
+        return {'ok':True}
+
+    @app.get('/api/feeds/entries/list',dependencies=[Depends(admin)])
+    def entries(feed_id:uuid.UUID|None=None):
+        with db.tx() as c:return {'items':c.execute('SELECT e.id,e.feed_id,e.title,e.size,e.identity,e.state,e.job_id,e.error,f.name AS feed_name FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE (%s::uuid IS NULL OR feed_id=%s) ORDER BY e.created_at DESC LIMIT 100',(feed_id,feed_id)).fetchall()}
+
+    class EntryIdentity(BaseModel):
+        identity:dict
+        title:str=Field(default='',max_length=250)
+
+    @app.post('/api/feeds/entries/{eid}/execute',dependencies=[Depends(admin)])
+    def execute_entry(eid:uuid.UUID,body:EntryIdentity):
+        identity=body.identity
+        if identity.get('source') not in ('tmdb','tvdb') or int(identity.get('media_id',0))<=0:raise HTTPException(400,'请指定有效的资料源编号')
+        with db.tx() as c:entry=c.execute('SELECT * FROM feed_entries WHERE id=%s',(eid,)).fetchone()
+        if not entry:raise HTTPException(404,'订阅条目不存在')
+        secret=unseal(entry['secret'])
+        if secret.get('remote_path'):
+            job=workflow.create_job(body.title or entry['title'],identity,{'mode':'cloud_direct','upgrade':True})
+            from .management import attach,Attach
+            result=attach(job['id'],Attach(connector_id=uuid.UUID(secret['account']),path=secret['remote_path']))
+            with db.tx() as c:c.execute("UPDATE feed_entries SET identity=%s,state='importing',job_id=%s WHERE id=%s",(Jsonb(identity),job['id'],eid))
+            return result
+        with db.tx() as c:c.execute("UPDATE feed_entries SET identity=%s,display_title=%s,state='pending',manual_run=true,next_run=now(),attempts=0,error='' WHERE id=%s",(Jsonb(identity),body.title,eid))
+        return {'ok':True}

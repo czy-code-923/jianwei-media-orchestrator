@@ -15,7 +15,7 @@ def isolated(tmp_path,monkeypatch):
     monkeypatch.setattr(sec,'ROOT',tmp_path)
     db.migrate()
     with db.tx() as c:
-        c.execute('TRUNCATE audit,cleanup_receipts,outbox,requests,resources,jobs,subscriptions,index_cursors,account_leases,link_cache,connectors,settings,sessions,rate_limits RESTART IDENTITY CASCADE')
+        c.execute('TRUNCATE audit,cleanup_receipts,outbox,requests,resources,jobs,subscriptions,index_cursors,account_leases,link_cache,connectors,settings,sessions,rate_limits,feeds,media_operations,search_results RESTART IDENTITY CASCADE')
     (tmp_path/'staging').mkdir();(tmp_path/'downloads').mkdir()
 
 IDENT={'source':'tmdb','media_id':123,'media_type':'movie'}
@@ -122,9 +122,9 @@ def test_http_auth_csrf_and_masking():
         assert client.get('/health').status_code==200
         assert client.get('/api/overview').status_code==401
         password=(config.ROOT/'initial-admin.txt').read_text().strip()
-        assert client.post('/api/login',json={'password':password}).status_code==403
+        assert client.post('/api/login',json={'username':'admin','password':password}).status_code==403
         headers={'X-JW-Intent':'admin'}
-        assert client.post('/api/login',json={'password':password},headers=headers).status_code==200
+        assert client.post('/api/login',json={'username':'admin','password':password},headers=headers).status_code==200
         assert client.get('/api/overview').status_code==200
         assert client.get('/').status_code==200
         assert client.put('/api/settings',headers=headers|{'Origin':'https://evil.invalid'},json={'system':{'paused':False}}).status_code==403
@@ -276,7 +276,7 @@ def test_overview_and_seeding_policy_http():
     with TestClient(app) as client:
         headers={'X-JW-Intent':'admin'}
         password=(config.ROOT/'initial-admin.txt').read_text().strip()
-        assert client.post('/api/login',json={'password':password},headers=headers).status_code==200
+        assert client.post('/api/login',json={'username':'admin','password':password},headers=headers).status_code==200
         r=client.put('/api/settings',headers=headers,json={'policy':{'seed_enabled':False}})
         assert r.status_code==200
         assert client.get('/api/settings').json()['policy']['seed_enabled'] is False

@@ -69,3 +69,49 @@ CREATE INDEX IF NOT EXISTS audit_time ON audit(created_at DESC);
 CREATE TABLE IF NOT EXISTS sessions(token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS rate_limits(key text PRIMARY KEY, count integer NOT NULL, reset_at timestamptz NOT NULL);
 INSERT INTO schema_version(version) VALUES(1) ON CONFLICT DO NOTHING;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS archived_at timestamptz;
+CREATE TABLE IF NOT EXISTS playback_leases(
+ viewer text NOT NULL,item_id text NOT NULL,connector_id uuid NOT NULL REFERENCES connectors(id),
+ state text NOT NULL DEFAULT 'reserved',created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),expires_at timestamptz NOT NULL,
+ PRIMARY KEY(viewer,item_id));
+CREATE INDEX IF NOT EXISTS playback_account ON playback_leases(connector_id,expires_at);
+ALTER TABLE playback_leases ADD COLUMN IF NOT EXISTS media_source_id text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS playback_starts(
+ id bigserial PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id),item_id text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS playback_start_window ON playback_starts(connector_id,created_at);
+CREATE TABLE IF NOT EXISTS media_operations(
+ id uuid PRIMARY KEY,kind text NOT NULL,title text NOT NULL DEFAULT '',job_id uuid,
+ state text NOT NULL DEFAULT 'queued',details jsonb NOT NULL DEFAULT '{}',error text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),archived_at timestamptz);
+CREATE TABLE IF NOT EXISTS feeds(
+ id uuid PRIMARY KEY,name text NOT NULL,kind text NOT NULL,provider text NOT NULL DEFAULT '',
+ secret text NOT NULL,config jsonb NOT NULL DEFAULT '{}',enabled boolean NOT NULL DEFAULT false,
+ next_run timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,failures integer NOT NULL DEFAULT 0,
+ last_success timestamptz,last_error text NOT NULL DEFAULT '',created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS feed_entries(
+ id uuid PRIMARY KEY,feed_id uuid NOT NULL REFERENCES feeds(id),fingerprint text NOT NULL,
+ title text NOT NULL,secret text NOT NULL DEFAULT '',size bigint NOT NULL DEFAULT 0,
+ identity jsonb NOT NULL DEFAULT '{}',job_id uuid REFERENCES jobs(id),state text NOT NULL DEFAULT 'pending',
+ created_at timestamptz NOT NULL DEFAULT now(),UNIQUE(feed_id,fingerprint));
+CREATE TABLE IF NOT EXISTS notification_outbox(
+ id uuid PRIMARY KEY,event_key text NOT NULL UNIQUE,job_id uuid REFERENCES jobs(id),
+ payload jsonb NOT NULL,state text NOT NULL DEFAULT 'pending',attempts integer NOT NULL DEFAULT 0,
+ next_run timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,error text NOT NULL DEFAULT '',sent_at timestamptz);
+CREATE TABLE IF NOT EXISTS search_results(id uuid PRIMARY KEY,secret text NOT NULL,expires_at timestamptz NOT NULL);
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS next_run timestamptz NOT NULL DEFAULT now();
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS lease_until timestamptz;
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS error text NOT NULL DEFAULT '';
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS transferred_at timestamptz;
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS manual_run boolean NOT NULL DEFAULT false;
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS display_title text NOT NULL DEFAULT '';
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS transfer_started_at timestamptz;
+ALTER TABLE feeds ADD COLUMN IF NOT EXISTS manual_requested boolean NOT NULL DEFAULT false;
+ALTER TABLE resources ADD COLUMN IF NOT EXISTS emby_source_id text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS replica_tasks(
+ id uuid PRIMARY KEY,source_id uuid NOT NULL REFERENCES resources(id),target_id uuid NOT NULL REFERENCES connectors(id),
+ state text NOT NULL DEFAULT 'queued',context jsonb NOT NULL DEFAULT '{}',attempts integer NOT NULL DEFAULT 0,
+ error text NOT NULL DEFAULT '',lease_until timestamptz,next_run timestamptz NOT NULL DEFAULT now(),
+ created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),UNIQUE(source_id,target_id));

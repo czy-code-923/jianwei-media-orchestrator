@@ -11,6 +11,7 @@ https://github.com/czy-code-923/emby-cloud-runtime
 
 External software is not relicensed by this project:
 OpenList: https://github.com/OpenListTeam/OpenList (AGPL-3.0)
+Authorization protocol references: https://github.com/OpenListTeam/OpenList-APIPages
 qBittorrent: https://github.com/qbittorrent/qBittorrent (GPL-2.0-or-later)
 Prowlarr: https://github.com/Prowlarr/Prowlarr (GPL-3.0)
 Jackett: https://github.com/Jackett/Jackett (GPL-2.0)

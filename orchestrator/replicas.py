@@ -93,6 +93,7 @@ def step(task):
     remote=folder+'/'+safe_name(Path(source['path']).name)
     cloud_path(remote,target_account['config']['root'])
     if task['state'] in ('queued','downloading'):
+        if task['state']=='queued':update(task,'downloading',ctx)
         download(source,source_account,path,int(cfg['copy_limit_kib']))
         with path.open('rb') as file:ctx['local_sha256']=hashlib.file_digest(file,'sha256').hexdigest()
         update(task,'uploading',ctx);return

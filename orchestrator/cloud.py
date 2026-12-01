@@ -105,6 +105,8 @@ def save(body):
                 if f['name'] not in addition and f.get('default')!='':addition[f['name']]=f['default']
                 if f['name'] in addition and f['type'] in ('number','float'):
                     addition[f['name']]=int(addition[f['name']]) if f['type']=='number' else float(addition[f['name']])
+                if f['name'] in addition and f['type']=='bool' and isinstance(addition[f['name']],str):
+                    addition[f['name']]=addition[f['name']].lower() in ('true','1')
             if driver=='115 Cloud' and addition.get('qrcode_source') in ('linux','windows','mac'):
                 addition['qrcode_source']='web'
             if driver=='115 Cloud' and not (addition.get('cookie') or addition.get('qrcode_token')):

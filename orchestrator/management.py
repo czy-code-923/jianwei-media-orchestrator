@@ -134,6 +134,8 @@ def install(app,admin):
     libraries.install(app,admin)
     operations.install(app,admin)
     cloud_auth.install(app,admin)
+    from . import cloud_oauth
+    cloud_oauth.install(app,admin)
 
     @app.get('/api/cloud/browse',dependencies=[Depends(admin)])
     def browse(account:uuid.UUID,path:str='',page:int=1):

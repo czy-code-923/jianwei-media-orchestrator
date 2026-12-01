@@ -2,7 +2,7 @@
 window.JWExtra=(()=>{
  let H,accounts=[],resources=[],jobs=[],library=[],filter='pending',category='',trash=false;
  const pages=new Set(['resources','downloaders','libraries']);
- const actions=new Set(['resource-filter','resource-selected','resource-all','resource-scan','resource-location','resource-relocate','job-attention','library-provision','torrent-stop','torrent-start','torrent-delete','pt-settings','connector-delete','feed-delete','certificate-delete','add-115-qr','cloud-qr-start','cloud-qr-check','notification-bot','notification-example']);
+ const actions=new Set(['resource-filter','resource-selected','resource-all','resource-scan','resource-location','resource-relocate','job-attention','library-provision','torrent-stop','torrent-start','torrent-delete','pt-settings','connector-delete','feed-delete','certificate-delete','add-115-qr','cloud-qr-start','cloud-qr-check','notification-bot','notification-example','provider-auth','provider-start','provider-status']);
  let qrSession='',qrReady=false,qrTimer;
  const btn=(a,id,text,cls='')=>`<button class="${cls}" data-action="${a}" data-id="${H.esc(id||'')}">${text}</button>`;
  const size=v=>JWFeatures.size(v);
@@ -30,6 +30,23 @@ window.JWExtra=(()=>{
   }
  }
  async function action(a,id,helpers){H=helpers;
+  if(a==='provider-auth'){
+   qrReady=false;qrSession='';if(qrTimer)clearInterval(qrTimer);
+   const provider=id,labels={google:'Google Drive',onedrive:'OneDrive',aliyun:'阿里云盘 Open'};
+   const name=document.querySelector('[name=name]')?.value||labels[provider],mount=document.querySelector('[name=mount_path]')?.value||'/'+provider+'-'+Date.now().toString(36);
+   const callback=new URL('api/cloud/oauth/callback',document.baseURI).href;
+   return H.modal('自动授权 · '+labels[provider],H.field('provider','网盘类型',provider)+H.field('auth_name','账号名称',name)+H.field('auth_mount','独立挂载目录',mount)+(provider==='aliyun'?H.check('online_app','使用 OpenList 公共授权应用，授权令牌由其在线服务兑换',false):H.field('auth_client_id','自己的应用 Client ID','')+H.field('auth_client_secret','Client Secret（公共客户端可留空）','','password')+`<p class="field-help">Google 使用桌面应用；OneDrive 使用已允许本机回调的应用。请将此回调地址登记到自己的应用：</p><code>${H.esc(callback)}</code>`)+`<p class="field-help">完成官方授权后自动加密保存、创建挂载并验证目录。高级驱动仍可填写已有令牌；只支持代理的驱动不自动启用 302。</p>${btn('provider-start',provider,'开始官方授权','primary')}<div id="provider-auth-result"></div>`,async()=>{if(!qrReady)throw Error('授权或目录验证尚未完成，请先完成授权')});
+  }
+  if(a==='provider-start'){
+   const provider=document.querySelector('[name=provider]').value;
+   const result=await H.api('cloud/oauth/start','POST',{provider,name:document.querySelector('[name=auth_name]').value,mount_path:document.querySelector('[name=auth_mount]').value,client_id:document.querySelector('[name=auth_client_id]')?.value||'',client_secret:document.querySelector('[name=auth_client_secret]')?.value||'',online_app:!!document.querySelector('[name=online_app]')?.checked,callback_uri:new URL('api/cloud/oauth/callback',document.baseURI).href});
+   qrSession=result.id;
+   document.querySelector('#provider-auth-result').innerHTML=(result.image?`<img src="${H.esc(result.image)}" width="220" height="220" alt="阿里云盘官方授权二维码">`:`<a class="button primary" href="${H.esc(result.authorize_url)}" target="_blank" rel="noopener noreferrer">打开官方授权页 ↗</a>`)+`<p id="provider-stage" role="status">${H.esc(result.message)}</p>${btn('provider-status','','刷新授权状态')}`;
+   if(qrTimer)clearInterval(qrTimer);qrTimer=setInterval(()=>{if(!document.querySelector('#dialog').open){clearInterval(qrTimer);return}action('provider-status','',H).catch(e=>{document.querySelector('#provider-stage').textContent=e.message;clearInterval(qrTimer)})},5000);return;
+  }
+  if(a==='provider-status'){
+   const result=await H.api('cloud/oauth/'+qrSession,'POST',{});document.querySelector('#provider-stage').textContent=result.message||result.state;qrReady=result.state==='ready';if(['ready','authorization_required','failed','expired'].includes(result.state))clearInterval(qrTimer);return;
+  }
   if(a==='add-115-qr'){
    qrSession='';qrReady=false;if(qrTimer)clearInterval(qrTimer);
    await prepare();const old=accounts.find(x=>x.id===id);

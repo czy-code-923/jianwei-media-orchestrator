@@ -146,3 +146,71 @@ def test_notification_caption_is_escaped_and_bounded():
     text=caption({'title':'<fixture>','identity':{'media_type':'tv','season':1,'episode':166},'size':64657027},{'overview':'<&'*500,'vote_average':8.6})
     assert '&lt;fixture&gt;' in text and '61.7 MB' in text and '166' in text
     assert len(__import__('html').unescape(text))<1024
+
+def test_account_login_requires_username_and_revokes_sessions(tmp_path):
+    from orchestrator.api import app
+    from orchestrator import config
+    headers={'X-JW-Intent':'admin'}
+    with TestClient(app) as client:
+        password=(config.ROOT/'initial-admin.txt').read_text().strip()
+        assert client.post('/api/login',headers=headers,json={'password':password}).status_code==401
+        assert client.post('/api/login',headers=headers,json={'username':'admin','password':password}).status_code==200
+        assert client.put('/api/security/account',headers=headers,json={'username':'媒体管理员','password':'incorrect'}).status_code==403
+        assert client.put('/api/security/account',headers=headers,json={'username':'媒体管理员','password':password}).status_code==200
+        assert client.get('/api/security').status_code==401
+        assert client.post('/api/login',headers=headers,json={'username':'媒体管理员','password':password}).status_code==200
+
+def test_queue_purge_waits_for_outbox_and_preserves_resource(tmp_path):
+    from orchestrator.api import app
+    from orchestrator import config,workflow,sync
+    headers={'X-JW-Intent':'admin'}
+    with TestClient(app) as client:
+        password=(config.ROOT/'initial-admin.txt').read_text().strip()
+        client.post('/api/login',headers=headers,json={'username':'admin','password':password})
+        with db.tx() as c:sync.ingest({'require_key':'fixture-cleanup','revision':1,'status':'accepted','metadata_confirmed':True,'title':'fixture','source':'tmdb','media_id':123,'media_type':'movie'},c)
+        with db.tx() as c:
+            job=c.execute('SELECT * FROM jobs').fetchone()
+            c.execute("UPDATE jobs SET state='completed' WHERE id=%s",(job['id'],))
+            c.execute("INSERT INTO resources(id,asset_key,path,size) VALUES(%s,%s,'/fixture.mp4',100)",(uuid.uuid4(),job['asset_key']))
+        path='/api/jobs/'+str(job['id'])
+        assert client.post(path+'/archive',headers=headers,json={}).status_code==409
+        with db.tx() as c:c.execute('UPDATE outbox SET sent_at=now()')
+        assert client.post(path+'/archive',headers=headers,json={}).status_code==200
+        assert client.delete(path,headers=headers).status_code==200
+        with db.tx() as c:
+            assert not c.execute('SELECT 1 FROM jobs').fetchone()
+            assert c.execute('SELECT 1 FROM resources').fetchone()
+
+def test_feed_manual_identity_preserves_original_provider_filename(monkeypatch):
+    from orchestrator.api import app
+    from orchestrator import config
+    headers={'X-JW-Intent':'admin'}
+    fid,eid=uuid.uuid4(),uuid.uuid4()
+    with TestClient(app) as client:
+        password=(config.ROOT/'initial-admin.txt').read_text().strip()
+        client.post('/api/login',headers=headers,json={'username':'admin','password':password})
+        with db.tx() as c:
+            c.execute("INSERT INTO feeds(id,name,kind,provider,secret) VALUES(%s,'fixture','share','115',%s)",(fid,seal({'url':'https://115cdn.com/s/fixture'})))
+            c.execute("INSERT INTO feed_entries(id,feed_id,fingerprint,title,size,state) VALUES(%s,%s,'one','166 4K.mkv',100,'review')",(eid,fid))
+        response=client.post('/api/feeds/entries/'+str(eid)+'/execute',headers=headers,json={'title':'手动指定的剧名','identity':{'source':'tmdb','media_id':123,'media_type':'tv','season':1,'episode':166}})
+        assert response.status_code==200
+        with db.tx() as c:
+            row=c.execute('SELECT * FROM feed_entries').fetchone()
+            assert row['title']=='166 4K.mkv' and row['display_title']=='手动指定的剧名'
+            assert row['state']=='pending' and row['manual_run'] and row['identity']['episode']==166
+
+def test_cancel_blocked_task_is_claimable_and_stops_only_its_download(monkeypatch):
+    from orchestrator import workflow
+    job=workflow.create_job('fixture',{'source':'tmdb','media_id':123,'media_type':'movie'})
+    with db.tx() as c:c.execute("UPDATE jobs SET state='blocked',cancel_requested=true,context=%s WHERE id=%s",(Jsonb({'candidate':{},'manual_run':True}),job['id']))
+    claimed=workflow.claim('fixture-cancel',manual_only=True);assert claimed['id']==job['id']
+    workflow.step(claimed)
+    with db.tx() as c:assert c.execute('SELECT state FROM jobs').fetchone()['state']=='cancelled'
+    calls=[]
+    class QB:
+        def find(self,tag):calls.append(('find',tag));return [{'hash':'owned'}]
+        def stop(self,token):calls.append(('stop',token))
+    monkeypatch.setattr(db,'connectors',lambda kind:[{'id':uuid.uuid4()}])
+    monkeypatch.setattr(workflow,'adapter',lambda row:QB())
+    workflow.stop_owned_download(job|{'context':{'candidate':{'id':'resource'}}})
+    assert calls==[('find','jw-'+str(job['id'])),('stop','owned')]

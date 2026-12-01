@@ -73,7 +73,7 @@ def transition(job, state, progress, context=None, wait=1):
 
 def claim(owner,manual_only=False):
     with db.tx() as c:
-        row=c.execute("SELECT * FROM jobs WHERE state NOT IN ('completed','failed','cancelled','blocked') AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true') AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
+        row=c.execute("SELECT * FROM jobs WHERE (state NOT IN ('completed','failed','cancelled','blocked') OR (state='blocked' AND cancel_requested)) AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true') AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not row:
             return None
         return c.execute("UPDATE jobs SET lease_owner=%s,lease_until=now()+interval '120 seconds' WHERE id=%s RETURNING *",(owner,row['id'])).fetchone()
@@ -88,11 +88,16 @@ def heartbeat(job, stop):
 
 def step(job):
     if job['cancel_requested']:
+        stop_owned_download(job)
         with db.tx() as c:
             c.execute("UPDATE jobs SET state='cancelled',updated_at=now() WHERE id=%s",(job['id'],))
+            emit(c,job,'failed',job['progress'],'管理员已取消执行；已下载文件和网盘资源保留')
         return
     identity=job['identity']
     ctx=job['context']
+    if ctx.get('manual_attached') and not ctx.get('download_stopped'):
+        stop_owned_download(job)
+        ctx['download_stopped']=True
     emby_rows=db.connectors('emby')
     if not emby_rows:
         raise UpstreamError('请先配置 Emby 连接',permanent=True)
@@ -340,6 +345,14 @@ def stop_seeding_if_disabled():
                 continue
             qb.stop(item['hash'])
             db.audit('seeding','已按后台开关停止本系统已完成任务的保种；文件保留',row['id'])
+
+def stop_owned_download(job):
+    if not job['context'].get('candidate'):return
+    rows=db.connectors('qbittorrent')
+    if not rows:raise UpstreamError('请恢复下载器连接以暂停本任务下载；已有文件保留',retry_after=600)
+    qb=adapter(rows[0])
+    for torrent in qb.find('jw-'+str(job['id'])):
+        qb.stop(torrent['hash'])
 
 def coverage(files, identity, expected):
     if identity['media_type']=='movie':

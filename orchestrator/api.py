@@ -137,7 +137,7 @@ def overview():
         outbox=c.execute('SELECT count(*) AS count FROM outbox WHERE sent_at IS NULL').fetchone()['count']
         errors=c.execute("SELECT count(*) AS count FROM audit WHERE created_at>now()-interval '24 hours' AND category LIKE '%%error%%'").fetchone()['count']
         audit=c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 12').fetchall()
-        recent=c.execute('SELECT id,title,state,progress,identity,policy,last_error,updated_at FROM jobs ORDER BY updated_at DESC LIMIT 5').fetchall()
+        recent=c.execute("SELECT id,title,state,progress,identity,policy,last_error,updated_at FROM jobs WHERE archived_at IS NULL ORDER BY (state IN ('cancelled','failed')),updated_at DESC LIMIT 5").fetchall()
         subscriptions=c.execute('SELECT id,title,identity,enabled,last_checked,last_count,next_run,last_error FROM subscriptions ORDER BY last_checked DESC NULLS LAST LIMIT 6').fetchall()
         accounts=c.execute("SELECT c.id,count(l.viewer) FILTER(WHERE l.expires_at>now()) AS active FROM connectors c LEFT JOIN playback_leases l ON l.connector_id=c.id GROUP BY c.id").fetchall()
         today=c.execute("SELECT count(*) AS count FROM jobs WHERE state='completed' AND updated_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'").fetchone()['count']
@@ -220,7 +220,7 @@ def test_connector(cid:uuid.UUID):
 @app.get('/api/jobs',dependencies=[Depends(admin)])
 def jobs(page:int=1,state:str='',archived:bool=False):
     with db.tx() as c:
-        rows=c.execute('SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at FROM jobs WHERE (%s=\'\' OR state=%s) AND (archived_at IS NOT NULL)=%s ORDER BY created_at DESC LIMIT 30 OFFSET %s',(state,state,archived,(max(1,min(page,10000))-1)*30)).fetchall()
+        rows=c.execute('SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at,EXISTS(SELECT 1 FROM requests r WHERE r.job_id=jobs.id) AS request_linked FROM jobs WHERE (%s=\'\' OR state=%s) AND (archived_at IS NOT NULL)=%s ORDER BY created_at DESC LIMIT 30 OFFSET %s',(state,state,archived,(max(1,min(page,10000))-1)*30)).fetchall()
         total=c.execute('SELECT count(*) AS n FROM jobs WHERE (%s=\'\' OR state=%s) AND (archived_at IS NOT NULL)=%s',(state,state,archived)).fetchone()['n']
     return {'items':rows,'total':total,'page':page}
 
@@ -237,7 +237,7 @@ def job_create(body:Job):
 @app.post('/api/jobs/{jid}/cancel',dependencies=[Depends(admin)])
 def cancel(jid:uuid.UUID):
     with db.tx() as c:
-        c.execute('UPDATE jobs SET cancel_requested=true,next_run=now() WHERE id=%s',(jid,))
+        if not c.execute("UPDATE jobs SET cancel_requested=true,next_run=now(),context=context||'{\"manual_run\":true}'::jsonb WHERE id=%s AND state NOT IN ('completed','failed','cancelled') RETURNING id",(jid,)).fetchone():raise HTTPException(409,'任务不存在或已结束')
         db.audit('cancel','已请求取消任务；下载源和远端文件保留',jid,conn=c)
     return {'ok':True}
 
@@ -245,10 +245,11 @@ def cancel(jid:uuid.UUID):
 def retry(jid:uuid.UUID):
     with db.tx() as c:
         job=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(jid,)).fetchone()
-        if not job or job['state']!='blocked':
-            raise HTTPException(409,'仅待配置任务可在此恢复；已失败求片请在原后台审核重试')
+        linked=c.execute('SELECT 1 FROM requests WHERE job_id=%s',(jid,)).fetchone()
+        if not job or job['state'] not in ('blocked','failed') or (job['state']=='failed' and linked):
+            raise HTTPException(409,'待配置与独立失败任务可恢复；已失败求片请在用户管理系统审核重试')
         state=job['context'].get('_resume_state','searching')
-        c.execute("UPDATE jobs SET state=%s,cancel_requested=false,attempt=0,last_error='',next_run=now() WHERE id=%s",(state,jid))
+        c.execute("UPDATE jobs SET state=%s,cancel_requested=false,attempt=0,last_error='',next_run=now(),context=context||'{\"manual_run\":true}'::jsonb WHERE id=%s",(state,jid))
     return {'ok':True}
 
 @app.get('/api/requests',dependencies=[Depends(admin)])

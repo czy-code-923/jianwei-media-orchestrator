@@ -218,7 +218,7 @@ def install(app,admin):
         with db.tx() as c:
             candidate=data['candidate']
             if candidate.get('url'):candidate['url_secret']=seal({'url':candidate.pop('url')})
-            c.execute('UPDATE jobs SET context=context||%s,next_run=now() WHERE id=%s',(Jsonb({'selected_candidate':candidate,'manual_run':True}),job['id']))
+            c.execute('UPDATE jobs SET context=context||%s,policy=policy||%s,next_run=now() WHERE id=%s',(Jsonb({'selected_candidate':candidate,'manual_run':True}),Jsonb({'quality':data['quality']}),job['id']))
         db.audit('manual_execute','已选定资源站点候选，仍先核实已有资源',job['id'])
         return {'id':job['id'],'state':job['state']}
 

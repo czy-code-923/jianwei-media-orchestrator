@@ -164,12 +164,15 @@ def step(job):
         if identity['media_type']=='tv' and not identity.get('episode') and len(ctx['expected'])>1 and not ctx.get('selected_candidate'):
             for number in ctx['expected'][:2000]:
                 season=int(identity.get('season') or number//100000);episode=number if identity.get('season') else number%100000
-                child=create_job(job['title'],identity|{'season':season,'episode':episode},job['policy'])
+                child_identity={k:v for k,v in identity.items() if k not in ('episode_start','episode_end')}
+                child=create_job(job['title'],child_identity|{'season':season,'episode':episode},job['policy'])
             ctx['range_children']=len(ctx['expected'])
             transition(job,'searching',min(75,10+len(chosen if existing else [])*60//max(1,len(ctx['expected']))),ctx,300)
             return
         titles=[job['title'],meta.get('original_title',''),meta.get('original_name',''),meta.get('_title',''),*meta.get('_aliases',[])]
-        candidates=[ctx['selected_candidate']] if ctx.get('selected_candidate') else []
+        from . import rss_rules
+        candidates=[ctx['selected_candidate']] if ctx.get('selected_candidate') else rss_rules.candidates(identity)
+        candidates=[x for x in candidates if media.matches(x,identity,titles)]
         for row in ([] if candidates else db.connectors()):
             if job['policy'].get('site_ids') and str(row['id']) not in job['policy']['site_ids']:continue
             if row['kind'] not in ('mteam','torznab','rss') or row['config'].get('subscription_only'):
@@ -212,6 +215,8 @@ def step(job):
             torrent=adapter(row).torrent(ctx['candidate'])
             from .adapters import torrent_payload_size
             actual_size=torrent_payload_size(torrent)
+            from .capacity import admit
+            admit(job,actual_size)
             if actual_size>float(job['policy']['max_size_gb'])*1024**3:
                 raise UpstreamError('实际种子文件总容量超过任务预算，未下单',permanent=True)
             if free-actual_size<float(job['policy']['min_free_gb'])*1024**3:
@@ -244,7 +249,8 @@ def step(job):
             if files and not identity.get('episode'):
                 for entry in files:
                     season,episode=media.episode_number(entry['name'])
-                    child=create_job(job['title'],identity|{'season':season,'episode':episode},job['policy'])
+                    child_identity={k:v for k,v in identity.items() if k not in ('episode_start','episode_end')}
+                    child=create_job(job['title'],child_identity|{'season':season,'episode':episode},job['policy'])
                     if child['state']=='searching':
                         with db.tx() as c:c.execute("UPDATE jobs SET context=context||%s,next_run=now() WHERE id=%s",(Jsonb({'manual_files':[entry],'manual_run':True}),child['id']))
                 ctx.pop('candidate',None);ctx.pop('selected_candidate',None)
@@ -305,6 +311,9 @@ def step(job):
     elif job['state']=='importing':
         meta=media.metadata(identity,job['title'])
         if not ctx.get('organized'):
+            if job['policy'].get('organize_cloud'):
+                from . import libraries
+                for entry in ctx['files']:libraries.place_resource(job,entry,meta)
             ctx['organized']=media.organize(job,ctx['files'],meta)
             emby.changed([x.replace(str(config.ROOT/'library'),'/media/jianwei') for x in ctx['organized']])
             transition(job,'importing',90,ctx,30)

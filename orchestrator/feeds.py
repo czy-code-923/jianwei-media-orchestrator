@@ -141,6 +141,9 @@ def record_entry(feed,entry,secret,identity=None):
         return c.execute("INSERT INTO feed_entries(id,feed_id,fingerprint,title,secret,size,identity) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(feed_id,fingerprint) DO NOTHING RETURNING id",(uuid.uuid4(),feed['id'],fingerprint,entry['title'][:500],seal(secret),int(entry.get('size',0)),Jsonb(identity or {}))).fetchone()
 
 def entry_identity(feed,title):
+    if feed['kind']=='rss':
+        from .rss_rules import match
+        return match(feed,title)
     identity=dict(feed['config'].get('identity') or {})
     if not identity:identity=__import__('orchestrator.indexer',fromlist=['infer_identity']).infer_identity(title) or {}
     ep=media.episode_number(title)
@@ -160,8 +163,10 @@ def scan(feed):
     secret=unseal(feed['secret']);cfg=feed['config']
     if feed['kind']=='rss':
         groups={}
+        filtered=0
         for entry in parse_rss(fetch_rss(secret['url'])):
             ident=entry_identity(feed,entry['title'])
+            if not ident:filtered+=1;continue
             key=media.asset_key(ident) if ident else entry['guid']
             groups.setdefault(key,[]).append((entry,ident))
         desired=cfg.get('quality','2160p')
@@ -171,7 +176,8 @@ def scan(feed):
                 saved=record_entry(feed,entry,{'url':entry['url'],'guid':entry['guid']},ident)
                 if index and saved and ident:
                     with db.tx() as c:c.execute("UPDATE feed_entries SET state='skipped',error='同集已优先选择更合适的清晰度版本' WHERE id=%s",(saved['id'],))
-        return max(600,int(cfg.get('interval_seconds',3600)))
+        with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'last_filtered':filtered,'last_matched':sum(len(x) for x in groups.values())}),feed['id']))
+        return max(1800,int(cfg.get('interval_seconds',3600)))
     row=next((x for x in db.connectors('openlist') if str(x['id'])==cfg.get('target_account')),None)
     if not row:raise UpstreamError('请先选择已授权的目标网盘账号',permanent=True)
     if feed['provider']!='115' or cfg.get('source_account'):return scan_mounted(feed)
@@ -195,6 +201,11 @@ def scan(feed):
 def transfer_entry(entry):
     cfg=entry['config']
     if entry['kind']=='rss':
+        from .rss_rules import match,same_identity
+        permitted=match({'kind':'rss','config':cfg},entry['title'])
+        if not permitted or not same_identity(permitted,entry['identity']):
+            with db.tx() as c:c.execute("UPDATE feed_entries SET state='filtered',error='不符合本地追新白名单或季集范围' WHERE id=%s",(entry['id'],))
+            return True
         secret=unseal(entry['secret'])
         info=identify(secret['url'])
         if info['kind']=='share':
@@ -342,6 +353,9 @@ def install(app,admin):
         if not 1<=float(cfg.get('max_size_gb',1000))<=10000 or not 1<=float(cfg.get('daily_budget_gb',10000))<=1000000:raise HTTPException(400,'单文件支持 1–10000 GB，每日支持 1–1000000 GB；实际仍受网盘与磁盘空间约束')
         from .operations import storage_policy
         cfg=storage_policy(cfg)
+        if info['kind']=='rss':
+            from .rss_rules import prepare
+            cfg=prepare(cfg)
         if info['kind']=='share' and not cfg.get('target_account'):raise HTTPException(400,'请选择分享资源保存的目标网盘账号')
         with db.tx() as c:
             c.execute('INSERT INTO feeds(id,name,kind,provider,secret,config,enabled) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,provider=excluded.provider,secret=excluded.secret,config=excluded.config,enabled=excluded.enabled,next_run=now()',
@@ -357,8 +371,12 @@ def install(app,admin):
         return {'ok':True}
 
     @app.get('/api/feeds/entries/list',dependencies=[Depends(admin)])
-    def entries(feed_id:uuid.UUID|None=None):
-        with db.tx() as c:return {'items':c.execute('SELECT e.id,e.feed_id,e.title,e.size,e.identity,e.state,e.job_id,e.error,f.name AS feed_name FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE (%s::uuid IS NULL OR feed_id=%s) ORDER BY e.created_at DESC LIMIT 100',(feed_id,feed_id)).fetchall()}
+    def entries(feed_id:uuid.UUID|None=None,page:int=1,q:str='',state:str=''):
+        page=max(1,min(page,100000));where="(%s::uuid IS NULL OR feed_id=%s) AND e.title ILIKE %s AND (%s='' OR e.state=%s) AND f.config->>'deleted' IS DISTINCT FROM 'true'";args=(feed_id,feed_id,'%'+q[:200]+'%',state,state)
+        with db.tx() as c:
+            rows=c.execute('SELECT e.id,e.feed_id,e.title,e.size,e.identity,e.state,e.job_id,e.error,f.name AS feed_name FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE '+where+' ORDER BY e.created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+            total=c.execute('SELECT count(*) AS n FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE '+where,args).fetchone()['n']
+        return {'items':rows,'total':total,'page':page,'page_size':30}
 
     class EntryIdentity(BaseModel):
         identity:dict
@@ -366,7 +384,7 @@ def install(app,admin):
 
     @app.post('/api/feeds/entries/{eid}/execute',dependencies=[Depends(admin)])
     def execute_entry(eid:uuid.UUID,body:EntryIdentity):
-        identity=body.identity
+        identity=media.normalize_identity(body.identity)
         if not media.valid_identity(identity):raise HTTPException(400,'请指定有效的资料源编号')
         with db.tx() as c:entry=c.execute('SELECT * FROM feed_entries WHERE id=%s',(eid,)).fetchone()
         if not entry:raise HTTPException(404,'订阅条目不存在')

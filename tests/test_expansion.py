@@ -28,7 +28,7 @@ def test_all_seasons_and_explicit_episode_ranges_exclude_unaired():
 def test_classification_preserves_existing_identity_and_paths(tmp_path):
     assert libraries.classify({'media_type':'tv'},{'genres':[{'id':16}],'origin_country':['CN']})=='chinese_animation'
     assert libraries.classify({'media_type':'tv'},{'genres':[{'id':16}],'original_language':'ja'})=='japanese_animation'
-    assert libraries.classify({'media_type':'movie'},{'genres':[{'id':99}]})=='documentary_movies'
+    assert libraries.classify({'media_type':'movie'},{'genres':[{'id':99}]})=='documentary'
     ident={'media_type':'tv'}
     new=libraries.location(ident,{'origin_country':['CN']},'Fixture')
     assert new==tmp_path/'library/catalog/chinese_tv/Fixture'

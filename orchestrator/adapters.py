@@ -265,6 +265,17 @@ class MTeam(Adapter):
         return {'ok': True, 'capabilities': CAPABILITIES['mteam']}
 
     def search(self, identity, title):
+        from .security import digest,seal
+        key=digest('mteam:'+str(self.row['id'])+':'+title)
+        with db.tx() as c:
+            c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,3))',(key,))
+            cached=c.execute('SELECT value FROM source_search_cache WHERE key=%s AND expires_at>now()',(key,)).fetchone()
+            if cached:return unseal(cached['value'])
+            result=self._search(title)
+            c.execute("INSERT INTO source_search_cache(key,value,expires_at) VALUES(%s,%s,now()+interval '15 minutes') ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",(key,seal(result)))
+            return result
+
+    def _search(self,title):
         body = {'mode': 'normal', 'keyword': title, 'pageNumber': 1, 'pageSize': 50, 'visible': 1}
         data = self.call('/api/torrent/search', body) or {}
         return [{'id': str(x['id']), 'title': x.get('name',''), 'alt_title':x.get('smallDescr',''), 'size': int(x.get('size',0)),

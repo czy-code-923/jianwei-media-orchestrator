@@ -136,6 +136,10 @@ def install(app,admin):
     cloud_auth.install(app,admin)
     from . import cloud_oauth
     cloud_oauth.install(app,admin)
+    from . import capacity
+    capacity.install(app,admin)
+    from . import resource_delete
+    resource_delete.install(app,admin)
 
     @app.get('/api/cloud/browse',dependencies=[Depends(admin)])
     def browse(account:uuid.UUID,path:str='',page:int=1):
@@ -252,9 +256,15 @@ def install(app,admin):
         if not resource or not resource['identity'].get('media_id'):raise HTTPException(409,'请先确认资源的 TMDB / TVDB 编号')
         if resource['emby_item_id'] and resource['verified_at']:
             return {'ok':True,'skipped':True,'message':'资源已有刮削与入库记录，未重复处理'}
-        job=workflow.create_job(Path(resource['path']).stem,resource['identity'],{'upgrade':True,'mode':'cloud_direct'})
+        identity=media.normalize_identity(resource['identity'])
+        if identity!=resource['identity']:
+            with db.tx() as c:c.execute('UPDATE resources SET identity=%s,asset_key=%s WHERE id=%s',(Jsonb(identity),media.asset_key(identity),rid))
+        job=workflow.create_job(Path(resource['path']).stem,identity,{'upgrade':True,'mode':'cloud_direct'})
         if not resource['connector_id']:raise HTTPException(400,'本地文件请使用导入本地资源')
-        return attach(job['id'],Attach(connector_id=resource['connector_id'],path=resource['path']))
+        if job['state'] not in ('searching','blocked','failed'):return {'ok':True,'id':str(job['id']),'message':'该资源已在处理队列中'}
+        entry=workflow.resource_entry(resource);entry['name']=media.entry_name(entry['name'],identity,Path(resource['path']).stem)
+        with db.tx() as c:c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',cancel_requested=false,next_run=now() WHERE id=%s",(Jsonb({'files':[entry],'manual_attached':True,'manual_run':True}),job['id']))
+        return {'ok':True,'id':str(job['id']),'message':'已加入校验、刮削与入库队列'}
 
     @app.post('/api/jobs/{jid}/execute',dependencies=[Depends(admin)])
     def job_execute(jid:uuid.UUID):
@@ -287,8 +297,12 @@ def install(app,admin):
         return {'ok':True}
 
     @app.get('/api/operations',dependencies=[Depends(admin)])
-    def operations(kind:str='',archived:bool=False):
-        with db.tx() as c:return {'items':c.execute("SELECT * FROM media_operations WHERE (%s='' OR kind=%s) AND (archived_at IS NOT NULL)=%s ORDER BY created_at DESC LIMIT 100",(kind,kind,archived)).fetchall()}
+    def operations(kind:str='',archived:bool=False,page:int=1,q:str='',state:str=''):
+        page=max(1,min(page,100000));where="(%s='' OR kind=%s) AND (archived_at IS NOT NULL)=%s AND title ILIKE %s AND (%s='' OR state=%s)";args=(kind,kind,archived,'%'+q[:200]+'%',state,state)
+        with db.tx() as c:
+            rows=c.execute('SELECT * FROM media_operations WHERE '+where+' ORDER BY created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+            total=c.execute('SELECT count(*) AS n FROM media_operations WHERE '+where,args).fetchone()['n']
+        return {'items':rows,'total':total,'page':page,'page_size':30}
 
     @app.post('/api/operations/{oid}/{action}',dependencies=[Depends(admin)])
     def operation_archive(oid:uuid.UUID,action:str):

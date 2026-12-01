@@ -80,10 +80,11 @@ def install(app,admin):
         submitted=0;skipped=0
         for resource in rows:
             if not resource['connector_id']:skipped+=1;continue
-            job=workflow.create_job(Path(resource['path']).stem,resource['identity'],{'mode':'cloud_direct','upgrade':True})
+            identity=media.normalize_identity(resource['identity'])
+            job=workflow.create_job(Path(resource['path']).stem,identity,{'mode':'cloud_direct','upgrade':True})
             if job['state'] not in ('searching','blocked') or job.get('lease_until') and job['lease_until'].timestamp()>__import__('time').time():skipped+=1;continue
             entry=workflow.resource_entry(resource)
-            entry['name']=media.entry_name(entry['name'],resource['identity'],Path(resource['path']).stem)
+            entry['name']=media.entry_name(entry['name'],identity,Path(resource['path']).stem)
             with db.tx() as c:c.execute("UPDATE jobs SET state='verifying',context=context||%s,next_run=now(),last_error='' WHERE id=%s",(Jsonb({'files':[entry],'manual_attached':True,'manual_run':True}),job['id']))
             submitted+=1
         db.audit('bulk_organize','已提交批量待刮削资源',details={'submitted':submitted,'skipped':skipped})

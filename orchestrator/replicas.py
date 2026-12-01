@@ -53,7 +53,9 @@ def download(source,row,path,limit):
     offset=path.stat().st_size if path.exists() else 0
     if offset==expected:return
     if offset>expected:raise UpstreamError('副本暂存大小异常',permanent=True)
-    if shutil.disk_usage(config.ROOT).free-(expected-offset)<20*1024**3:raise Deferred('副本复制触发空间低水位',retry_after=600)
+    from .capacity import status
+    disk=status()
+    if disk['free']-(expected-offset)*2<disk['reserve']:raise Deferred('副本复制触发SSD安全水位',retry_after=600)
     ua='JianweiReplica/1'
     target=OpenList(row).link(source['path'],ua)
     for redirect in range(4):

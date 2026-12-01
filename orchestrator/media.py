@@ -23,6 +23,17 @@ def valid_identity(identity):
     try:return identity.get('source') in ('tmdb','tvdb') and int(identity.get('media_id',0))>0
     except (ValueError,TypeError):return False
 
+def normalize_identity(identity):
+    result=dict(identity)
+    if result.get('media_type')=='tv' and result.get('episode') and not result.get('season'):
+        data=metadata(result,str(result['media_id']))
+        seasons=[s for s in data.get('_seasons',[]) if any(int(x.get('episode_number',0))==int(result['episode']) for x in s.get('episodes',[]))]
+        if len(seasons)!=1:raise UpstreamError('指定单集时需选择季数，当前资料无法唯一判断所属季',permanent=True)
+        result['season']=int(seasons[0]['season_number'])
+    if result.get('episode'):
+        result.pop('episode_start',None);result.pop('episode_end',None)
+    return result
+
 def asset_key(identity):
     base=':'.join(str(identity.get(k,'')) for k in ('source','media_id','media_type','season','episode'))
     if identity.get('episode_start') or identity.get('episode_end'):base+=':'+str(identity.get('episode_start',''))+'-'+str(identity.get('episode_end',''))
@@ -300,6 +311,9 @@ def organize(job, files, meta):
         target=base/filename if (base/filename).exists() or (base/filename).with_suffix('.strm').exists() else season_dir/filename
         if entry.get('connector_id'):
             target=target.with_suffix('.strm')
+            if target.is_file() and entry['id'] not in target.read_text(encoding='utf-8'):
+                target=target.with_name(target.stem+'.'+entry['id'][:8]+target.suffix)
+                entry['name']=target.stem+Path(entry['name']).suffix
             # 网关内部源入口不会发布到管理域名。原始客户端仍先走旧后台鉴权。
             from .security import unseal
             import hmac, hashlib
@@ -311,6 +325,7 @@ def organize(job, files, meta):
             atomic_write(target,('http://jianwei-scheduler:8090/internal/source/'+entry['id']+'/'+quote(filename,safe='')+'?sig='+sig+'\n').encode())
         else:
             source=local_path(entry['path'],[config.ROOT/'downloads',config.ROOT/'library'])
+            target.parent.mkdir(parents=True,exist_ok=True)
             if source!=target and not target.exists():
                 os.link(source,target)  # 保种源保留；上传后删除只针对独立暂存副本。
         atomic_write(target.with_suffix('.nfo'),nfo(meta,identity,filename if identity['media_type']=='tv' else None,int(entry.get('size',0))))
@@ -327,7 +342,10 @@ def organize(job, files, meta):
             atomic_write(base/('season%02d-poster.jpg'%number),saved.read_bytes())
             season_folder=base/('Season %02d'%number)
             if season_folder.is_dir():atomic_write(season_folder/'poster.jpg',saved.read_bytes())
-    atomic_write(base/'resource-manifest.json',json.dumps({'identity':identity,'files':[{'name':f['name'],'size':int(f['size']),'labels':quality(f['name'])} for f in files]},ensure_ascii=False,indent=2).encode())
+    manifest=base/'resource-manifest.json';previous=json.loads(manifest.read_text(encoding='utf-8')).get('files',[]) if manifest.is_file() else []
+    merged={f.get('id') or f['name']:f for f in previous}
+    merged.update({f['id']:{'id':f['id'],'name':f['name'],'size':int(f['size']),'labels':quality(f['name'])} for f in files})
+    atomic_write(manifest,json.dumps({'identity':{k:v for k,v in identity.items() if k!='episode'},'files':list(merged.values())},ensure_ascii=False,indent=2).encode())
     return paths
 
 def cleanup(job, source, remote, resource_id, adapter):

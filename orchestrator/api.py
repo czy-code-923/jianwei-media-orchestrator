@@ -220,11 +220,12 @@ def test_connector(cid:uuid.UUID):
         raise HTTPException(400,redacted_error(e)) from e
 
 @app.get('/api/jobs',dependencies=[Depends(admin)])
-def jobs(page:int=1,state:str='',archived:bool=False):
+def jobs(page:int=1,state:str='',archived:bool=False,q:str=''):
+    page=max(1,min(page,100000));where="(%s='' OR state=%s) AND (archived_at IS NOT NULL)=%s AND (title ILIKE %s OR asset_key ILIKE %s)";args=(state,state,archived,'%'+q[:200]+'%','%'+q[:200]+'%')
     with db.tx() as c:
-        rows=c.execute('SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at,EXISTS(SELECT 1 FROM requests r WHERE r.job_id=jobs.id) AS request_linked FROM jobs WHERE (%s=\'\' OR state=%s) AND (archived_at IS NOT NULL)=%s ORDER BY created_at DESC LIMIT 30 OFFSET %s',(state,state,archived,(max(1,min(page,10000))-1)*30)).fetchall()
-        total=c.execute('SELECT count(*) AS n FROM jobs WHERE (%s=\'\' OR state=%s) AND (archived_at IS NOT NULL)=%s',(state,state,archived)).fetchone()['n']
-    return {'items':rows,'total':total,'page':page}
+        rows=c.execute('SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at,EXISTS(SELECT 1 FROM requests r WHERE r.job_id=jobs.id) AS request_linked FROM jobs WHERE '+where+' ORDER BY created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+        total=c.execute('SELECT count(*) AS n FROM jobs WHERE '+where,args).fetchone()['n']
+    return {'items':rows,'total':total,'page':page,'page_size':30}
 
 class Job(BaseModel):
     title:str=Field(min_length=1,max_length=250)
@@ -255,19 +256,21 @@ def retry(jid:uuid.UUID):
     return {'ok':True}
 
 @app.get('/api/requests',dependencies=[Depends(admin)])
-def requests(page:int=1):
+def requests(page:int=1,q:str='',state:str=''):
+    page=max(1,min(page,100000));where="(%s='' OR status=%s) AND (payload->>'title' ILIKE %s OR require_key ILIKE %s)";args=(state,state,'%'+q[:200]+'%','%'+q[:200]+'%')
     with db.tx() as c:
-        rows=c.execute('SELECT require_key,job_id,revision,status,updated_at,payload->>\'title\' AS title,payload->>\'dispatch_note\' AS dispatch_note FROM requests ORDER BY updated_at DESC LIMIT 30 OFFSET %s',((max(1,min(page,10000))-1)*30,)).fetchall()
-    return {'items':rows}
+        rows=c.execute("SELECT require_key,job_id,revision,status,updated_at,payload->>'title' AS title,payload->>'dispatch_note' AS dispatch_note FROM requests WHERE "+where+' ORDER BY updated_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+        total=c.execute('SELECT count(*) AS n FROM requests WHERE '+where,args).fetchone()['n']
+    return {'items':rows,'total':total,'page':page,'page_size':30}
 
 @app.get('/api/resources',dependencies=[Depends(admin)])
-def resources(page:int=1,status:str='all',category:str=''):
+def resources(page:int=1,status:str='all',category:str='',q:str=''):
     with db.tx() as c:
-        where="r.retired_at IS NULL AND (%s='all' OR (%s='pending' AND r.emby_item_id='') OR (%s='unmatched' AND NOT (r.identity ? 'media_id')) OR (%s='imported' AND r.emby_item_id<>'')) AND (%s='' OR r.labels->>'category'=%s)"
-        args=(status,status,status,status,category,category)
+        where="r.retired_at IS NULL AND (%s='all' OR (%s='pending' AND r.emby_item_id='') OR (%s='unmatched' AND NOT (r.identity ? 'media_id')) OR (%s='imported' AND r.emby_item_id<>'')) AND (%s='' OR coalesce(r.identity->>'category',r.labels->>'category')=%s) AND (r.path ILIKE %s OR r.identity::text ILIKE %s OR r.labels->>'title' ILIKE %s)"
+        args=(status,status,status,status,category,category,*(['%'+q[:200]+'%']*3))
         rows=c.execute('SELECT r.*,c.name AS account FROM resources r LEFT JOIN connectors c ON c.id=r.connector_id WHERE '+where+' ORDER BY r.updated_at DESC LIMIT 30 OFFSET %s',args+((max(1,min(page,10000))-1)*30,)).fetchall()
         total=c.execute('SELECT count(*) AS n FROM resources r WHERE '+where,args).fetchone()['n']
-    return {'items':rows,'total':total}
+    return {'items':rows,'total':total,'page':page,'page_size':30}
 
 class ImportFile(BaseModel):
     path:str=Field(max_length=2048)
@@ -294,6 +297,7 @@ class Match(BaseModel):
 def match(rid:uuid.UUID,body:Match):
     if not media.valid_identity(body.identity):
         raise HTTPException(400,'请指定有效 TMDB/TVDB 编号')
+    body.identity=media.normalize_identity(body.identity)
     with db.tx() as c:
         old=c.execute('SELECT * FROM resources WHERE id=%s FOR UPDATE',(rid,)).fetchone()
         if not old:raise HTTPException(404,'资源不存在')
@@ -334,9 +338,12 @@ class Subscription(Job):
     interval_seconds:int=Field(default=21600,ge=3600,le=604800)
 
 @app.get('/api/subscriptions',dependencies=[Depends(admin)])
-def subscriptions():
+def subscriptions(page:int=1,q:str='',state:str=''):
+    page=max(1,min(page,100000));where="(title ILIKE %s OR identity::text ILIKE %s) AND (%s='' OR enabled=%s)";args=('%'+q[:200]+'%','%'+q[:200]+'%',state,state=='enabled')
     with db.tx() as c:
-        return {'items':c.execute('SELECT * FROM subscriptions ORDER BY created_at DESC LIMIT 100').fetchall()}
+        rows=c.execute('SELECT * FROM subscriptions WHERE '+where+' ORDER BY created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+        total=c.execute('SELECT count(*) AS n FROM subscriptions WHERE '+where,args).fetchone()['n']
+    return {'items':rows,'total':total,'page':page,'page_size':30}
 
 @app.put('/api/subscriptions/{sid}',dependencies=[Depends(admin)])
 def subscription(sid:uuid.UUID,body:Subscription):
@@ -423,6 +430,8 @@ def settings_save(body:Settings):
             raise HTTPException(400,'保种开关必须为布尔值')
         if not 1<=float(policy['max_size_gb'])<=10000 or not 5<=float(policy['min_free_gb'])<=100000:
             raise HTTPException(400,'容量设置超出范围')
+        if not 1<=int(policy.get('max_active',1))<=4 or not 1<=float(policy.get('local_max_file_gb',100))<=10000:
+            raise HTTPException(400,'本地任务并发支持1–4，单文件预算支持1–10000GB；实际仍受SSD准入限制')
         from .operations import storage_policy
         db.save_setting('policy',storage_policy(policy))
     db.audit('config','系统调度与存储策略已保存')

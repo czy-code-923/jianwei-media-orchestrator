@@ -15,6 +15,8 @@ def fingerprint(entry):
     return str(entry.get('id') or entry.get('file_id') or ''),sha
 
 def observed(c,row,path,entry):
+    from .security import digest
+    if c.execute('SELECT 1 FROM resource_suppressions WHERE key=%s',(digest(str(row['id'])+'\0'+path),)).fetchone():return
     fid,sha=fingerprint(entry);size=int(entry.get('size') or 0)
     prior=c.execute('SELECT * FROM resources WHERE connector_id=%s AND path=%s',(row['id'],path)).fetchone()
     if (not prior or not prior['emby_item_id']) and (fid or sha):

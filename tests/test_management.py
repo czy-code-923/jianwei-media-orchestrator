@@ -229,3 +229,18 @@ def test_staging_copy_recovers_interrupted_copy_and_rejects_hardlink(tmp_path):
     assert completed.read_bytes()==b'complete-file' and source.read_bytes()==b'complete-file'
     completed.unlink();os.link(source,completed)
     with pytest.raises(UpstreamError,match='硬链接'):workflow.stage_upload(job,source,source.stat().st_size)
+
+def test_correcting_identity_does_not_reuse_stale_emby_mapping():
+    from orchestrator.api import app
+    from orchestrator import config
+    rid=uuid.uuid4();old={'source':'tmdb','media_id':123,'media_type':'movie'}
+    with TestClient(app) as client:
+        password=(config.ROOT/'initial-admin.txt').read_text().strip()
+        client.post('/api/login',headers={'X-JW-Intent':'admin'},json={'username':'admin','password':password})
+        with db.tx() as c:c.execute("INSERT INTO resources(id,asset_key,path,size,identity,emby_item_id,emby_source_id,verified_at) VALUES(%s,'old','/fixture.mp4',100,%s,'13','source-13',now())",(rid,Jsonb(old)))
+        new=old|{'media_id':456}
+        assert client.post('/api/resources/'+str(rid)+'/match',headers={'X-JW-Intent':'admin'},json={'identity':new}).status_code==200
+        with db.tx() as c:
+            row=c.execute('SELECT * FROM resources WHERE id=%s',(rid,)).fetchone()
+            assert row['identity']==new and row['emby_item_id']=='' and row['verified_at'] is None
+            assert row['labels']['previous_identity']==old and row['labels']['previous_emby_item_id']=='13'

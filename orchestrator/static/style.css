@@ -14,3 +14,5 @@
 
 /* Preserve the pale glass surface with readable text at normal display brightness. */
 .card-subtitle,.stat-top small,.stat-bottom,.task-row small,.poster-item p,.monitor-cell small,.matrix-footer,.pool-table th,.pool-table .provider small,.eyebrow,.global-label,#global-clock,.aside-foot a,.workspace-note,.workspace-note small{color:#718098}.pool-summary,.section-head .link-button,.setting-row,.provider small{color:#667890}nav a{color:#64748c}.stat strong,h1,h2,h3,.provider strong,.task-row strong{color:#33425c}.dashboard-grid{align-items:start}.poster-item p{line-height:1.6}.connection-banner{flex-wrap:wrap}.table-scroll{max-width:100%}
+
+@media(max-width:680px){.stat-bottom>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}

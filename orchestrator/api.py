@@ -290,9 +290,13 @@ def match(rid:uuid.UUID,body:Match):
     if body.identity.get('source') not in ('tmdb','tvdb') or int(body.identity.get('media_id',0))<=0:
         raise HTTPException(400,'请指定有效 TMDB/TVDB 编号')
     with db.tx() as c:
-        c.execute('UPDATE resources SET identity=%s,asset_key=%s,mapping_version=mapping_version+1 WHERE id=%s',(Jsonb(body.identity),media.asset_key(body.identity),rid))
+        old=c.execute('SELECT * FROM resources WHERE id=%s FOR UPDATE',(rid,)).fetchone()
+        if not old:raise HTTPException(404,'资源不存在')
+        if old['identity']==body.identity:return {'ok':True,'skipped':True}
+        previous={'previous_identity':old['identity'],'previous_emby_item_id':old['emby_item_id'],'manual_identity_changed':True}
+        c.execute("UPDATE resources SET identity=%s,asset_key=%s,emby_item_id='',emby_source_id='',verified_at=NULL,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s",(Jsonb(body.identity),media.asset_key(body.identity),Jsonb(previous),rid))
         c.execute('DELETE FROM link_cache')
-        db.audit('metadata_match','已手工纠正资源身份',rid,conn=c)
+        db.audit('metadata_match','已手工纠正资源身份，旧映射已隔离；请继续刮削入库，原媒体文件保留',rid,conn=c)
     return {'ok':True}
 
 class Rescrape(Job):

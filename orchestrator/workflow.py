@@ -330,7 +330,7 @@ def step(job):
                 series=emby.find(identity | {'episode':None})
                 parent=series[0] if series else parent
             else:
-                params={'Fields':'Path,ProviderIds','Limit':1000}
+                params={'Fields':'Path,ProviderIds,MediaSources,MediaStreams','Limit':1000}
                 if identity.get('season'):params['Season']=int(identity['season'])
                 episodes=emby.api('GET','/Shows/'+str(parent['Id'])+'/Episodes',params=params).json().get('Items',[])
                 present={int(x.get('IndexNumber',0)) if identity.get('season') else int(x.get('ParentIndexNumber',0))*100000+int(x.get('IndexNumber',0)) for x in episodes}
@@ -340,8 +340,11 @@ def step(job):
         else:
             mapped=found
         with db.tx() as c:
-            for f in ctx['files']:
-                match=next((x for x in mapped if Path(x.get('Path','')).stem==Path(f['name']).stem),None)
+            for index,f in enumerate(ctx['files']):
+                organized=ctx.get('organized') or []
+                stem=Path(organized[index]).stem if index<len(organized) else Path(f['name']).stem
+                match=next((x for x in mapped if Path(x.get('Path','')).stem==stem),None)
+                if not match:raise Deferred('等待 Emby 识别已整理文件的准确季集与路径',retry_after=60)
                 if match:
                     sources=match.get('MediaSources') or []
                     source=next((s for s in sources if f['id'] in s.get('Path','')),sources[0] if len(sources)==1 else {})
@@ -360,6 +363,19 @@ def step(job):
             ctx['mapping_refreshed']=True
             transition(job,'importing',95,ctx,30)
             return
+        if identity['media_type']!='music':
+            for f in ctx['files']:
+                if f['id'] in ctx.get('native_probed',[]):continue
+                with db.tx() as c:resource=c.execute('SELECT emby_item_id,emby_source_id,labels FROM resources WHERE id=%s',(f['id'],)).fetchone()
+                if not resource or not resource['emby_item_id']:raise Deferred('等待文件映射提交后再探测媒体',retry_after=60)
+                info=emby.probe(resource['emby_item_id'])
+                source=next((s for s in info['MediaSources'] if s.get('Id')==resource['emby_source_id']),None)
+                if not source or not source.get('MediaStreams'):raise Deferred('原生媒体版本仍在更新，等待重新探测',retry_after=60)
+                labels=media.native_labels(resource['labels'],{'MediaSources':[source]})
+                with db.tx() as c:c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb(labels),f['id']))
+                ctx.setdefault('native_probed',[]).append(f['id'])
+                transition(job,'importing',97,ctx,5)
+                return
         if job['policy'].get('delete_after_upload') and job['policy']['mode']=='upload_then_delete':
             for f in ctx['files']:
                 if f.get('staging') and Path(f['staging']).exists():

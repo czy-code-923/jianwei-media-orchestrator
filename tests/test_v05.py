@@ -145,3 +145,27 @@ def test_native_mapping_repair_updates_equivalent_copies_without_identity_drift(
     with db.tx() as c:
         result=c.execute('SELECT * FROM resources WHERE id=%s',(rid,)).fetchone()
         assert result['emby_item_id']=='new' and result['emby_source_id']=='version-new' and result['identity']==ident
+
+
+def test_strm_probe_requires_real_streams_and_never_reports_watch_events():
+    from orchestrator.adapters import Emby,Deferred
+    emby=object.__new__(Emby);calls=[];streams=[]
+    class Response:
+        def __init__(self,data):self.data=data
+        def json(self):return self.data
+    def api(method,path,**kwargs):
+        calls.append((method,path,kwargs))
+        if path=='/Users':return Response([{'Id':'admin','Policy':{'IsAdministrator':True}}])
+        assert method=='POST' and path=='/Items/65/PlaybackInfo'
+        body=kwargs['json'];assert body['IsPlayback'] and not body['EnableTranscoding'] and not body['EnableDirectStream']
+        return Response({'MediaSources':[{'Id':'mediasource_65','MediaStreams':streams}]})
+    emby.api=api
+    with pytest.raises(Deferred):emby.probe('65')
+    streams.append({'Type':'Video','Codec':'hevc','Width':3840,'Height':1600})
+    result=emby.probe('65');assert result['MediaSources'][0]['MediaStreams']==streams
+    assert all('/Sessions' not in path for _,path,_ in calls)
+
+
+def test_cropped_scope_video_preserves_resolution_tier_from_actual_width():
+    result=media.native_labels({'resolution':'unknown'},{'MediaSources':[{'Bitrate':8000000,'RunTimeTicks':15000000000,'MediaStreams':[{'Type':'Video','Width':3840,'Height':1600,'Codec':'hevc'}]}]})
+    assert result['resolution']=='2160p' and result['height']==1600 and result['runtime_ticks']==15000000000

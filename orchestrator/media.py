@@ -81,11 +81,16 @@ def native_labels(labels,item):
     source=next(iter(item.get('MediaSources') or []),{})
     streams=item.get('MediaStreams') or source.get('MediaStreams') or []
     video=next((x for x in streams if x.get('Type')=='Video'),{})
-    if video.get('Height'):result.update(resolution=str(video['Height'])+'p',width=video.get('Width'),height=video['Height'])
+    if video.get('Height'):
+        width,height=int(video.get('Width') or 0),int(video['Height'])
+        # Scope films may be cropped vertically; keep their encoded width tier.
+        tier=next((h for w,h in ((7200,4320),(3600,2160),(2400,1440),(1800,1080),(1200,720)) if width>=w),height)
+        result.update(resolution=str(tier)+'p',width=width,height=height)
     if video.get('Codec'):result['codec']=video['Codec']
     bitrate=source.get('Bitrate') or source.get('BitRate') or video.get('BitRate')
     if bitrate:result['bitrate']=int(bitrate)
-    if item.get('RunTimeTicks'):result['runtime_ticks']=int(item['RunTimeTicks'])
+    runtime=item.get('RunTimeTicks') or source.get('RunTimeTicks')
+    if runtime:result['runtime_ticks']=int(runtime)
     return result
 
 def atomic_write(path, data):

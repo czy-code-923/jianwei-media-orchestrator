@@ -408,6 +408,18 @@ class Emby(Adapter):
     def changed(self, paths):
         self.api('POST','/Library/Media/Updated',json={'Updates':[{'Path':p,'UpdateType':'Created'} for p in paths[:100]]})
 
+    def probe(self,item_id):
+        # STRM streams are probed by PlaybackInfo, not by a metadata refresh.
+        # This call emits no Sessions/Playing events or watch-time updates.
+        users=self.api('GET','/Users').json()
+        owner=next((u for u in users if u.get('Policy',{}).get('IsAdministrator') and not u.get('Policy',{}).get('IsDisabled')),None)
+        if not owner:raise Deferred('缺少可用于媒体探测的 Emby 管理用户',retry_after=600)
+        result=self.api('POST','/Items/'+str(item_id)+'/PlaybackInfo',json={'UserId':owner['Id'],'IsPlayback':True,'EnableDirectPlay':True,'EnableDirectStream':False,'EnableTranscoding':False,'AutoOpenLiveStream':False},timeout=90).json()
+        sources=result.get('MediaSources') or []
+        if result.get('ErrorCode') or not sources or not any(s.get('MediaStreams') for s in sources):
+            raise Deferred('Emby 尚未取得真实媒体编码信息，保留资源并稍后重试',retry_after=300)
+        return {'Id':str(item_id),'MediaSources':sources}
+
 class Twilight(Adapter):
     def api(self, method, path, **kwargs):
         r = self.request(method,path,headers={'X-API-Key':self.secret.get('token','')},**kwargs)

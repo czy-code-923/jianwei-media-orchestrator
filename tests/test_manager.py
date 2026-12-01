@@ -41,7 +41,11 @@ def test_verified_upgrade_loads_image_and_rolls_back_source(tmp_path,monkeypatch
     monkeypatch.setattr(manager,'backup',lambda:{'file':'verified.age'})
     monkeypatch.setattr(manager,'dc',lambda *args:b'')
     monkeypatch.setattr(manager,'health',lambda:None)
+    ownership=[]
+    monkeypatch.setattr(manager.os,'chown',lambda path,uid,gid:ownership.append((path,uid,gid)))
     manager.upgrade({'tag':'v'+version})
+    assert ownership==[(tmp_path/'runtime/openlist-transfer',10004,10004)]
+    assert (tmp_path/'runtime/openlist-transfer').stat().st_mode & 0o777==0o700
     assert loaded==[image]
     assert manager.environ()['JW_IMAGE']=='sha256:new'
     assert (tmp_path/'compose.yaml').read_text()=='new compose'

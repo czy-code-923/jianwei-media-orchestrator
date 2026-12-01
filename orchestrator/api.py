@@ -140,6 +140,10 @@ def overview():
         audit=c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 12').fetchall()
         recent=c.execute("SELECT id,title,state,progress,identity,policy,last_error,updated_at FROM jobs WHERE archived_at IS NULL ORDER BY (state IN ('cancelled','failed')),updated_at DESC LIMIT 5").fetchall()
         subscriptions=c.execute('SELECT id,title,identity,enabled,last_checked,last_count,next_run,last_error FROM subscriptions ORDER BY last_checked DESC NULLS LAST LIMIT 6').fetchall()
+        for sub in subscriptions:
+            identity=sub['identity'];season=int(identity.get('season') or 0)
+            latest=c.execute("SELECT identity->>'season' AS season,identity->>'episode' AS episode FROM resources WHERE available AND retired_at IS NULL AND emby_item_id<>'' AND identity @> %s AND identity->>'season' ~ '^[0-9]{1,6}$' AND identity->>'episode' ~ '^[0-9]{1,6}$' AND (%s=0 OR identity->>'season'=%s) ORDER BY (identity->>'season')::int DESC,(identity->>'episode')::int DESC LIMIT 1",(Jsonb({k:identity[k] for k in ('source','media_id','media_type') if k in identity}),season,str(season))).fetchone()
+            if latest:sub.update(latest_season=int(latest['season']),latest_episode=int(latest['episode']))
         accounts=c.execute("SELECT c.id,count(l.viewer) FILTER(WHERE l.expires_at>now()) AS active FROM connectors c LEFT JOIN playback_leases l ON l.connector_id=c.id GROUP BY c.id").fetchall()
         today=c.execute("SELECT count(*) AS count FROM jobs WHERE state='completed' AND updated_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'").fetchone()['count']
     disk=shutil.disk_usage(config.ROOT)

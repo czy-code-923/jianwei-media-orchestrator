@@ -169,3 +169,13 @@ def test_strm_probe_requires_real_streams_and_never_reports_watch_events():
 def test_cropped_scope_video_preserves_resolution_tier_from_actual_width():
     result=media.native_labels({'resolution':'unknown'},{'MediaSources':[{'Bitrate':8000000,'RunTimeTicks':15000000000,'MediaStreams':[{'Type':'Video','Width':3840,'Height':1600,'Codec':'hevc'}]}]})
     assert result['resolution']=='2160p' and result['height']==1600 and result['runtime_ticks']==15000000000
+
+
+def test_overview_uses_real_imported_episode_not_scan_count():
+    from orchestrator.api import overview
+    cid=account();identity={'source':'tmdb','media_id':223911,'media_type':'tv','season':1}
+    with db.tx() as c:
+        c.execute("INSERT INTO subscriptions(id,title,identity,policy,last_count) VALUES(%s,'fixture',%s,'{}',1)",(uuid.uuid4(),Jsonb(identity)))
+        for episode in (166,169):c.execute("INSERT INTO resources(id,asset_key,connector_id,path,size,identity,emby_item_id) VALUES(%s,'fixture',%s,%s,10,%s,'native')",(uuid.uuid4(),cid,'/drive/'+str(episode)+'.mkv',Jsonb(identity|{'episode':episode})))
+    sub=overview()['subscriptions'][0]
+    assert sub['last_count']==1 and sub['latest_episode']==169 and sub['latest_season']==1

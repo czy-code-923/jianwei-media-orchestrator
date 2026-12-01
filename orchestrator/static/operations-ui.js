@@ -78,7 +78,7 @@ window.JWExtra=(()=>{
   }
   if(a==='resource-scan'){await H.api('resources/scan','POST',{});H.toast('增量目录检查已排队，将按账号限速执行');return}
   if(a==='resource-location'){
-   const r=resources.find(x=>x.id===id);return H.modal('资源地址与保存位置',`<dl class="path-list"><dt>资源地址 · ${H.esc(r.account||'本地')}</dt><dd>${H.esc(r.path)}</dd><dt>SSD 元数据</dt><dd>${H.esc(r.labels.metadata_path||'入库时生成')}</dd><dt>STRM / 本地映射</dt><dd>${H.esc(r.labels.library_path||'等待整理')}</dd><dt>NFO</dt><dd>${H.esc(r.labels.library_path?.replace(/\.[^.]+$/,'.nfo')||'等待整理')}</dd><dt>原生媒体 / 版本</dt><dd>${H.esc(r.emby_item_id||'未入库')} / ${H.esc(r.emby_source_id||'未识别')}</dd><dt>副本保存至</dt><dd>${r.expires_at?H.fmtDate(r.expires_at):'长期保留'}</dd></dl><p class="field-help">跨盘副本共用原生媒体身份；网盘移动按稳定编号或强散列识别，不能确认的变动会提示人工复核。</p>`,async()=>{});
+   const r=resources.find(x=>x.id===id);return H.modal('资源地址与保存位置',`<dl class="path-list"><dt>资源地址 · ${H.esc(r.account||'本地')}</dt><dd>${H.esc(r.path)}</dd><dt>SSD 元数据</dt><dd>${H.esc(r.labels.metadata_path||'入库时生成')}</dd><dt>STRM / 本地映射</dt><dd>${H.esc(r.labels.library_path||'等待整理')}</dd><dt>NFO</dt><dd>${H.esc(r.labels.library_path?.replace(/\.[^.]+$/,'.nfo')||'等待整理')}</dd><dt>原生媒体 / 版本</dt><dd>${H.esc(r.emby_item_id||'未入库')} / ${H.esc(r.emby_source_id||'未识别')}</dd><dt>副本保存至</dt><dd>${r.expires_at?H.fmtDate(r.expires_at):'长期保留'}</dd></dl><p class="field-help">跨盘副本共用原生媒体身份；网盘移动按稳定编号或强散列识别，不能确认的变动会提示人工复核。</p>`,null);
   }
   if(a==='resource-relocate'){
    const row=resources.find(x=>x.id===id);return H.modal('修复移动后的网盘文件路径',H.field('path','同账号内的新路径',row.path)+H.check('confirm_same_version','已核对为同一部 / 集、同一版本，原观看身份继续保留',false),async f=>H.api('resources/'+id+'/relocate','POST',{path:f.get('path'),confirm_same_version:f.has('confirm_same_version')}));

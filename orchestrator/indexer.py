@@ -17,6 +17,7 @@ def infer_identity(path):
     identity={'source':m[1].lower(),'media_id':int(m[2]),'media_type':'tv' if episode else 'movie'}
     if episode:
         identity['season']=episode[0]
+        identity['episode']=episode[1]
         # 季的资源归并为一个 asset_key，保留单集标签供映射。
     return identity
 
@@ -50,6 +51,10 @@ def one():
                     db.audit('index_error','目录索引暂未成功，保留存量资源并退避重试',row['id'],{'attempts':attempt,'retry_seconds':delay},conn=c)
             return True
         with db.tx() as c:
+            from . import reconcile
+            started=cursor['scan_started_at']
+            if cursor['page']==1:
+                started=c.execute('UPDATE index_cursors SET scan_started_at=now() WHERE connector_id=%s AND path=%s RETURNING scan_started_at',(row['id'],cursor['path'])).fetchone()['scan_started_at']
             for entry in content:
                 name=entry.get('name','')
                 if not name or '/' in name or '\\' in name or name in ('.','..'):
@@ -60,12 +65,10 @@ def one():
                     if count<int(db.system()['index_max_dirs']):
                         c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],path))
                 elif Path(name).suffix.lower() in media.VIDEO:
-                    identity=infer_identity(path)
-                    key=media.asset_key(identity) if identity else 'unmatched:'+hashlib.sha256(path.encode()).hexdigest()
-                    c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(COALESCE(connector_id,\'00000000-0000-0000-0000-000000000000\'::uuid),path) DO UPDATE SET size=excluded.size,available=true,missing_since=NULL,updated_at=now()',
-                               (uuid.uuid4(),key,row['id'],path,int(entry.get('size',0)),Jsonb(identity or {}),Jsonb(media.quality(name))))
+                    reconcile.observed(c,row,path,entry)
             total=int(data.get('total',len(content)))
             more=cursor['page']*100<total and bool(content)
+            if not more:reconcile.missing(c,row['id'],cursor['path'],started)
             c.execute("UPDATE index_cursors SET page=%s,next_run=now()+%s*interval '1 second',last_success=now(),fingerprint=%s,failures=0,last_error='' WHERE connector_id=%s AND path=%s",
                       (cursor['page']+1 if more else 1,30 if more else max(3600,int(db.system()['index_interval'])),
                        hashlib.sha256(json.dumps(content,sort_keys=True).encode()).hexdigest(),row['id'],cursor['path']))
@@ -86,11 +89,17 @@ def subscriptions(manual_only=False):
         identity=row['identity']
         meta=media.metadata(identity,row['title'],force=True)
         today=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
-        episodes=[x for x in meta.get('_season',{}).get('episodes',[]) if x.get('air_date') and x['air_date']<=today]
+        seasons=[meta['_season']] if meta.get('_season') else meta.get('_seasons',[])
+        episodes=[x|{'season_number':s.get('season_number',identity.get('season',1))} for s in seasons for x in s.get('episodes',[]) if x.get('air_date') and x['air_date']<=today]
         start=int(row['policy'].get('start_episode',1))
         episodes=[x for x in episodes if int(x.get('episode_number',0))>=start]
         for ep in episodes:
-            workflow.create_job(row['title'],identity | {'episode':int(ep['episode_number'])},row['policy'])
+            ident=identity | {'season':int(ep['season_number']),'episode':int(ep['episode_number'])};policy=dict(row['policy'])
+            if policy.get('upgrade_quality'):
+                with db.tx() as c:versions=c.execute('SELECT labels FROM resources WHERE asset_key=%s AND available AND verified_at IS NOT NULL',(media.asset_key(ident),)).fetchall()
+                desired=media.resolution_rank(policy.get('quality','2160p'))
+                if versions and max(media.resolution_rank(x['labels'].get('resolution','unknown')) for x in versions)<desired:policy['upgrade']=True
+            workflow.create_job(row['title'],ident,policy)
         with db.tx() as c:
             c.execute("UPDATE subscriptions SET next_run=CASE WHEN manual_requested THEN now() ELSE now()+interval_seconds*interval '1 second' END,last_error='',last_checked=now(),last_count=%s,lease_until=NULL WHERE id=%s",(len(episodes),row['id']))
             db.audit('subscription','已核实播出集数，重复剧集自动去重',row['id'],{'episodes':len(episodes)},conn=c)
@@ -137,7 +146,9 @@ def main():
             background('workflow',lambda flag=paused: workflow.work_once(owner,manual_only=flag))
             background('feed-scan',lambda flag=paused: feeds.one(manual_only=flag))
             background('feed-transfer',lambda flag=paused: feeds.transfer_one(manual_only=flag))
-            if not paused:background('replica',replicas.one)
+            if not paused:
+                background('replica',replicas.one)
+                background('replica-expiry',replicas.expire_one)
             tasks.append(notifications.one)
             if not paused and time.time()-last_hot>=60:
                 last_hot=time.time();tasks.append(replicas.plan_hot)

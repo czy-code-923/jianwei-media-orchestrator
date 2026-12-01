@@ -24,7 +24,7 @@ jobs:
         with: {python-version: '3.13'}
       - run: pip install '.[test]'
       - run: python -m pytest -q tests
-      - run: node --check orchestrator/static/app.js && node --check orchestrator/static/dashboard.js && node --check orchestrator/static/features.js
+      - run: node --check orchestrator/static/app.js && node --check orchestrator/static/dashboard.js && node --check orchestrator/static/features.js && node --check orchestrator/static/operations-ui.js
       - run: python -m compileall -q orchestrator scripts && sh -n install.sh uninstall.sh
   publish:
     needs: verify

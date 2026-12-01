@@ -65,6 +65,8 @@ class Search(BaseModel):
 class Execute(BaseModel):
     result_id:uuid.UUID
     upgrade:bool=False
+    subscribe:bool=False
+    policy:dict=Field(default_factory=dict)
 
 class Attach(BaseModel):
     connector_id:uuid.UUID
@@ -124,11 +126,14 @@ def attach(jid,body):
     return {'ok':True,'id':str(jid)}
 
 def install(app,admin):
-    from . import feeds,notifications,replicas,metadata_history
+    from . import feeds,notifications,replicas,metadata_history,libraries,operations,cloud_auth
     feeds.install(app,admin)
     notifications.install(app,admin)
     replicas.install(app,admin)
     metadata_history.install(app,admin)
+    libraries.install(app,admin)
+    operations.install(app,admin)
+    cloud_auth.install(app,admin)
 
     @app.get('/api/cloud/browse',dependencies=[Depends(admin)])
     def browse(account:uuid.UUID,path:str='',page:int=1):
@@ -203,10 +208,14 @@ def install(app,admin):
 
     @app.get('/api/search/metadata',dependencies=[Depends(admin)])
     def search_metadata(q:str='',kind:str='tv'):
-        if len(q)<2 or len(q)>100 or kind not in ('tv','movie'):raise HTTPException(400,'请输入片名并选择类型')
+        if len(q)<2 or len(q)>100 or kind not in ('tv','movie','animation','anime','documentary','variety','music'):raise HTTPException(400,'请输入片名并选择类型')
+        if kind=='music':
+            from . import music
+            return {'items':music.search(q)}
+        search_kind='movie' if kind=='movie' else 'tv'
         rows=db.connectors('tmdb')
         if not rows:raise HTTPException(409,'请先配置 TMDB')
-        data=media.TMDB(rows[0]).get('search/'+kind,query=q,include_adult='false')
+        data=media.TMDB(rows[0]).get('search/'+search_kind,query=q,include_adult='false')
         return {'items':[{k:x.get(k) for k in ('id','name','title','overview','poster_path','first_air_date','release_date')} for x in data.get('results',[])[:20]]}
 
     @app.post('/api/search/execute',dependencies=[Depends(admin)])
@@ -214,12 +223,21 @@ def install(app,admin):
         with db.tx() as c:row=c.execute('SELECT secret FROM search_results WHERE id=%s AND expires_at>now()',(body.result_id,)).fetchone()
         if not row:raise HTTPException(410,'检索结果已过期，请重新搜索')
         data=unseal(row['secret'])
-        job=workflow.create_job(data['title'],data['identity'],{'quality':data['quality'],'upgrade':body.upgrade})
+        from .operations import storage_policy
+        selected_quality=media.quality(data['candidate']['title'])['resolution']
+        chosen_policy=storage_policy(body.policy)|{'quality':selected_quality if selected_quality!='unknown' else data['quality'],'upgrade':body.upgrade}
+        if body.subscribe and (data['identity'].get('media_type')!='tv' or not data['identity'].get('season')):raise HTTPException(400,'追新需指定剧集季数')
+        job=workflow.create_job(data['title'],data['identity'],chosen_policy)
+        if body.subscribe:
+            ident=dict(data['identity']);start=ident.pop('episode',1);ident.pop('episode_start',None);ident.pop('episode_end',None)
+            sid=uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-subscription:'+media.asset_key(ident))
+            with db.tx() as c:c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled) VALUES(%s,%s,%s,%s,true) ON CONFLICT(id) DO UPDATE SET policy=excluded.policy,enabled=true,next_run=now()',
+                (sid,data['title'],Jsonb(ident),Jsonb(chosen_policy|{'start_episode':start,'site_ids':[data['candidate']['source']]})))
         if job['state']!='searching':return {'id':job['id'],'state':job['state'],'message':'已关联同媒体任务，未重复创建'}
         with db.tx() as c:
             candidate=data['candidate']
             if candidate.get('url'):candidate['url_secret']=seal({'url':candidate.pop('url')})
-            c.execute('UPDATE jobs SET context=context||%s,policy=policy||%s,next_run=now() WHERE id=%s',(Jsonb({'selected_candidate':candidate,'manual_run':True}),Jsonb({'quality':data['quality']}),job['id']))
+            c.execute('UPDATE jobs SET context=context||%s,policy=policy||%s,next_run=now() WHERE id=%s',(Jsonb({'selected_candidate':candidate,'manual_run':True}),Jsonb(chosen_policy),job['id']))
         db.audit('manual_execute','已选定资源站点候选，仍先核实已有资源',job['id'])
         return {'id':job['id'],'state':job['state']}
 

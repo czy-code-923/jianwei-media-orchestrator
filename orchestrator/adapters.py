@@ -77,6 +77,7 @@ CAPABILITIES = {
  'emby': {'index': True, 'targeted_refresh': True},
  'tmdb': {'metadata': True, 'language': 'zh-CN'},
  'tvdb': {'metadata': True, 'language': 'zho'},
+ 'musicbrainz': {'metadata': True, 'media_type': 'music'},
  'twilight': {'requests': True, 'events': True},
 }
 
@@ -360,6 +361,12 @@ class QBittorrent(Adapter):
             if e.status!=404:raise
             self.api('POST','torrents/pause',data={'hashes':torrent_hash})
 
+    def start(self,torrent_hash):
+        try:self.api('POST','torrents/start',data={'hashes':torrent_hash})
+        except UpstreamError as e:
+            if e.status!=404:raise
+            self.api('POST','torrents/resume',data={'hashes':torrent_hash})
+
 class Emby(Adapter):
     def api(self, method, path, **kwargs):
         return self.request(method,path,headers={'X-Emby-Token':self.secret.get('token','')},**kwargs)
@@ -370,7 +377,8 @@ class Emby(Adapter):
 
     def find(self, identity):
         provider = identity.get('source','tmdb')
-        kind = 'Movie' if identity.get('media_type') == 'movie' else 'Series'
+        kind = 'MusicAlbum' if identity.get('media_type')=='music' else 'Movie' if identity.get('media_type') == 'movie' else 'Series'
+        if identity.get('source')=='musicbrainz':provider='MusicBrainzReleaseGroup'
         data = self.api('GET','/Items',params={'Recursive':'true','IncludeItemTypes':kind,'AnyProviderIdEquals':provider+'.'+str(identity['media_id']),
                                               'Fields':'ProviderIds,Path,MediaSources','Limit':20}).json()
         found=[]

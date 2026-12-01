@@ -17,17 +17,19 @@ STAGE={'searching':'searching','downloading':'downloading','uploading':'importin
 LABEL={'searching':'正在检索本地库与多源资源','downloading':'下载中，保留保种源','uploading':'待上传 / 上传中','verifying':'校验中，尚未删除本地','importing':'元数据整理与增量入库','completed':'已核实 Emby 入库','failed':'任务失败，请查看媒体管家'}
 
 def create_job(title, identity, policy=None, conn=None):
-    if not identity.get('media_id') or identity.get('source') not in ('tmdb','tvdb'):
+    if not media.valid_identity(identity):raise ValueError('需要有效且独立的影视或音乐资料身份')
+    if not identity.get('media_id') or identity.get('source') not in ('tmdb','tvdb','musicbrainz'):
         raise ValueError('需要确认 TMDB/TVDB 编号')
-    if identity.get('media_type') not in ('movie','tv','series'):
+    if identity.get('media_type') not in ('movie','tv','series','music'):
         raise ValueError('媒体类型必须是 movie 或 tv')
     ident=dict(identity)
-    ident['media_type']='movie' if ident['media_type']=='movie' else 'tv'
+    ident['media_type']=ident['media_type'] if ident['media_type'] in ('movie','music') else 'tv'
     if ident['media_type']=='tv':
-        ident['season']=int(ident.get('season') or 1)
-        if not 1<=ident['season']<=1000:
+        ident['season']=int(ident.get('season') or 0)
+        if not 0<=ident['season']<=1000:
             raise ValueError('季数超出范围')
         if ident.get('episode') is not None:
+            if not ident['season']:raise ValueError('绑定集数时必须指定季数')
             ident['episode']=int(ident['episode'])
             if not 1<=ident['episode']<=10000:
                 raise ValueError('集数超出范围')
@@ -40,6 +42,7 @@ def create_job(title, identity, policy=None, conn=None):
         ident_id=uuid.uuid4()
         generation=old['generation']+1 if old else 1
         p=config.DEFAULT_POLICY | db.setting('policy',{}) | (policy or {})
+        if p.get('primary_account'):p['account_ids']=[p['primary_account']]
         return c.execute('INSERT INTO jobs(id,asset_key,generation,title,identity,policy) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *',
                          (ident_id,key,generation,title[:250],Jsonb(ident),Jsonb(p))).fetchone()
     if conn:
@@ -105,20 +108,28 @@ def step(job):
     if job['state']=='searching':
         found=emby.find(identity)
         # 电影已有时验证实际文件或已核实的资源映射，避免幽灵条目被报为完成。
-        if not job['policy'].get('upgrade') and (identity['media_type']=='movie' or identity.get('episode')) and found:
+        if not job['policy'].get('upgrade') and (identity['media_type'] in ('movie','music') or identity.get('episode')) and found:
             item=found[0]
             path=item.get('Path','')
             mapped=False
             with db.tx() as c:
-                mapped=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND available AND verified_at IS NOT NULL LIMIT 1',(str(item['Id']),)).fetchone()
+                mapped=c.execute('SELECT * FROM resources WHERE emby_item_id=%s AND available AND verified_at IS NOT NULL LIMIT 1',(str(item['Id']),)).fetchone()
             local=Path('/legacy-media')/path.removeprefix('/media/') if path.startswith('/media/') else None
             if mapped or (local and local.is_file() and local.suffix.lower() in media.VIDEO and local.stat().st_size>0):
                 parent=emby.find(identity | {'episode':None}) if identity.get('episode') else found
                 ctx['emby_id']=str(parent[0]['Id']) if parent else str(item['Id'])
+                if mapped and job['policy'].get('secondary_accounts'):
+                    ctx['files']=[resource_entry(mapped)]
+                    from . import replicas
+                    replicas.plan_job(job|{'context':ctx})
                 transition(job,'completed',100,ctx)
                 return
         meta=media.metadata(identity,job['title'])
         ctx['expected']=sorted(media.expected_episodes(meta,identity))
+        if identity['media_type']=='tv' and not identity.get('episode') and meta.get('status') in ('Returning Series','In Production','Planned'):
+            sid=uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-auto-follow:'+media.asset_key(identity))
+            with db.tx() as c:
+                c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled) VALUES(%s,%s,%s,%s,true) ON CONFLICT DO NOTHING',(sid,job['title'],Jsonb(identity),Jsonb(job['policy']|{'start_episode':1})))
         if identity['media_type']=='tv' and not ctx['expected']:
             raise UpstreamError('缺少完整季集资料，需指定单集或补全资料',permanent=True)
         with db.tx() as c:
@@ -127,7 +138,7 @@ def step(job):
             chosen=[]
             for resource in existing:
                 ep=media.episode_number(Path(resource['path']).name)
-                if identity['media_type']=='tv' and (not ep or ep[0]!=identity['season']):
+                if identity['media_type']=='tv' and (not ep or (identity.get('season') and ep[0]!=identity['season'])):
                     continue
                 if identity.get('episode') and media.episode_number(Path(resource['path']).name)!=(identity['season'],identity['episode']):
                     continue
@@ -150,9 +161,17 @@ def step(job):
             ctx['files']=ctx['manual_files']
             transition(job,'uploading' if job['policy']['mode']=='upload_then_delete' else 'verifying',60,ctx)
             return
+        if identity['media_type']=='tv' and not identity.get('episode') and len(ctx['expected'])>1 and not ctx.get('selected_candidate'):
+            for number in ctx['expected'][:2000]:
+                season=int(identity.get('season') or number//100000);episode=number if identity.get('season') else number%100000
+                child=create_job(job['title'],identity|{'season':season,'episode':episode},job['policy'])
+            ctx['range_children']=len(ctx['expected'])
+            transition(job,'searching',min(75,10+len(chosen if existing else [])*60//max(1,len(ctx['expected']))),ctx,300)
+            return
         titles=[job['title'],meta.get('original_title',''),meta.get('original_name',''),meta.get('_title',''),*meta.get('_aliases',[])]
         candidates=[ctx['selected_candidate']] if ctx.get('selected_candidate') else []
         for row in ([] if candidates else db.connectors()):
+            if job['policy'].get('site_ids') and str(row['id']) not in job['policy']['site_ids']:continue
             if row['kind'] not in ('mteam','torznab','rss') or row['config'].get('subscription_only'):
                 continue
             try:
@@ -164,6 +183,9 @@ def step(job):
         if not candidates:
             raise UpstreamError('未找到身份、季集和容量均符合条件的资源',retry_after=21600)
         desired=job['policy'].get('quality','2160p')
+        if job['policy'].get('upgrade') and job['policy'].get('upgrade_quality'):
+            candidates=[x for x in candidates if media.resolution_rank(media.quality(x['title'])['resolution'])>=media.resolution_rank(desired)]
+            if not candidates:raise Deferred('尚未检索到目标高清版本，保留现有资源并等待下一轮',retry_after=21600)
         candidates.sort(key=lambda x:(media.quality(x['title'])['resolution']==desired,media.resolution_rank(media.quality(x['title'])['resolution']),x['seeders'],-x['size']),reverse=True)
         ctx['candidate']=dict(candidates[0])
         if ctx['candidate'].get('url'):
@@ -217,7 +239,19 @@ def step(job):
             files.append({'path':str(p),'name':p.name,'size':p.stat().st_size,'seeding':True})
         files=select_files(files,identity,ctx['expected'],job['policy'].get('quality','1080p'))
         if not coverage(files,identity,ctx['expected']):
-            raise UpstreamError('种子文件未覆盖请求的全部季集，需人工确认',permanent=True)
+            # Partial season packs remain usable: import every requested episode
+            # through a deduplicated child workflow, keep the parent pending.
+            if files and not identity.get('episode'):
+                for entry in files:
+                    season,episode=media.episode_number(entry['name'])
+                    child=create_job(job['title'],identity|{'season':season,'episode':episode},job['policy'])
+                    if child['state']=='searching':
+                        with db.tx() as c:c.execute("UPDATE jobs SET context=context||%s,next_run=now() WHERE id=%s",(Jsonb({'manual_files':[entry],'manual_run':True}),child['id']))
+                ctx.pop('candidate',None);ctx.pop('selected_candidate',None)
+                ctx['partial_imports']=len(files)
+                transition(job,'searching',60,ctx,21600)
+                return
+            raise UpstreamError('种子文件未覆盖指定季集；可在任务处理页核对文件并调整范围',permanent=True)
         ctx['files']=files
         ctx['seeding']=True
         transition(job,'uploading' if job['policy']['mode']=='upload_then_delete' else 'verifying',60,ctx)
@@ -229,7 +263,7 @@ def step(job):
         for f in ctx['files']:
             if any(x.get('source')==f['path'] for x in uploaded):
                 continue
-            row=accounts[len(uploaded)%len(accounts)]
+            row=next((a for a in accounts if str(a['id'])==job['policy'].get('primary_account')),accounts[0])
             cloud=OpenList(row)
             p=local_path(f['path'],[config.ROOT/'downloads',config.ROOT/'staging'])
             staging=stage_upload(job,p,int(f['size']))
@@ -253,6 +287,7 @@ def step(job):
         ctx['files']=uploaded
         transition(job,'verifying',75,ctx)
     elif job['state']=='verifying':
+        if 'expected' not in ctx:ctx['expected']=sorted(media.expected_episodes(media.metadata(identity,job['title']),identity))
         for f in ctx['files']:
             if f.get('connector_id'):
                 row=next(x for x in db.connectors('openlist') if str(x['id'])==f['connector_id'])
@@ -285,8 +320,10 @@ def step(job):
                 series=emby.find(identity | {'episode':None})
                 parent=series[0] if series else parent
             else:
-                episodes=emby.api('GET','/Shows/'+str(parent['Id'])+'/Episodes',params={'Season':int(identity.get('season') or 1),'Fields':'Path,ProviderIds','Limit':1000}).json().get('Items',[])
-                present={int(x.get('IndexNumber',0)) for x in episodes}
+                params={'Fields':'Path,ProviderIds','Limit':1000}
+                if identity.get('season'):params['Season']=int(identity['season'])
+                episodes=emby.api('GET','/Shows/'+str(parent['Id'])+'/Episodes',params=params).json().get('Items',[])
+                present={int(x.get('IndexNumber',0)) if identity.get('season') else int(x.get('ParentIndexNumber',0))*100000+int(x.get('IndexNumber',0)) for x in episodes}
                 if not set(ctx['expected']).issubset(present):
                     raise Deferred('Emby 尚未识别全部目标集数',retry_after=120)
                 mapped=episodes
@@ -315,17 +352,20 @@ def step(job):
                 if f.get('staging') and Path(f['staging']).exists():
                     row=next(x for x in db.connectors('openlist') if str(x['id'])==f['connector_id'])
                     f['cleanup_result']=media.cleanup(job,f['staging'],f['path'],f['id'],OpenList(row))
+        from . import replicas
+        replicas.plan_job(job)
         transition(job,'completed',100,ctx)
 
 def select_files(files,identity,expected,quality):
     ordered=sorted(files,key=lambda f:(media.quality(f['name'])['resolution']==quality,media.resolution_rank(media.quality(f['name'])['resolution']),f['size']),reverse=True)
-    if identity['media_type']=='movie':
+    if identity['media_type']=='music':return [f for f in ordered if Path(f['name']).suffix.lower() in media.AUDIO]
+    if identity['media_type'] in ('movie','music'):
         return ordered[:1]
     picked={}
     for f in ordered:
         ep=media.episode_number(f['name'])
-        if ep and ep[0]==identity['season'] and ep[1] in expected:
-            picked.setdefault(ep[1],f)
+        if ep and (not identity.get('season') or ep[0]==identity['season']) and (ep[1] if identity.get('season') else ep[0]*100000+ep[1]) in expected:
+            picked.setdefault(ep,f)
     return list(picked.values())
 
 def stop_seeding_if_disabled():
@@ -338,6 +378,9 @@ def stop_seeding_if_disabled():
             tags={x.strip() for x in item.get('tags','').split(',')}
             if not any(x.startswith('jw-') for x in tags) or item.get('state') in ('stoppedUP','pausedUP'):
                 continue
+            with db.tx() as c:
+                manual=c.execute("SELECT 1 FROM jobs WHERE 'jw-'||id::text=ANY(%s) AND policy->>'manual_seed'='true' LIMIT 1",(list(tags),)).fetchone()
+            if manual:continue
             qb.stop(item['hash'])
             db.audit('seeding','已按后台开关停止本系统已完成任务的保种；文件保留',row['id'])
 
@@ -376,9 +419,9 @@ def stage_upload(job,source,expected):
     return staging
 
 def coverage(files, identity, expected):
-    if identity['media_type']=='movie':
+    if identity['media_type'] in ('movie','music'):
         return bool(files)
-    return set(expected).issubset({ep[1] for f in files if (ep:=media.episode_number(f['name'])) and ep[0]==int(identity.get('season') or 1)})
+    return bool(expected) and set(expected).issubset({ep[1] if identity.get('season') else ep[0]*100000+ep[1] for f in files if (ep:=media.episode_number(f['name'])) and (not identity.get('season') or ep[0]==int(identity['season']))})
 
 def resource_entry(r):
     return {'id':str(r['id']),'connector_id':str(r['connector_id']) if r['connector_id'] else None,'path':r['path'],'size':r['size'],'name':Path(r['path']).name}
@@ -387,7 +430,7 @@ def save_resource(job, connector_id, path, size):
     with db.tx() as c:
         old=c.execute('SELECT id FROM resources WHERE connector_id IS NOT DISTINCT FROM %s::uuid AND path=%s',(connector_id,path)).fetchone()
         if old:
-            c.execute('UPDATE resources SET asset_key=%s,identity=%s,labels=%s,size=%s,available=true,missing_since=NULL,verified_at=now(),mapping_version=mapping_version+1,updated_at=now() WHERE id=%s',
+            c.execute('UPDATE resources SET asset_key=%s,identity=%s,labels=labels||%s,size=%s,available=true,missing_since=NULL,verified_at=now(),mapping_version=mapping_version+1,updated_at=now() WHERE id=%s',
                       (job['asset_key'],Jsonb(job['identity']),Jsonb(media.quality(path)),size,old['id']))
             return old['id']
         rid=uuid.uuid4()

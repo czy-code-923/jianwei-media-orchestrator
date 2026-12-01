@@ -115,3 +115,13 @@ CREATE TABLE IF NOT EXISTS replica_tasks(
  state text NOT NULL DEFAULT 'queued',context jsonb NOT NULL DEFAULT '{}',attempts integer NOT NULL DEFAULT 0,
  error text NOT NULL DEFAULT '',lease_until timestamptz,next_run timestamptz NOT NULL DEFAULT now(),
  created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),UNIQUE(source_id,target_id));
+ALTER TABLE resources ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE resources ADD COLUMN IF NOT EXISTS retired_at timestamptz;
+ALTER TABLE resources ADD COLUMN IF NOT EXISTS provider_file_id text NOT NULL DEFAULT '';
+ALTER TABLE resources ADD COLUMN IF NOT EXISTS provider_hash text NOT NULL DEFAULT '';
+ALTER TABLE resources ADD COLUMN IF NOT EXISTS last_seen_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE index_cursors ADD COLUMN IF NOT EXISTS scan_started_at timestamptz NOT NULL DEFAULT now();
+CREATE TABLE IF NOT EXISTS remote_delete_receipts(
+ resource_id uuid PRIMARY KEY REFERENCES resources(id),state text NOT NULL DEFAULT 'prepared',
+ proof jsonb NOT NULL,attempts integer NOT NULL DEFAULT 0,error text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),completed_at timestamptz);

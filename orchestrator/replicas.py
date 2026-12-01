@@ -16,11 +16,11 @@ from . import db,config,workflow
 from .adapters import OpenList,UpstreamError,Deferred
 from .security import digest,local_path,cloud_path,safe_name,endpoint,redacted_error
 
-DEFAULT={'auto_replicate':False,'hot_threshold':2,'max_replicas':3,'target_accounts':[],'daily_budget_gb':20,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
+DEFAULT={'auto_replicate':False,'hot_threshold':2,'max_replicas':3,'target_accounts':[],'daily_budget_gb':5000,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
 
 def policy():return DEFAULT|db.setting('gateway_policy',{})
 
-def enqueue(source_id,target_id):
+def enqueue(source_id,target_id,retention_days=0):
     cfg=policy()
     with db.tx() as c:
         c.execute('SELECT pg_advisory_xact_lock(67922111)')
@@ -33,13 +33,13 @@ def enqueue(source_id,target_id):
         existing=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND connector_id=%s AND available AND verified_at IS NOT NULL',(source['emby_item_id'],source['emby_source_id'],target_id)).fetchone()
         if existing:return {'skipped':True,'resource_id':str(existing['id'])}
         old=c.execute('SELECT * FROM replica_tasks WHERE source_id=%s AND target_id=%s',(source_id,target_id)).fetchone()
-        if old and old['state']!='failed':return {'id':str(old['id']),'state':old['state']}
+        if old and old['state'] not in ('failed','expired'):return {'id':str(old['id']),'state':old['state']}
         budget=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.created_at>=date_trunc('day',now()) AND t.state<>'failed'").fetchone()['n']
         if budget+source['size']>float(cfg['daily_budget_gb'])*1024**3:raise HTTPException(409,'副本每日容量预算已满，请调整预算或次日再试')
         task=uuid.uuid4()
         if old:
-            task=old['id'];c.execute("UPDATE replica_tasks SET state='queued',attempts=0,error='',next_run=now() WHERE id=%s",(task,))
-        else:c.execute('INSERT INTO replica_tasks(id,source_id,target_id) VALUES(%s,%s,%s)',(task,source_id,target_id))
+            task=old['id'];c.execute("UPDATE replica_tasks SET state='queued',attempts=0,error='',context=%s,next_run=now() WHERE id=%s",(Jsonb({'retention_days':retention_days}),task))
+        else:c.execute('INSERT INTO replica_tasks(id,source_id,target_id,context) VALUES(%s,%s,%s,%s)',(task,source_id,target_id,Jsonb({'retention_days':retention_days})))
         db.audit('replica','已提交等价副本复制，保持 Emby 媒体与版本编号不变',task,{'size':source['size']},conn=c)
     return {'id':str(task),'state':'queued'}
 
@@ -127,6 +127,9 @@ def step(task):
             saved=c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,emby_item_id,emby_source_id,verified_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now()) ON CONFLICT(COALESCE(connector_id,\'00000000-0000-0000-0000-000000000000\'::uuid),path) DO UPDATE SET available=true,verified_at=now() RETURNING id',
                             (resource_id,source['asset_key'],target_account['id'],remote,source['size'],Jsonb(source['identity']),Jsonb(labels),source['emby_item_id'],source['emby_source_id'])).fetchone()
             ctx['resource_id']=str(saved['id']);ctx['verified']=True
+            days=int(ctx.get('retention_days',0))
+            c.execute("UPDATE resources SET available=true,retired_at=NULL,expires_at=CASE WHEN %s>0 THEN now()+%s*interval '1 day' ELSE NULL END,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s",(days,days,Jsonb({'owned_replica':True,'replica_task':str(task['id']),'replica_of':str(source['id'])}),saved['id']))
+            c.execute('DELETE FROM remote_delete_receipts WHERE resource_id=%s',(saved['id'],))
         update(task,'cleaning',ctx);return
     if task['state']=='cleaning':
         if not ctx.get('verified') or not ctx.get('resource_id'):raise UpstreamError('副本缺少持久化校验凭证，保留暂存',permanent=True)
@@ -143,7 +146,7 @@ def step(task):
 
 def one():
     with db.tx() as c:
-        task=c.execute("SELECT * FROM replica_tasks WHERE state NOT IN ('completed','failed') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
+        task=c.execute("SELECT * FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
         if not task:return False
         c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
     stop=threading.Event()
@@ -183,10 +186,12 @@ class Policy(BaseModel):
     hot_threshold:int=Field(default=2,ge=2,le=100)
     max_replicas:int=Field(default=3,ge=1,le=10)
     target_accounts:list[uuid.UUID]=Field(default_factory=list,max_length=30)
-    daily_budget_gb:int=Field(default=20,ge=1,le=1000)
-    copy_limit_kib:int=Field(default=4096,ge=128,le=10240)
+    daily_budget_gb:int=Field(default=5000,ge=1,le=1000000)
+    copy_limit_kib:int=Field(default=4096,ge=128,le=1048576)
 
-class Copy(BaseModel):target_id:uuid.UUID
+class Copy(BaseModel):
+    target_id:uuid.UUID
+    retention_days:int=Field(default=0,ge=0,le=3650)
 
 def install(app,admin):
     @app.get('/api/replicas',dependencies=[Depends(admin)])
@@ -198,4 +203,65 @@ def install(app,admin):
         db.save_setting('gateway_policy',DEFAULT|value);db.audit('gateway_config','热门等价副本策略与容量、速率预算已保存')
         return {'ok':True}
     @app.post('/api/resources/{rid}/replicate',dependencies=[Depends(admin)])
-    def replicate(rid:uuid.UUID,body:Copy):return enqueue(rid,body.target_id)
+    def replicate(rid:uuid.UUID,body:Copy):return enqueue(rid,body.target_id,body.retention_days)
+
+
+def plan_job(job):
+    for target in job['policy'].get('secondary_accounts',[]):
+        if not target.get('account_id'):continue
+        for entry in job['context'].get('files',[]):
+            if entry.get('id') and entry.get('connector_id') and entry['connector_id']!=target['account_id']:
+                enqueue(uuid.UUID(entry['id']),uuid.UUID(target['account_id']),int(target.get('retention_days',0)))
+
+
+def expire_one():
+    """Only delete task-owned temporary replicas, never primary/user files."""
+    with db.tx() as c:
+        if not c.execute('SELECT pg_try_advisory_xact_lock(67922114) AS ok').fetchone()['ok']:return False
+        row=c.execute("SELECT r.*,t.source_id,t.id AS task_id FROM resources r JOIN replica_tasks t ON t.context->>'resource_id'=r.id::text WHERE r.expires_at<now() AND r.retired_at IS NULL AND r.labels->>'owned_replica'='true' AND t.state='completed' AND t.next_run<=now() AND (t.lease_until IS NULL OR t.lease_until<now()) ORDER BY r.expires_at FOR UPDATE OF r,t SKIP LOCKED LIMIT 1").fetchone()
+        if not row:return False
+        c.execute("UPDATE replica_tasks SET lease_until=now()+interval '5 minutes',next_run=now()+interval '1 minute' WHERE id=%s",(row['task_id'],))
+    try:return _expire_claim(row)
+    except Exception as e:
+        with db.tx() as c:
+            c.execute("UPDATE replica_tasks SET next_run=now()+interval '5 minutes',error=%s WHERE id=%s",(redacted_error(e),row['task_id']))
+            c.execute('UPDATE remote_delete_receipts SET attempts=attempts+1,error=%s WHERE resource_id=%s',(redacted_error(e),row['id']))
+        return True
+    finally:
+        with db.tx() as c:c.execute('UPDATE replica_tasks SET lease_until=NULL WHERE id=%s',(row['task_id'],))
+
+def _expire_claim(row):
+    with db.tx() as c:
+        source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL AND retired_at IS NULL',(row['source_id'],)).fetchone()
+        if not source or source['emby_item_id']!=row['emby_item_id'] or source['emby_source_id']!=row['emby_source_id']:return False
+        active=c.execute('SELECT 1 FROM playback_leases WHERE item_id=%s AND connector_id=%s AND expires_at>now() LIMIT 1',(row['emby_item_id'],row['connector_id'])).fetchone()
+        if active or time.time()-row['expires_at'].timestamp()<600:return False
+        accounts={x['id']:x for x in db.connectors('openlist')}
+        if row['connector_id'] not in accounts or source['connector_id'] not in accounts:return False
+        remote=OpenList(accounts[row['connector_id']]);primary=OpenList(accounts[source['connector_id']])
+        if int(primary.stat(source['path']).get('size',-1))!=source['size']:return False
+        root=accounts[row['connector_id']]['config']['root'].rstrip('/')+'/见微副本/'+str(row['task_id'])+'/'
+        if not row['path'].startswith(root) or '/' in row['path'][len(root):] or row['connector_id']==source['connector_id']:raise UpstreamError('副本清理路径未通过所有权核验',permanent=True)
+        proof={'path':row['path'],'size':row['size'],'primary_id':str(source['id']),'task_id':str(row['task_id'])}
+        prior=c.execute('SELECT * FROM remote_delete_receipts WHERE resource_id=%s',(row['id'],)).fetchone()
+        if not prior:
+            if int(remote.stat(row['path']).get('size',-1))!=row['size']:return False
+            c.execute('INSERT INTO remote_delete_receipts(resource_id,proof) VALUES(%s,%s)',(row['id'],Jsonb(proof)))
+        c.execute('UPDATE resources SET available=false,mapping_version=mapping_version+1 WHERE id=%s',(row['id'],))
+        c.execute('DELETE FROM link_cache WHERE connector_id=%s',(row['connector_id'],))
+    try:
+        try:info=remote.stat(row['path'])
+        except UpstreamError as e:
+            if e.status not in (404,):raise
+            info=None
+        if info is not None:
+            if int(info.get('size',-1))!=row['size']:raise UpstreamError('副本大小已变更，停止自动删除',permanent=True)
+            remote.call('remove',{'dir':row['path'].rsplit('/',1)[0],'names':[row['path'].rsplit('/',1)[1]]})
+        with db.tx() as c:
+            c.execute('UPDATE resources SET retired_at=now(),mapping_version=mapping_version+1 WHERE id=%s',(row['id'],))
+            c.execute("UPDATE remote_delete_receipts SET state='deleted',completed_at=now(),error='' WHERE resource_id=%s",(row['id'],))
+            c.execute("UPDATE replica_tasks SET state='expired' WHERE id=%s",(row['task_id'],))
+            db.audit('replica_expired','限时副本已删除并退出调度，主盘文件与观看身份保留',row['id'],conn=c)
+    except Exception as e:
+        raise
+    return True

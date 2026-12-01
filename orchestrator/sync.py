@@ -22,7 +22,7 @@ def ingest(item, c):
         if not previous or not previous['payload'].get('dispatch_note'):
             db.audit('metadata_pending',item['dispatch_note'],key,conn=c)
     if active and supported:
-        identity={k:item[k] for k in ('source','media_id','media_type','season','year') if k in item}
+        identity={k:item[k] for k in ('source','media_id','media_type','season','year','episode','episode_start','episode_end') if k in item and item[k] not in (None,'',0)}
         if previous and previous['job_id']:
             job=c.execute('SELECT * FROM jobs WHERE id=%s',(previous['job_id'],)).fetchone()
             if item.get('tracking',{}).get('job_id','') not in ('',str(previous['job_id'])):

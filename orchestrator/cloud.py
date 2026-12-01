@@ -76,7 +76,7 @@ def available():
     with Control() as ctl:
         drivers=ctl.drivers()
         rows=ctl.storages()
-    return {'drivers':drivers,'accounts':[{'id':x['id'],'mount_path':x['mount_path'],'driver':x['driver'],'status':x.get('status',''),'disabled':x.get('disabled',False)} for x in rows]}
+    return {'drivers':drivers,'accounts':[{'id':x['id'],'mount_path':x['mount_path'],'driver':x['driver'],'status':('可用' if x.get('status')=='work' else '需要检查授权或挂载'),'disabled':x.get('disabled',False)} for x in rows]}
 
 def save(body):
     mount=cloud_path(body['mount_path'])
@@ -99,18 +99,44 @@ def save(body):
             if not set(incoming)<=allowed:
                 raise ValueError('包含驱动未声明的字段')
             addition.update({k:v for k,v in incoming.items() if v!=''})
+            if incoming.get('cookie'):addition['qrcode_token']=''
+            elif incoming.get('qrcode_token'):addition['cookie']=''
             for f in drivers[driver].get('additional',[]):
                 if f['name'] not in addition and f.get('default')!='':addition[f['name']]=f['default']
+                if f['name'] in addition and f['type'] in ('number','float'):
+                    addition[f['name']]=int(addition[f['name']]) if f['type']=='number' else float(addition[f['name']])
+            if driver=='115 Cloud' and addition.get('qrcode_source') in ('linux','windows','mac'):
+                addition['qrcode_source']='web'
+            if driver=='115 Cloud' and not (addition.get('cookie') or addition.get('qrcode_token')):
+                raise ValueError('115 账号需要扫码结果或登录 Cookie；OpenList 管理令牌不是 115 登录凭据')
             data={'mount_path':mount,'driver':driver,'addition':json.dumps(addition),'cache_expiration':360,'web_proxy':False,'webdav_policy':'302_redirect','disable_index':True,'remark':body.get('name','')[:100]}
             if old:data['id']=old['id']
             # Persist intent before driver mutation so a crash cannot lose secrets.
             saved=[x for x in rows if x['mount_path']!=mount]+[data]
             snapshot(saved)
-            ctl.call('POST','storage/update' if old else 'storage/create',json=data)
+            try:ctl.call('POST','storage/update' if old else 'storage/create',json=data)
+            except UpstreamError:
+                # OpenList can persist a storage even when driver initialization
+                # fails. Keep that visible account rather than losing the result.
+                if not any(x['mount_path']==mount for x in ctl.storages()):raise
             rows=ctl.storages();snapshot(rows)
             row=next(x for x in rows if x['mount_path']==mount)
-            cid=uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-openlist:'+mount)
-            cfg={'url':'http://openlist:5244','allow_private':True,'root':mount,'driver':driver,'interval_seconds':5,'concurrency':1,'redirect_compatible':False,'provider_capabilities':drivers[driver]['config']}
+            existing_connector=c.execute("SELECT id,config,enabled FROM connectors WHERE kind='openlist' AND config->>'root'=%s",(mount,)).fetchone()
+            cid=existing_connector['id'] if existing_connector else uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-openlist:'+mount)
+            cfg=(existing_connector['config'] if existing_connector else {})|{'url':'http://openlist:5244','allow_private':True,'root':mount,'driver':driver,'provider_capabilities':drivers[driver]['config'],'managed_cloud':True,'setup_stage':'mounted','deleted':False}
+            cfg.setdefault('interval_seconds',5);cfg.setdefault('concurrency',1)
+            cfg.setdefault('redirect_compatible',False)
             c.execute('INSERT INTO connectors(id,kind,name,enabled,config,secret) VALUES(%s,%s,%s,false,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,secret=excluded.secret,failures=0,circuit_until=NULL',(cid,'openlist',body.get('name') or mount,Jsonb(cfg),seal({'token':ctl.creds['token']})))
             db.audit('cloud_config','网盘账号已保存；连接测试通过后启用索引',cid,conn=c)
-    return {'ok':True,'connector_id':str(cid),'status':row.get('status','')}
+    from .adapters import OpenList
+    from .security import redacted_error
+    try:
+        with db.tx() as c:probe=c.execute('UPDATE connectors SET enabled=true WHERE id=%s RETURNING *',(cid,)).fetchone()
+        tested=OpenList(probe).test()
+        with db.tx() as c:
+            c.execute("UPDATE connectors SET config=config||%s,health=%s,last_test=now() WHERE id=%s",(Jsonb({'setup_stage':'ready'}),Jsonb(tested),cid))
+        return {'ok':True,'connector_id':str(cid),'stage':'ready','message':'授权已保存，挂载与目录验证通过，账号已启用'}
+    except Exception as error:
+        with db.tx() as c:
+            c.execute("UPDATE connectors SET enabled=false,health=%s,last_test=now(),config=config||%s WHERE id=%s",(Jsonb({'ok':False,'message':redacted_error(error)}),Jsonb({'setup_stage':'authorization_required'}),cid))
+        return {'ok':True,'connector_id':str(cid),'stage':'authorization_required','message':'挂载已保存，目录验证未通过；请在该账号卡片更新授权，不必重新添加账号'}

@@ -6,6 +6,26 @@ import tarfile
 from pathlib import Path
 import pytest
 
+def test_certificate_renew_keeps_private_entrance_closed_and_delete_requires_domain(tmp_path,monkeypatch):
+    pytest.importorskip('fcntl')
+    spec=importlib.util.spec_from_file_location('manager_cert_under_test',Path(__file__).parents[1]/'scripts/manager.py')
+    manager=importlib.util.module_from_spec(spec);spec.loader.exec_module(manager)
+    monkeypatch.setattr(manager,'LEGACY',tmp_path/'legacy');monkeypatch.setattr(manager,'STATE',tmp_path/'host')
+    manager.STATE.mkdir();(manager.STATE/'cloudflare.ini').write_text('protected-test-placeholder')
+    network=manager.LEGACY/'runtime/network';network.mkdir(parents=True);(network/'Caddyfile').write_text('existing-playback-config\n')
+    (network/'letsencrypt').mkdir()
+    manager.write('domain.json',{'domain':'manager.example.com','status':'disabled','email':'admin@example.com','accept_terms':True})
+    calls=[];monkeypatch.setattr(manager,'run',lambda args,**kwargs:calls.append(args) or b'')
+    manager.certificate({},renew=True)
+    assert manager.read('domain.json')['status']=='disabled'
+    assert not (network/'letsencrypt/companions/jianwei-media.caddy').exists()
+    assert (network/'letsencrypt/companions/jianwei-media.disabled').exists()
+    with pytest.raises(ValueError):manager.execute('certificate_delete',{'confirm_domain':'playback.example.com'})
+    manager.execute('certificate_delete',{'confirm_domain':'manager.example.com'})
+    assert manager.read('domain.json')['certificate_deleted']
+    assert calls[-1][:3]==['certbot','delete','--non-interactive'] and 'jw-manager.example.com' in calls[-1]
+    assert 'existing-playback-config' in (network/'Caddyfile').read_text()
+
 def test_verified_upgrade_loads_image_and_rolls_back_source(tmp_path,monkeypatch):
     pytest.importorskip('fcntl')
     path=Path(__file__).parents[1]/'scripts'/'manager.py'

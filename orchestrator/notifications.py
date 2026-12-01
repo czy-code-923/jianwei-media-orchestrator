@@ -69,12 +69,13 @@ def one():
         poster=directory/'poster.jpg'
         if poster.is_file():
             body['caption']=caption(payload,metadata)
-            with poster.open('rb') as f:bot_call(token,'sendPhoto',body,{'photo':('poster.jpg',f,'image/jpeg')})
+            with poster.open('rb') as f:sent=bot_call(token,'sendPhoto',body,{'photo':('poster.jpg',f,'image/jpeg')})
         else:
             body['text']=caption(payload,metadata)
-            bot_call(token,'sendMessage',body)
+            sent=bot_call(token,'sendMessage',body)
         with db.tx() as c:
-            c.execute("UPDATE notification_outbox SET state='sent',sent_at=now(),lease_until=NULL,error='' WHERE id=%s",(row['id'],))
+            delivered={'message_id':sent.get('message_id'),'channel_username':sent.get('chat',{}).get('username'),'photo':bool(sent.get('photo'))}
+            c.execute("UPDATE notification_outbox SET state='sent',sent_at=now(),lease_until=NULL,error='',payload=payload||%s WHERE id=%s",(Jsonb({'delivery':delivered}),row['id']))
             db.audit('channel_notification','入库频道播报已发送',row['job_id'],conn=c)
     except Exception as e:
         delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(row['attempts']+1,9)))
@@ -87,12 +88,37 @@ class Settings(BaseModel):
     token:str=Field(default='',max_length=200)
     view_url:str=Field(default='',max_length=500)
     silent:bool=False
+    bot_name:str=Field(default='见微 · 媒体管家',max_length=64)
+    bot_description:str=Field(default='求片、追新与入库播报。管理操作请打开见微 Mini App，身份与权限由用户管理系统验证。',max_length=512)
 
 def install(app,admin):
+    @app.post('/api/notifications/configure-bot',dependencies=[Depends(admin)])
+    def configure_bot():
+        cfg=db.setting('notifications',{});token=unseal(db.setting('notification_secret','')).get('token','')
+        if not token:raise HTTPException(409,'请先绑定机器人')
+        bot=bot_call(token,'getMe',{})
+        bot_call(token,'setMyName',{'name':cfg.get('bot_name') or '见微 · 媒体管家','language_code':'zh'})
+        bot_call(token,'setMyDescription',{'description':cfg.get('bot_description') or '见微媒体管家：求片、追新与资源入库播报。管理操作请使用见微 Mini App。','language_code':'zh'})
+        bot_call(token,'setMyShortDescription',{'short_description':'见微 · 资源如期入库，更新及时送达。','language_code':'zh'})
+        # Do not add commands without implementing a handler or replace another
+        # bot's existing commands / webhook / Mini App menu.
+        chat=bot_call(token,'getChat',{'chat_id':cfg['channel']}) if cfg.get('channel') else {}
+        db.save_setting('notification_bot_status',{'username':bot.get('username'),'channel_title':chat.get('title'),'configured_at':__import__('time').time()})
+        return {'ok':True,'username':bot.get('username'),'channel_title':chat.get('title')}
+
+    class Preview(BaseModel):job_id:uuid.UUID
+    @app.post('/api/notifications/preview-send',dependencies=[Depends(admin)])
+    def preview_send(body:Preview):
+        with db.tx() as c:
+            job=c.execute("SELECT * FROM jobs WHERE id=%s AND state='completed'",(body.job_id,)).fetchone()
+            if not job:raise HTTPException(409,'仅允许发送已核实完成的入库记录')
+            enqueue(c,job,force=True)
+        return {'ok':True,'message':'已提交真实入库示例到绑定频道'}
+
     @app.get('/api/notifications',dependencies=[Depends(admin)])
     def settings():
         config=db.setting('notifications',{})
-        with db.tx() as c:rows=c.execute('SELECT id,job_id,state,attempts,error,sent_at FROM notification_outbox ORDER BY next_run DESC LIMIT 50').fetchall()
+        with db.tx() as c:rows=c.execute("SELECT id,job_id,state,attempts,error,sent_at,payload->'delivery' AS delivery FROM notification_outbox ORDER BY next_run DESC LIMIT 50").fetchall()
         return {'settings':config,'configured':bool(db.setting('notification_secret')),'items':rows}
 
     @app.put('/api/notifications',dependencies=[Depends(admin)])

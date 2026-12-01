@@ -17,9 +17,10 @@ from . import config, db, media, workflow
 from . import cloud
 from .adapters import CAPABILITIES, REGISTRY, adapter
 from .media import TMDB, TVDB
+from .music import MusicBrainz
 from .security import digest, endpoint, local_path, password_check, password_hash, redacted_error, seal, unseal
 
-REGISTRY.update(tmdb=TMDB,tvdb=TVDB)
+REGISTRY.update(tmdb=TMDB,tvdb=TVDB,musicbrainz=MusicBrainz)
 
 @asynccontextmanager
 async def lifespan(app):
@@ -181,7 +182,7 @@ def save_connector(cid:uuid.UUID,body:Connector):
     if any(x.lower() in ('apikey','api_key','token','password','cookie','secret') for x in parse_qs(urlsplit(cfg.get('url','')).query)):
         raise HTTPException(400,'请将地址中的密钥移到凭据栏，避免在页面回显')
     url=endpoint(cfg.get('url',''),bool(cfg.get('allow_private')))
-    if body.kind in ('mteam','tmdb','tvdb') and cfg.get('allow_private'):
+    if body.kind in ('mteam','tmdb','tvdb','musicbrainz') and cfg.get('allow_private'):
         raise HTTPException(400,'公共资料源不允许私网地址')
     cfg['url']=url
     if not 1<=int(cfg.get('concurrency',1))<=8 or not 1<=int(cfg.get('interval_seconds',5))<=3600:
@@ -207,13 +208,14 @@ def test_connector(cid:uuid.UUID):
     if not row:
         raise HTTPException(404,'连接不存在')
     if not row['enabled']:
-        raise HTTPException(400,'请先启用连接，再执行测试')
+        with db.tx() as c:row=c.execute('UPDATE connectors SET enabled=true WHERE id=%s RETURNING *',(cid,)).fetchone()
     try:
         result=adapter(row).test()
         with db.tx() as c:
             c.execute('UPDATE connectors SET last_test=now(),health=%s WHERE id=%s',(Jsonb(result),cid))
         return result
     except Exception as e:
+        with db.tx() as c:c.execute('UPDATE connectors SET health=%s,last_test=now() WHERE id=%s',(Jsonb({'ok':False,'message':redacted_error(e)}),cid))
         db.audit('connection_error',redacted_error(e),cid)
         raise HTTPException(400,redacted_error(e)) from e
 
@@ -259,10 +261,13 @@ def requests(page:int=1):
     return {'items':rows}
 
 @app.get('/api/resources',dependencies=[Depends(admin)])
-def resources(page:int=1):
+def resources(page:int=1,status:str='all',category:str=''):
     with db.tx() as c:
-        rows=c.execute('SELECT r.*,c.name AS account FROM resources r LEFT JOIN connectors c ON c.id=r.connector_id ORDER BY r.updated_at DESC LIMIT 30 OFFSET %s',((max(1,min(page,10000))-1)*30,)).fetchall()
-    return {'items':rows}
+        where="r.retired_at IS NULL AND (%s='all' OR (%s='pending' AND r.emby_item_id='') OR (%s='unmatched' AND NOT (r.identity ? 'media_id')) OR (%s='imported' AND r.emby_item_id<>'')) AND (%s='' OR r.labels->>'category'=%s)"
+        args=(status,status,status,status,category,category)
+        rows=c.execute('SELECT r.*,c.name AS account FROM resources r LEFT JOIN connectors c ON c.id=r.connector_id WHERE '+where+' ORDER BY r.updated_at DESC LIMIT 30 OFFSET %s',args+((max(1,min(page,10000))-1)*30,)).fetchall()
+        total=c.execute('SELECT count(*) AS n FROM resources r WHERE '+where,args).fetchone()['n']
+    return {'items':rows,'total':total}
 
 class ImportFile(BaseModel):
     path:str=Field(max_length=2048)
@@ -287,7 +292,7 @@ class Match(BaseModel):
 
 @app.post('/api/resources/{rid}/match',dependencies=[Depends(admin)])
 def match(rid:uuid.UUID,body:Match):
-    if body.identity.get('source') not in ('tmdb','tvdb') or int(body.identity.get('media_id',0))<=0:
+    if not media.valid_identity(body.identity):
         raise HTTPException(400,'请指定有效 TMDB/TVDB 编号')
     with db.tx() as c:
         old=c.execute('SELECT * FROM resources WHERE id=%s FOR UPDATE',(rid,)).fetchone()
@@ -333,10 +338,12 @@ def subscriptions():
 
 @app.put('/api/subscriptions/{sid}',dependencies=[Depends(admin)])
 def subscription(sid:uuid.UUID,body:Subscription):
+    from .operations import storage_policy
+    body.policy=storage_policy(body.policy)
     if body.identity.get('source')!='tmdb' or body.identity.get('media_type') not in ('tv','series'):
         raise HTTPException(400,'自动追新目前使用 TMDB 剧集和明确季数')
-    if int(body.identity.get('media_id',0))<=0 or not 1<=int(body.identity.get('season',0))<=1000:
-        raise HTTPException(400,'请输入有效的剧集编号和明确季数')
+    if int(body.identity.get('media_id',0))<=0 or not 0<=int(body.identity.get('season',0))<=1000:
+        raise HTTPException(400,'请输入有效剧集编号，季数留空表示所有已播季')
     with db.tx() as c:
         c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled,interval_seconds) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,identity=excluded.identity,policy=excluded.policy,enabled=excluded.enabled,interval_seconds=excluded.interval_seconds,next_run=now()',
                   (sid,body.title,Jsonb(body.identity),Jsonb(body.policy),body.enabled,body.interval_seconds))
@@ -412,9 +419,10 @@ def settings_save(body:Settings):
             raise HTTPException(400,'未知存储策略')
         if not isinstance(policy.get('seed_enabled'),bool):
             raise HTTPException(400,'保种开关必须为布尔值')
-        if not 1<=float(policy['max_size_gb'])<=200 or not 5<=float(policy['min_free_gb'])<=1000:
+        if not 1<=float(policy['max_size_gb'])<=10000 or not 5<=float(policy['min_free_gb'])<=100000:
             raise HTTPException(400,'容量设置超出范围')
-        db.save_setting('policy',policy)
+        from .operations import storage_policy
+        db.save_setting('policy',storage_policy(policy))
     db.audit('config','系统调度与存储策略已保存')
     return {'ok':True}
 

@@ -134,14 +134,16 @@ def certificate(body,renew=False):
     if not email or not (body.get('accept_terms') or current.get('accept_terms')):raise ValueError('需联系邮箱与证书条款确认')
     run(['certbot','certonly','--non-interactive','--agree-tos','--email',email,'--dns-cloudflare','--dns-cloudflare-credentials',str(credentials),'--dns-cloudflare-propagation-seconds','30','--cert-name','jw-'+domain,'-d',domain,'--keep-until-expiring','--config-dir',str(base),'--work-dir',str(network/'work'),'--logs-dir',str(network/'logs')],timeout=300)
     folder=base/'companions';folder.mkdir(exist_ok=True)
-    snippet=folder/'jianwei-media.caddy'
+    enabled=not renew or current.get('status')=='enabled'
+    snippet=folder/('jianwei-media.caddy' if enabled else 'jianwei-media.disabled')
     snippet.write_text('https://'+domain+' {\n tls /etc/letsencrypt/live/jw-'+domain+'/fullchain.pem /etc/letsencrypt/live/jw-'+domain+'/privkey.pem\n reverse_proxy 127.0.0.1:13100\n}\n')
     ingress=network/'Caddyfile';old=ingress.read_text();line='import /etc/letsencrypt/companions/*.caddy'
     if line not in old:ingress.write_text(old+'\n'+line+'\n')
     run(['docker','exec','emby-cloud-edge-1','caddy','validate','--config','/etc/caddy/Caddyfile'])
     run(['docker','exec','emby-cloud-edge-1','caddy','reload','--config','/etc/caddy/Caddyfile'])
-    env=environ();env['JW_ORIGINS']='https://'+domain+',http://127.0.0.1:13100,http://localhost:13100';saveenv(env);dc('up','-d','--no-deps','api')
-    write('domain.json',{'domain':domain,'email':email,'accept_terms':True,'status':'enabled'})
+    if enabled:
+        env=environ();env['JW_ORIGINS']='https://'+domain+',http://127.0.0.1:13100,http://localhost:13100';saveenv(env);dc('up','-d','--no-deps','api')
+    write('domain.json',current|{'domain':domain,'email':email,'accept_terms':True,'status':'enabled' if enabled else 'disabled','last_certificate_check':int(time.time()),'certificate_deleted':False})
     return {'message':'域名证书已配置'}
 def disable():
     p=LEGACY/'runtime/network/letsencrypt/companions/jianwei-media.caddy'
@@ -149,8 +151,22 @@ def disable():
     run(['docker','exec','emby-cloud-edge-1','caddy','reload','--config','/etc/caddy/Caddyfile'])
     write('domain.json',read('domain.json')|{'status':'disabled'})
     return {'message':'公开入口已关闭，数据与证书保留'}
+
+def certificate_status():
+    import ssl
+    domain=read('domain.json');name=domain.get('domain','')
+    result={'exists':False}
+    if not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}',name):return result
+    cert=LEGACY/'runtime/network/letsencrypt/live'/('jw-'+name)/'fullchain.pem'
+    if cert.is_file():
+        data=ssl._ssl._test_decode_cert(str(cert))
+        expires=ssl.cert_time_to_seconds(data['notAfter'])
+        result={'exists':True,'not_before':ssl.cert_time_to_seconds(data['notBefore']),'expires_at':int(expires),
+                'days_remaining':int((expires-time.time())//86400),'renewal_due':expires-time.time()<30*86400,
+                'issuer':dict(x[0] for x in data.get('issuer',())).get('organizationName',''),'serial':data.get('serialNumber','')}
+    return result
 def execute(action,body):
-    if action=='status':return read('status.json',{'phase':'idle'})|{'domain':read('domain.json')}
+    if action=='status':return read('status.json',{'phase':'idle'})|{'domain':read('domain.json'),'certificate':certificate_status(),'scheduled':read('scheduled.json')}
     if action=='check':return check()
     if action=='credentials':write('github.json',{'token':body.get('token','')});return {'message':'只读仓库凭据已保存'}
     if action=='backup':return backup()
@@ -162,7 +178,9 @@ def execute(action,body):
     if action=='certificate_delete':
         domain=read('domain.json')
         if domain.get('status')!='disabled' or body.get('confirm_domain')!=domain.get('domain'):raise ValueError('请先关闭入口并确认要删除的域名')
-        run(['certbot','delete','--non-interactive','--cert-name','jw-'+domain['domain'],'--config-dir',str(LEGACY/'runtime/network/letsencrypt')]);return {'message':'独立管理域名证书已删除'}
+        run(['certbot','delete','--non-interactive','--cert-name','jw-'+domain['domain'],'--config-dir',str(LEGACY/'runtime/network/letsencrypt')])
+        write('domain.json',domain|{'certificate_deleted':True,'certificate_deleted_at':int(time.time())})
+        return {'message':'独立管理域名证书已删除，其他域名不受影响'}
     raise ValueError('未开放的主机操作')
 def background(action,body):
     try:
@@ -185,7 +203,7 @@ def scheduled():
         time.sleep(60)
         if lock.locked():continue
         try:
-            if time.time()-cert_last>86400 and read('domain.json').get('status')=='enabled':
+            if time.time()-cert_last>86400 and certificate_status().get('exists'):
                 cert_last=time.time();submit('certificate_renew',{});continue
             if time.time()-last<3600:continue
             last=time.time()

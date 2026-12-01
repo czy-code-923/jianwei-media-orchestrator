@@ -64,4 +64,4 @@ def system():
 
 def connectors(kind=None, enabled=True):
     with tx() as c:
-        return c.execute('SELECT * FROM connectors WHERE (%s::text IS NULL OR kind=%s) AND (NOT %s OR enabled) ORDER BY name', (kind, kind, enabled)).fetchall()
+        return c.execute("SELECT * FROM connectors WHERE config->>'deleted' IS DISTINCT FROM 'true' AND (%s::text IS NULL OR kind=%s) AND (NOT %s OR enabled) ORDER BY name", (kind, kind, enabled)).fetchall()

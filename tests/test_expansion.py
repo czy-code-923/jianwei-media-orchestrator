@@ -226,3 +226,32 @@ def test_existing_library_notification_uses_real_size_and_cached_identity():
         notifications.enqueue(c,job|{'context':{'emby_id':'native'}},force=True)
         payload=c.execute('SELECT payload FROM notification_outbox').fetchone()['payload']
         assert payload['size']==12345 and payload['identity']==ident
+
+
+def test_gateway_failed_account_switches_only_to_exact_version_and_caches(monkeypatch):
+    import httpx
+    from orchestrator import gateway
+    from orchestrator.adapters import UpstreamError
+    from fastapi import HTTPException
+    first,second=connector('/first'),connector('/second');calls=[]
+    with db.tx() as c:
+        for cid,path,version in [(first,'/first/a.mkv','version'),(second,'/second/a.mkv','version'),(second,'/second/unknown.mkv','')]:
+            c.execute("INSERT INTO resources(id,asset_key,connector_id,path,size,emby_item_id,emby_source_id,verified_at) VALUES(%s,'one',%s,%s,10,'native',%s,now())",(uuid.uuid4(),cid,path,version))
+        c.execute("UPDATE connectors SET config=config||'{\"weight\":100}'::jsonb WHERE id=%s",(first,))
+    class Cloud:
+        def __init__(self,row):self.row=row
+        def link(self,path,ua):
+            calls.append((self.row['id'],path))
+            if self.row['id']==first:raise UpstreamError('rate limited',429)
+            return 'https://example.com/media.mkv'
+    monkeypatch.setattr(gateway,'OpenList',Cloud);monkeypatch.setattr(gateway,'endpoint',lambda url:url)
+    real_client=httpx.Client
+    monkeypatch.setattr(gateway.httpx,'Client',lambda **kw:real_client(transport=httpx.MockTransport(lambda r:httpx.Response(206,headers={'Content-Range':'bytes 0-0/10'},content=b'x'))))
+    assert gateway.choose('native','UA','IP','a'*64,media_source_id='version')=='https://example.com/media.mkv'
+    assert gateway.choose('native','UA','IP','a'*64,media_source_id='version')=='https://example.com/media.mkv'
+    assert calls==[(first,'/first/a.mkv'),(second,'/second/a.mkv')]
+    with db.tx() as c:
+        assert c.execute('SELECT connector_id FROM playback_leases').fetchone()['connector_id']==second
+        assert c.execute('SELECT circuit_until>now() AS open FROM connectors WHERE id=%s',(first,)).fetchone()['open']
+    with pytest.raises(HTTPException) as error:gateway.choose('native','UA','IP','b'*64,media_source_id='another-version')
+    assert error.value.status_code==404

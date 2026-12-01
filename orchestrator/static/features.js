@@ -109,8 +109,8 @@ window.JWFeatures=(()=>{
     results.innerHTML=data.items.length?data.items.slice(0,8).map(x=>`<button type="button" data-identity-result="${H.esc(x.id)}"><strong>${H.esc(x.name||x.title)}</strong><small>${H.esc((x.first_air_date||x.release_date||'').slice(0,4))} · ${x.source==='musicbrainz'?'MusicBrainz':'TMDB'} ${H.esc(x.id)}</small></button>`).join(''):'<p class="muted">未找到，请补充准确片名或直接填写资料编号。</p>';
    }else{
     const selected=identityResults.find(x=>String(x.id)===trigger.dataset.identityResult);if(!selected)return;
-    form.querySelector('[name=media_id]').value=selected.id;form.querySelector('[name=source]').value='tmdb';form.querySelector('[name=title]').value=selected.name||selected.title;
-    form.querySelector('#identity-lookup-results').innerHTML='<p class="muted">已选择：'+H.esc(selected.name||selected.title)+' · TMDB '+H.esc(selected.id)+'</p>';
+    form.querySelector('[name=media_id]').value=selected.id;form.querySelector('[name=source]').value=selected.source||'tmdb';form.querySelector('[name=title]').value=selected.name||selected.title;
+    form.querySelector('#identity-lookup-results').innerHTML='<p class="muted">已选择：'+H.esc(selected.name||selected.title)+' · '+(selected.source==='musicbrainz'?'MusicBrainz':'TMDB')+' '+H.esc(selected.id)+'</p>';
    }
   }catch(error){H.toast(error.message)}
  });

@@ -17,8 +17,12 @@ def enqueue(c,job,force=False):
     if not force and (not settings.get('enabled') or not job['context'].get('organized')):return
     key=digest(job['asset_key']+'\0'+json.dumps([(f.get('path'),f.get('size')) for f in job['context'].get('files',[])],sort_keys=True))
     if force:key+=':'+uuid.uuid4().hex
+    identity=job['identity'];size=sum(f.get('size',0) for f in job['context'].get('files',[]))
+    if not size:
+        resources=c.execute("SELECT DISTINCT ON(emby_source_id) identity,size FROM resources WHERE available AND verified_at IS NOT NULL AND emby_item_id=%s ORDER BY emby_source_id,verified_at DESC",(job['context'].get('emby_id',''),)).fetchall()
+        if resources:identity=resources[0]['identity'];size=sum(r['size'] for r in resources)
     c.execute('INSERT INTO notification_outbox(id,event_key,job_id,payload) VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING',
-              (uuid.uuid4(),key,job['id'],Jsonb({'title':job['title'],'identity':job['identity'],'emby_id':job['context'].get('emby_id',''),'size':sum(f.get('size',0) for f in job['context'].get('files',[]))})))
+              (uuid.uuid4(),key,job['id'],Jsonb({'title':job['title'],'identity':identity,'emby_id':job['context'].get('emby_id',''),'size':size})))
 
 def caption(payload,metadata):
     identity=payload['identity'];title=metadata.get('_title') or payload['title']
@@ -63,7 +67,7 @@ def one():
         payload=row['payload']
         directory=config.ROOT/'metadata'/digest(media.asset_key(payload['identity']))
         current=directory/'metadata.json'
-        metadata=json.loads(current.read_text(encoding='utf-8')) if current.is_file() else {}
+        metadata=json.loads(current.read_text(encoding='utf-8')) if current.is_file() else media.metadata(payload['identity'],payload['title'])
         body={'chat_id':channel,'parse_mode':'HTML','disable_notification':str(settings.get('silent',False)).lower()}
         if settings.get('view_url'):body['reply_markup']=json.dumps({'inline_keyboard':[[{'text':'打开见微 · 查看资源','url':settings['view_url']}]]})
         poster=directory/'poster.jpg'

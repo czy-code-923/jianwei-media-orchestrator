@@ -229,6 +229,25 @@ def expected_episodes(meta, identity):
         return {int(s.get('season_number',0))*100000+int(x['episode_number']) for s in seasons for x in s.get('episodes',[]) if x.get('air_date') and x['air_date']<=today and low<=int(x['episode_number'])<=high}
     return {int(x['episode_number']) for x in episodes if low<=int(x['episode_number'])<=high}
 
+
+def sync_season_covers(emby,series_id,identity,force=False):
+    """Virtual seasons have no folder; explicitly attach persisted local art."""
+    import base64
+    if identity.get('media_type')!='tv':return 0
+    directory=config.ROOT/'metadata'/digest(asset_key(identity))
+    seasons=emby.api('GET','/Shows/'+str(series_id)+'/Seasons',params={'Fields':'ImageTags'}).json().get('Items',[])
+    count=0
+    for season in seasons[:100]:
+        number=int(season.get('IndexNumber',0))
+        if identity.get('season') and number!=int(identity['season']):continue
+        poster=directory/('season%02d-poster.jpg'%number)
+        if not poster.is_file() or season.get('ImageTags',{}).get('Primary') and not force:continue
+        poster=local_path(poster,[config.ROOT/'metadata'])
+        if poster.stat().st_size>8*1024*1024:raise UpstreamError('季海报超出容量限制',permanent=True)
+        emby.api('POST','/Items/'+str(season['Id'])+'/Images/Primary',headers={'Content-Type':'image/jpeg'},content=base64.b64encode(poster.read_bytes()))
+        count+=1
+    return count
+
 def nfo(meta, identity, filename=None,size=0):
     kind='album' if identity.get('media_type')=='music' else 'movie' if identity.get('media_type')=='movie' else 'episodedetails' if filename else 'tvshow'
     root=ET.Element(kind)

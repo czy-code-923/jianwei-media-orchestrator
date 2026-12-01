@@ -337,8 +337,11 @@ def step(job):
                     source=next((s for s in sources if f['id'] in s.get('Path','')),sources[0] if len(sources)==1 else {})
                     probe=match|{'MediaSources':[source],'MediaStreams':source.get('MediaStreams',[])} if source else match
                     labels=media.native_labels(media.quality(f['name']),probe)|{'primary_source':bool(source and sources and source.get('Id')==sources[0].get('Id'))}
-                    c.execute('UPDATE resources SET emby_item_id=%s,emby_source_id=%s,labels=%s,mapping_version=mapping_version+1 WHERE id=%s',(str(match['Id']),str(source.get('Id') or ''),Jsonb(labels),f['id']))
+                    c.execute('UPDATE resources SET emby_item_id=%s,emby_source_id=%s,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s',(str(match['Id']),str(source.get('Id') or ''),Jsonb(labels),f['id']))
         ctx['emby_id']=str(parent['Id'])
+        if identity['media_type']=='tv' and not ctx.get('season_covers_synced'):
+            media.sync_season_covers(emby,parent['Id'],identity)
+            ctx['season_covers_synced']=True
         if not ctx.get('mapping_refreshed'):
             # STRM probing can precede its Emby ID mapping. Refresh only mapped
             # items once after committing the mapping, then await recognition.

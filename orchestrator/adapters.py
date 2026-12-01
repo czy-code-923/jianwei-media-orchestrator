@@ -369,7 +369,8 @@ class QBittorrent(Adapter):
 
 class Emby(Adapter):
     def api(self, method, path, **kwargs):
-        return self.request(method,path,headers={'X-Emby-Token':self.secret.get('token','')},**kwargs)
+        headers=kwargs.pop('headers',{})|{'X-Emby-Token':self.secret.get('token','')}
+        return self.request(method,path,headers=headers,**kwargs)
 
     def test(self):
         r = self.api('GET','/System/Info').json()

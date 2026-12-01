@@ -325,6 +325,8 @@ def rescrape(body:Rescrape):
             client=adapter(rows_emby[0]);client.changed([p.replace(str(config.ROOT/'library'),'/media/jianwei') for p in changed])
             for rid in {r['emby_item_id'] for r in rows if r['emby_item_id']}:
                 client.api('POST','/Items/'+rid+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'FullRefresh','ImageRefreshMode':'Default','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
+            if body.identity.get('media_type')=='tv':
+                for series in client.find(body.identity|{'episode':None}):media.sync_season_covers(client,series['Id'],body.identity,force=body.force)
     return {'ok':True,'title':data['_title'],'organized_files':len(changed)}
 
 class Subscription(Job):

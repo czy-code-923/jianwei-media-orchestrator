@@ -201,3 +201,28 @@ def test_season_poster_is_persisted_with_specific_library_mapping(tmp_path):
     target=Path(paths[0]);assert 'catalog/chinese_tv' in target.as_posix() and target.parent.name=='Season 01'
     assert (target.parent/'poster.jpg').read_bytes()==b'season-cover'
     with db.tx() as c:assert c.execute('SELECT labels FROM resources WHERE id=%s',(rid,)).fetchone()['labels']['library_path']==str(target)
+
+
+def test_virtual_season_gets_saved_poster_uploaded(tmp_path):
+    ident={'source':'tmdb','media_id':1,'media_type':'tv','season':1}
+    root=config.ROOT/'metadata'/digest(media.asset_key(ident));root.mkdir(parents=True);(root/'season01-poster.jpg').write_bytes(b'season-cover')
+    calls=[]
+    class Emby:
+        def api(self,method,path,**kw):
+            calls.append((method,path,kw))
+            class Response:
+                def json(self):return {'Items':[{'Id':'season','IndexNumber':1,'ImageTags':{}}]}
+            return Response()
+    assert media.sync_season_covers(Emby(),'series',ident)==1
+    assert calls[-1][1]=='/Items/season/Images/Primary' and calls[-1][2]['content']==b'c2Vhc29uLWNvdmVy'
+
+
+def test_existing_library_notification_uses_real_size_and_cached_identity():
+    from orchestrator import notifications
+    ident={'source':'tmdb','media_id':1,'media_type':'movie'}
+    job=workflow.create_job('fixture',ident|{'season':0})
+    with db.tx() as c:
+        c.execute("INSERT INTO resources(id,asset_key,path,size,identity,emby_item_id,verified_at) VALUES(%s,'test','/drive/fixture.mkv',12345,%s,'native',now())",(uuid.uuid4(),Jsonb(ident)))
+        notifications.enqueue(c,job|{'context':{'emby_id':'native'}},force=True)
+        payload=c.execute('SELECT payload FROM notification_outbox').fetchone()['payload']
+        assert payload['size']==12345 and payload['identity']==ident

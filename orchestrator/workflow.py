@@ -72,6 +72,7 @@ def transition(job, state, progress, context=None, wait=1):
         if state=='completed':
             from . import notifications
             notifications.enqueue(c,job)
+            c.execute("UPDATE feed_entries SET state='completed',error='' WHERE job_id=%s",(job['id'],))
         db.audit('task',LABEL.get(state,state),job['id'],{'state':state,'progress':progress},conn=c)
 
 def claim(owner,manual_only=False):

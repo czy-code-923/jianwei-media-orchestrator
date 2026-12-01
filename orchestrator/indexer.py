@@ -153,6 +153,8 @@ def main():
                 background('library-folders',libraries.sync_one)
             from . import resource_delete
             background('resource-delete',resource_delete.one)
+            from . import mappings
+            background('mapping-check',mappings.one)
             tasks.append(notifications.one)
             if not paused and time.time()-last_hot>=60:
                 last_hot=time.time();tasks.append(replicas.plan_hot)

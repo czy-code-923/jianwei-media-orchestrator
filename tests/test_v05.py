@@ -125,3 +125,23 @@ def test_delete_one_replica_keeps_primary_mapping_and_shared_art(monkeypatch):
     assert resource_delete.one()
     with db.tx() as c:assert c.execute('SELECT id FROM resources').fetchone()['id']==a
     assert mapping.is_file() and directory.is_dir()
+
+
+def test_native_mapping_repair_updates_equivalent_copies_without_identity_drift():
+    from orchestrator import mappings
+    cid=account();rid=uuid.uuid4();ident={'source':'tmdb','media_id':1,'media_type':'tv','season':1,'episode':2}
+    with db.tx() as c:
+        c.execute("INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,emby_item_id,emby_source_id) VALUES(%s,'one',%s,'/drive/S01E02.mkv',10,%s,%s,'old','version-old')",(rid,cid,Jsonb(ident),Jsonb({'library_path':'/data/library/show/Season 01/S01E02.strm'})))
+        row=c.execute('SELECT * FROM resources WHERE id=%s',(rid,)).fetchone()
+    class Emby:
+        def api(self,*a,**kw):
+            class Response:
+                def json(self):return {'Items':[]}
+            return Response()
+        def find(self,identity):
+            assert identity==ident
+            return [{'Id':'new','Path':'/media/jianwei/show/Season 01/S01E02.strm','MediaSources':[{'Id':'version-new','Path':'http://local/'+str(rid)}]}]
+    assert mappings.repair(row,Emby())
+    with db.tx() as c:
+        result=c.execute('SELECT * FROM resources WHERE id=%s',(rid,)).fetchone()
+        assert result['emby_item_id']=='new' and result['emby_source_id']=='version-new' and result['identity']==ident

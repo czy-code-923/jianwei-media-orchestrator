@@ -150,6 +150,8 @@ def sync_one():
     from .adapters import OpenList
     from .security import safe_name
     rows=db.connectors('emby')
+    with db.tx() as c:
+        if c.execute("SELECT 1 FROM jobs WHERE state IN ('uploading','verifying','importing') AND NOT cancel_requested LIMIT 1").fetchone():return False
     if not rows:return False
     if time.time()-db.setting('library_catalog_checked',0)>900:
         raw=adapter(rows[0]).api('GET','/Library/VirtualFolders').json()

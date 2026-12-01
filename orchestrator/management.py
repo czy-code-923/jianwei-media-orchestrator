@@ -263,7 +263,11 @@ def install(app,admin):
         if not resource['connector_id']:raise HTTPException(400,'本地文件请使用导入本地资源')
         if job['state'] not in ('searching','blocked','failed'):return {'ok':True,'id':str(job['id']),'message':'该资源已在处理队列中'}
         entry=workflow.resource_entry(resource);entry['name']=media.entry_name(entry['name'],identity,Path(resource['path']).stem)
-        with db.tx() as c:c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',cancel_requested=false,next_run=now() WHERE id=%s",(Jsonb({'files':[entry],'manual_attached':True,'manual_run':True}),job['id']))
+        with db.tx() as c:
+            c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',cancel_requested=false,next_run=now() WHERE id=%s",(Jsonb({'files':[entry],'manual_attached':True,'manual_run':True}),job['id']))
+            for feed_entry in c.execute("SELECT id,secret FROM feed_entries WHERE state IN ('transferred','review') LIMIT 1000").fetchall():
+                saved=unseal(feed_entry['secret'])
+                if saved.get('remote_path')==resource['path'] and saved.get('account')==str(resource['connector_id']):c.execute("UPDATE feed_entries SET job_id=%s,state='importing',identity=%s WHERE id=%s",(job['id'],Jsonb(identity),feed_entry['id']))
         return {'ok':True,'id':str(job['id']),'message':'已加入校验、刮削与入库队列'}
 
     @app.post('/api/jobs/{jid}/execute',dependencies=[Depends(admin)])

@@ -45,7 +45,8 @@ def match(feed,title):
             for key in ('episode','episode_start','episode_end'):identity.pop(key,None)
             identity|={'season':ep[0],'episode':ep[1]}
         matched.append(identity)
-    return matched[0] if len(matched)==1 else {}
+    unique={media.asset_key(x):x for x in matched}
+    return next(iter(unique.values())) if len(unique)==1 else {}
 
 def same_identity(a,b):return media.asset_key(a)==media.asset_key(b)
 

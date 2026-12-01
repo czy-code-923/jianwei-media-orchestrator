@@ -41,7 +41,7 @@ window.JWExtra=(()=>{
    if(qrTimer)clearInterval(qrTimer);qrTimer=setInterval(()=>{if(!document.querySelector('#dialog').open){clearInterval(qrTimer);return}action('cloud-qr-check','',H).catch(e=>{document.querySelector('#qr-stage').textContent=e.message;clearInterval(qrTimer)})},5000);return;
   }
   if(a==='cloud-qr-check'){
-   const result=await H.api('cloud/auth/115/'+qrSession+'/check','POST',{});document.querySelector('#qr-stage').textContent=result.message||result.state;qrReady=result.state==='ready';if(['ready','expired','cancelled','authorization_required','verification'].includes(result.state))clearInterval(qrTimer);return;
+   const result=await H.api('cloud/auth/'+qrSession+'/check','POST',{});document.querySelector('#qr-stage').textContent=result.message||result.state;qrReady=result.state==='ready';if(['ready','expired','cancelled','authorization_required','verification'].includes(result.state))clearInterval(qrTimer);return;
   }
   if(a==='notification-bot'){const result=await H.api('notifications/configure-bot','POST',{});H.toast('机器人资料已配置：@'+result.username);return}
   if(a==='notification-example'){

@@ -125,7 +125,7 @@ def test_qr_confirmation_persists_ready_without_returning_auth_token(monkeypatch
     with TestClient(app) as client:
         headers={'X-JW-Intent':'admin'}
         client.post('/api/login',headers=headers,json={'username':'admin','password':(config.ROOT/'initial-admin.txt').read_text().strip()})
-        response=client.post('/api/cloud/auth/115/'+str(sid)+'/check',headers=headers,json={})
+        response=client.post('/api/cloud/auth/'+str(sid)+'/check',headers=headers,json={})
         assert response.status_code==200 and response.json()['state']=='ready'
         assert 'private-qr-uid' not in response.text
         assert client.post('/api/cloud/auth/115/'+str(sid)+'/check',headers=headers,json={}).json()['state']=='ready'

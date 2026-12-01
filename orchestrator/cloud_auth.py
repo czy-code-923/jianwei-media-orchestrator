@@ -39,6 +39,7 @@ def install(app,admin):
         return {'id':str(session),'image':'data:image/png;base64,'+base64.b64encode(response.content).decode(),'expires_in':300,'state':'waiting'}
 
     @app.post('/api/cloud/auth/115/{sid}/check',dependencies=[Depends(admin)])
+    @app.post('/api/cloud/auth/{sid}/check',dependencies=[Depends(admin)])
     def check(sid:uuid.UUID):
         key='cloud_auth:'+str(sid)
         with db.tx() as c:

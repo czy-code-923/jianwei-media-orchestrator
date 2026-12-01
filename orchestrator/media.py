@@ -241,7 +241,10 @@ def cleanup(job, source, remote, resource_id, adapter):
     p=local_path(source,[config.ROOT/'staging'])
     info=p.stat()
     if job['policy'].get('retain_seeding',True) and job['context'].get('seeding'):
-        return 'retained_seeding'
+        copy=next((f for f in job['context'].get('files',[]) if f.get('staging')==str(p) and f.get('source')),None)
+        if not copy:return 'retained_seeding'
+        original=local_path(copy['source'],[config.ROOT/'downloads',config.ROOT/'staging'])
+        if os.path.samefile(original,p) or original.stat().st_size!=info.st_size:return 'retained_seeding'
     if info.st_nlink!=1:
         return 'retained_hardlink'
     if time.time()-info.st_mtime<30:

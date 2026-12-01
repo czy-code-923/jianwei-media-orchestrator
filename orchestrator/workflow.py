@@ -314,7 +314,7 @@ def step(job):
             for f in ctx['files']:
                 if f.get('staging') and Path(f['staging']).exists():
                     row=next(x for x in db.connectors('openlist') if str(x['id'])==f['connector_id'])
-                    media.cleanup(job,f['staging'],f['path'],f['id'],OpenList(row))
+                    f['cleanup_result']=media.cleanup(job,f['staging'],f['path'],f['id'],OpenList(row))
         transition(job,'completed',100,ctx)
 
 def select_files(files,identity,expected,quality):

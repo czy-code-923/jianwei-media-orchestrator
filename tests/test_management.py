@@ -244,3 +244,21 @@ def test_correcting_identity_does_not_reuse_stale_emby_mapping():
             row=c.execute('SELECT * FROM resources WHERE id=%s',(rid,)).fetchone()
             assert row['identity']==new and row['emby_item_id']=='' and row['verified_at'] is None
             assert row['labels']['previous_identity']==old and row['labels']['previous_emby_item_id']=='13'
+
+def test_seeding_source_retention_does_not_keep_verified_independent_staging(tmp_path):
+    from orchestrator import workflow,config
+    from orchestrator.security import digest
+    import os
+    identity={'source':'tmdb','media_id':123,'media_type':'movie'}
+    job=workflow.create_job('fixture',identity,{'retain_seeding':True})
+    source=tmp_path/'downloads'/'source.mp4';source.write_bytes(b'verified-source')
+    staging=tmp_path/'staging'/'copy.mp4';staging.write_bytes(source.read_bytes())
+    os.utime(staging,(time.time()-60,time.time()-60))
+    rid=workflow.save_resource(job,None,str(staging),staging.stat().st_size)
+    metadata=tmp_path/'metadata'/digest(media.asset_key(identity))/'metadata.json';metadata.parent.mkdir(parents=True);metadata.write_text('{}')
+    job['context']={'seeding':True,'files':[{'source':str(source),'staging':str(staging)}]}
+    class Drive:
+        def stat(self,path):return {'size':source.stat().st_size,'is_dir':False}
+    assert media.cleanup(job,str(staging),'/cloud/copy.mp4',rid,Drive())=='deleted'
+    assert source.is_file() and not staging.exists()
+    with db.tx() as c:assert c.execute('SELECT state FROM cleanup_receipts WHERE job_id=%s',(job['id'],)).fetchone()['state']=='deleted'

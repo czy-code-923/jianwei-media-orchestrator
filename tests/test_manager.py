@@ -6,6 +6,37 @@ import tarfile
 from pathlib import Path
 import pytest
 
+def test_backup_covers_shared_strm_tree_but_rejects_unrelated_and_symlink_paths(tmp_path,monkeypatch):
+    pytest.importorskip('fcntl')
+    spec=importlib.util.spec_from_file_location('manager_backup_test',Path(__file__).parents[1]/'scripts/manager.py')
+    manager=importlib.util.module_from_spec(spec);spec.loader.exec_module(manager)
+    root=tmp_path/'manager';legacy=tmp_path/'legacy';state=root/'runtime/host'
+    state.mkdir(parents=True)
+    monkeypatch.setattr(manager,'ROOT',root);monkeypatch.setattr(manager,'LEGACY',legacy);monkeypatch.setattr(manager,'STATE',state)
+    library=legacy/'runtime/media/jianwei';library.mkdir(parents=True)
+    for name in ['episode.strm','episode.nfo','poster.jpg','source.mkv']:(library/name).write_text('fixture')
+    (root/'VERSION').write_text('test');(state/'backup.agekey').write_text('test identity')
+    (root/'.env').write_text('JW_LIBRARY='+str(library)+'\n')
+    monkeypatch.setattr(manager,'dc',lambda *args:b'-- disposable SQL')
+    archives=[]
+    def run(args,**kwargs):
+        if args[0]=='age-keygen':return b'age1fixture'
+        assert args[0]=='age'
+        with tarfile.open(args[-1]) as archive:archives.append(archive.getnames())
+        Path(args[args.index('-o')+1]).write_bytes(b'encrypted fixture')
+        return b''
+    monkeypatch.setattr(manager,'run',run)
+    result=manager.backup()
+    assert (root/'backups'/result['file']).exists()
+    assert {'database.sql','library/episode.strm','library/episode.nfo','library/poster.jpg','backup-manifest.json'}<=set(archives[0])
+    assert 'library/source.mkv' not in archives[0]
+    for invalid in [legacy/'runtime/media',tmp_path/'unrelated']:
+        (root/'.env').write_text('JW_LIBRARY='+str(invalid)+'\n')
+        with pytest.raises(ValueError):manager.backup()
+    alias=root/'alias';alias.symlink_to(library,target_is_directory=True)
+    (root/'.env').write_text('JW_LIBRARY='+str(alias)+'\n')
+    with pytest.raises(ValueError):manager.backup()
+
 def test_certificate_renew_keeps_private_entrance_closed_and_delete_requires_domain(tmp_path,monkeypatch):
     pytest.importorskip('fcntl')
     spec=importlib.util.spec_from_file_location('manager_cert_under_test',Path(__file__).parents[1]/'scripts/manager.py')

@@ -7,6 +7,7 @@ STATE=ROOT/'runtime/host'
 SOCKET=pathlib.Path('/run/jianwei/control.sock')
 REPO='czy-code-923/jianwei-media-orchestrator'
 lock=threading.Lock()
+HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh')
 
 def run(args,timeout=600,input=None):
     r=subprocess.run(args,cwd=ROOT,capture_output=True,input=input,timeout=timeout)
@@ -58,7 +59,12 @@ def backup():
                 if p.exists():a.add(p,arcname=name)
             library=pathlib.Path(environ().get('JW_LIBRARY',str(ROOT/'runtime/library')))
             if not library.is_absolute():library=ROOT/library
-            if library.is_symlink() or not library.resolve().is_relative_to(ROOT.resolve()):raise ValueError('Library backup path must stay inside installation root')
+            # Existing installs deliberately share this exact STRM tree with
+            # Emby. Permit that tree, never the legacy runtime or media parent.
+            legacy_library=LEGACY/'runtime/media/jianwei'
+            inside_root=library.resolve().is_relative_to(ROOT.resolve()) and library.resolve()!=ROOT.resolve()
+            shared_library=library.absolute()==legacy_library.absolute() and library.resolve()==legacy_library.absolute()
+            if library.is_symlink() or not (inside_root or shared_library):raise ValueError('Library backup path is outside approved media roots')
             for p in sorted(library.rglob('*')) if library.exists() else []:
                 if p.is_symlink():raise ValueError('Library backup rejects symlinks')
                 if p.is_file() and p.suffix.lower() in ('.strm','.nfo','.jpg','.jpeg','.png','.json'):
@@ -80,7 +86,7 @@ def health():
 def rollback():
     previous=read('previous.json')
     if not previous:raise ValueError('没有可回滚版本')
-    for name in ['compose.yaml','VERSION','scripts/manager.py']:
+    for name in HOST_FILES:
         source=STATE/'previous-source'/name
         if source.exists():shutil.copyfile(source,ROOT/name)
     saveenv(previous['env']);dc('up','-d','--no-deps','openlist','api','worker','scheduler');health()
@@ -114,7 +120,8 @@ def upgrade(body):
         # The verified source is retained for audit; host scripts and compose are
         # updated from the same release and restored together on failure.
         previous_source=STATE/'previous-source';previous_source.mkdir(exist_ok=True)
-        for source_name in ['compose.yaml','VERSION','scripts/manager.py']:
+        for source_name in HOST_FILES:
+            if not (ROOT/source_name).exists():continue
             target=previous_source/source_name;target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(ROOT/source_name,target)
         backup_info=backup();old=environ();oldversion=(ROOT/'VERSION').read_text().strip()
@@ -122,8 +129,8 @@ def upgrade(body):
         run(['docker','load','-i',str(temp/name)])
         image=run(['docker','image','inspect','jianwei-media:'+version,'--format','{{.Id}}']).decode().strip()
         try:
-            for name in ['compose.yaml','VERSION','scripts/manager.py']:
-                shutil.copyfile(tree/name,ROOT/name)
+            for name in HOST_FILES:
+                if (tree/name).exists():shutil.copyfile(tree/name,ROOT/name)
             transfer_directory()
             saveenv(old|{'JW_IMAGE':image});dc('up','-d','--no-deps','openlist','api','worker','scheduler');health()
             releases=ROOT/'releases';releases.mkdir(exist_ok=True)

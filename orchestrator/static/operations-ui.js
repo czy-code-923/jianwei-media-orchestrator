@@ -2,7 +2,7 @@
 window.JWExtra=(()=>{
  let H,accounts=[],resources=[],jobs=[],library=[],filter='pending',category='',trash=false;
  const pages=new Set(['resources','downloaders','libraries']);
- const actions=new Set(['library-covers','resource-delete','library-sync','resource-filter','resource-selected','resource-all','resource-scan','resource-location','resource-relocate','job-attention','library-provision','torrent-stop','torrent-start','torrent-delete','pt-settings','connector-delete','feed-delete','certificate-delete','add-115-qr','cloud-qr-start','cloud-qr-check','notification-bot','notification-example','provider-auth','provider-start','provider-status']);
+ const actions=new Set(['library-covers','library-order','resource-delete','library-sync','resource-filter','resource-selected','resource-all','resource-scan','resource-location','resource-relocate','job-attention','library-provision','torrent-stop','torrent-start','torrent-delete','pt-settings','connector-delete','feed-delete','certificate-delete','add-115-qr','cloud-qr-start','cloud-qr-check','notification-bot','notification-example','provider-auth','provider-start','provider-status']);
  let qrSession='',qrReady=false,qrTimer;
  const btn=(a,id,text,cls='')=>`<button class="${cls}" data-action="${a}" data-id="${H.esc(id||'')}">${text}</button>`;
  const size=v=>JWFeatures.size(v);

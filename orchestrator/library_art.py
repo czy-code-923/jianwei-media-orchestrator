@@ -82,14 +82,14 @@ def cover(key,portrait=False):
     raw=io.BytesIO();image.save(raw,'JPEG',quality=93);atomic_write(path,raw.getvalue());return path
 
 def apply(emby):
-    from . import libraries,artwork
+    from . import libraries,artwork,library_collage
     existing=emby.api('GET','/Library/VirtualFolders').json();updated=[]
     for key,name,_ in libraries.CATALOG:
         matches=[x for x in existing if x.get('Name')==name or '/media/jianwei/catalog/'+key in x.get('Locations',[])]
         for row in matches:
             item=row.get('ItemId')
             if not item:continue
-            path=cover(key);artwork.sync_item(emby,item,{'Primary':path,'Thumb':path,'Backdrop':path},force=True)
+            path=library_collage.cover(key);artwork.sync_item(emby,item,{'Primary':path,'Thumb':path,'Backdrop':path},force=True)
             updated.append({'name':name,'id':item,'path':str(path)})
-    db.audit('library_artwork','已设置独立类别封面；不使用现有影片拼图，后续资源变化不自动替换',details={'count':len(updated)})
+    db.audit('library_artwork','已设置固定精选海报的彩色分类封面；独立于当前入库资源，后续资源变化不自动替换',details={'count':len(updated)})
     return {'ok':True,'items':updated}

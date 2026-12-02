@@ -30,7 +30,7 @@ window.JWExtra=(()=>{
   }
  }
  async function action(a,id,helpers){H=helpers;
-  if(a==='library-covers')return H.modal('更新全部媒体库分类封面','<p>使用见微统一的原创线条插画与中文分类排版，独立于当前资源。覆盖分类媒体库的总览图片；影片、剧集和单集海报分别保留。</p>',async()=>H.api('libraries/covers','POST',{}));
+  if(a==='library-covers')return H.modal('更新全部媒体库分类封面','<p>使用见微统一的彩色精选影视海报拼版与中文分类排版，独立于当前资源。覆盖分类媒体库的总览图片；影片、剧集和单集海报分别保留。</p>',async()=>H.api('libraries/covers','POST',{}));
   if(a==='library-sync')return H.api('libraries/sync','POST',{});
   if(a==='resource-delete'){
    const row=resources.find(x=>x.id===id),name=row.path.split('/').pop();

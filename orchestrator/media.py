@@ -117,7 +117,7 @@ class TMDB(Adapter):
 
     def metadata(self, identity):
         kind='movie' if identity['media_type']=='movie' else 'tv'
-        data=self.get(kind+'/'+str(identity['media_id']))
+        data=self.get(kind+'/'+str(identity['media_id']),append_to_response='external_ids')
         english=self.get(kind+'/'+str(identity['media_id']),language='en-US')
         data['_aliases']=list(dict.fromkeys(x for x in (english.get('title'),english.get('name'),english.get('original_title'),english.get('original_name')) if x))
         if kind=='tv':
@@ -136,10 +136,11 @@ class TVDB(Adapter):
             raise UpstreamError('TVDB 授权失败',permanent=True)
         kind='movies' if identity['media_type']=='movie' else 'series'
         data=self.json('GET','/v4/'+kind+'/'+str(identity['media_id'])+'/extended',headers={'Authorization':'Bearer '+token}).get('data',{})
-        return {'title':data.get('name'),'overview':data.get('overview'),'id':identity['media_id'],'_provider':'tvdb','_raw':data}
+        return {'title':data.get('name'),'overview':data.get('overview'),'id':identity['media_id'],'_provider':'tvdb','_poster_url':data.get('image',''),'_raw':data}
 
     def test(self):
-        self.json('POST','/v4/login',json={'apikey':self.secret.get('token',''),'pin':self.secret.get('pin','')})
+        result=self.json('POST','/v4/login',json={'apikey':self.secret.get('token',''),'pin':self.secret.get('pin','')})
+        if not (result.get('data') or {}).get('token'):raise UpstreamError('TVDB 未返回有效授权，请检查项目密钥与 PIN',permanent=True)
         return {'ok':True,'language':'zho'}
 
 @contextmanager
@@ -176,6 +177,10 @@ def _metadata(identity, title, force=False):
     current=directory/'metadata.json'
     if current.exists() and not force:
         cached=json.loads(current.read_text(encoding='utf-8'))
+        if cached.get('_identity',{}).get('metadata_links',{})!=identity.get('metadata_links',{}):
+            from .providers import supplement
+            cached=supplement(cached,identity);cached['_identity']=identity
+            atomic_write(current,json.dumps(cached,ensure_ascii=False,indent=2).encode())
         if identity.get('source','tmdb')=='tmdb' and '_aliases' not in cached:
             rows=db.connectors('tmdb')
             if rows:
@@ -198,36 +203,16 @@ def _metadata(identity, title, force=False):
         data=provider.metadata(identity)
     if not data.get('id'):
         raise UpstreamError('资料源未核实媒体身份',permanent=True)
+    from .providers import supplement
+    data=supplement(data,identity)
     data['_identity']=identity
     data['_title']=data.get('title') or data.get('name') or title
     if current.exists():
         snapshot_metadata(directory)
     atomic_write(current,json.dumps(data,ensure_ascii=False,indent=2).encode())
-    # 海报独立于视频生命周期；下载失败保留元数据，允许后续重刮。
-    if data.get('poster_path'):
-        from .security import endpoint
-        url='https://image.tmdb.org/t/p/w780'+data['poster_path']
-        endpoint(url,hosts={'image.tmdb.org'})
-        with httpx.Client(timeout=30,follow_redirects=False) as client:
-            with client.stream('GET',url) as r:
-                r.raise_for_status()
-                raw=bytearray()
-                for chunk in r.iter_bytes():
-                    raw.extend(chunk)
-                    if len(raw)>8*1024*1024:
-                        raise UpstreamError('海报大小超出限制')
-                atomic_write(directory/'poster.jpg',raw)
-    for season in ([data['_season']] if data.get('_season') else data.get('_seasons',[])):
-        if season.get('poster_path'):
-            poster=season['poster_path']
-            if not re.fullmatch(r'/[A-Za-z0-9_-]+\.(jpg|png)',poster):continue
-            with httpx.Client(timeout=30,follow_redirects=False,trust_env=False) as client:
-                with client.stream('GET','https://image.tmdb.org/t/p/w780'+poster) as response:
-                    response.raise_for_status();raw=bytearray()
-                    for chunk in response.iter_bytes():
-                        raw.extend(chunk)
-                        if len(raw)>8*1024*1024:raise UpstreamError('季海报超出容量限制')
-                    atomic_write(directory/('season%02d-poster.jpg'%int(season['season_number'])),raw)
+    from . import artwork
+    artwork.prepare(data,identity)
+
     return data
 
 def expected_episodes(meta, identity):
@@ -314,6 +299,11 @@ def organize(job, files, meta):
                 raise UpstreamError('剧集文件没有明确的季集标记，需人工整理',permanent=True)
         season_dir=base/('Season %02d'%ep[0]) if identity['media_type']=='tv' else base
         target=base/filename if (base/filename).exists() or (base/filename).with_suffix('.strm').exists() else season_dir/filename
+        with db.tx() as c:saved=c.execute('SELECT labels FROM resources WHERE id=%s',(entry['id'],)).fetchone()
+        existing=(saved or {}).get('labels',{}).get('library_path')
+        if existing and Path(existing).is_relative_to(base):
+            existing=local_path(existing,[config.ROOT/'library'],exists=False)
+            target=existing
         if entry.get('connector_id'):
             target=target.with_suffix('.strm')
             if target.is_file() and entry['id'] not in target.read_text(encoding='utf-8'):
@@ -334,9 +324,20 @@ def organize(job, files, meta):
             if source!=target and not target.exists():
                 os.link(source,target)  # 保种源保留；上传后删除只针对独立暂存副本。
         atomic_write(target.with_suffix('.nfo'),nfo(meta,identity,filename if identity['media_type']=='tv' else None,int(entry.get('size',0))))
+        from . import artwork
+        art_identity=dict(identity)
+        if identity['media_type']=='tv':
+            for key in ('episode_start','episode_end'):art_identity.pop(key,None)
+            art_identity.update(season=ep[0],episode=ep[1])
+        art=artwork.prepare(meta,art_identity,entry)
+        if identity['media_type']=='tv':
+            still=art/('S%02dE%04d.jpg'%ep)
+            if still.is_file():atomic_write(target.with_name(target.stem+'-thumb.jpg'),still.read_bytes())
+        backdrop=art/'backdrop.jpg'
+        if backdrop.is_file():atomic_write(base/'backdrop.jpg',backdrop.read_bytes());atomic_write(base/'thumb.jpg',backdrop.read_bytes())
         paths.append(str(target))
         with db.tx() as c:
-            c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(__import__('psycopg.types.json',fromlist=['Jsonb']).Jsonb({'library_path':str(target),'metadata_path':str(config.ROOT/'metadata'/digest(asset_key(identity))),'category':libraries.classify(identity,meta)}),entry['id']))
+            c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(__import__('psycopg.types.json',fromlist=['Jsonb']).Jsonb({'library_path':str(target),'metadata_path':str(art),'category':libraries.classify(identity,meta)}),entry['id']))
     atomic_write(base/('album.nfo' if identity['media_type']=='music' else 'movie.nfo' if identity['media_type']=='movie' else 'tvshow.nfo'),nfo(meta,identity,size=sum(int(f['size']) for f in files) if identity['media_type']=='movie' else 0))
     poster=config.ROOT/'metadata'/digest(asset_key(identity))/'poster.jpg'
     if poster.exists():

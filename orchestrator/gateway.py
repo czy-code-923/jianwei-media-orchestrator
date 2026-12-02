@@ -85,7 +85,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
                 return unseal(cached['ciphertext'])['url']
             connector={'id':r['connector_id'],'kind':'openlist','config':r['config'],'secret':r['secret']}
             try:
-                target=OpenList(connector).link(r['path'],ua)
+                target=OpenList(connector).link(r['path'],ua,priority=enforce)
                 endpoint(target)
                 # 仅探测一个字节；流式关闭避免不支持 Range 的服务把整片拉回 VPS。
                 with httpx.Client(timeout=12,follow_redirects=False,trust_env=False) as client:

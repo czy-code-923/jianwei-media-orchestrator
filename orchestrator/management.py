@@ -80,6 +80,8 @@ class GatewaySettings(BaseModel):
     max_starts:int=Field(default=10,ge=1,le=1000)
     weight:float=Field(default=1,ge=.1,le=100)
     link_ttl:int=Field(default=30,ge=5,le=90)
+    interval_seconds:int|None=Field(default=None,ge=1,le=3600)
+    concurrency:int|None=Field(default=None,ge=1,le=8)
 
 def content_search(body):
     meta=media.metadata(body.identity,body.title)
@@ -213,8 +215,15 @@ def install(app,admin):
     def search_resources(body:Search):return content_search(body)
 
     @app.get('/api/search/metadata',dependencies=[Depends(admin)])
-    def search_metadata(q:str='',kind:str='tv'):
-        if len(q)<2 or len(q)>100 or kind not in ('tv','movie','animation','anime','documentary','variety','music'):raise HTTPException(400,'请输入片名并选择类型')
+    def search_metadata(q:str='',kind:str='tv',source:str='tmdb'):
+        if len(q)<2 or len(q)>100 or kind not in ('tv','movie','animation','anime','documentary','variety','music','book','novel'):raise HTTPException(400,'请输入片名并选择类型')
+        from . import providers
+        if kind in ('book','novel') and source=='tmdb':source='openlibrary'
+        if source in providers.REGISTRY:
+            rows=db.connectors(source)
+            if not rows:raise HTTPException(409,'请在刮削资料源启用 '+source)
+            return {'items':providers.REGISTRY[source](rows[0]).search(q,kind),'source':source}
+        if source!='tmdb':raise HTTPException(400,'请选择已支持的检索资料源')
         if kind=='music':
             from . import music
             return {'items':music.search(q)}
@@ -222,7 +231,19 @@ def install(app,admin):
         rows=db.connectors('tmdb')
         if not rows:raise HTTPException(409,'请先配置 TMDB')
         data=media.TMDB(rows[0]).get('search/'+search_kind,query=q,include_adult='false')
-        return {'items':[{k:x.get(k) for k in ('id','name','title','overview','poster_path','first_air_date','release_date')} for x in data.get('results',[])[:20]]}
+        return {'items':[{k:x.get(k) for k in ('id','name','title','overview','poster_path','first_air_date','release_date')}|{'source':'tmdb','canonical':True} for x in data.get('results',[])[:20]]}
+
+    @app.get('/api/metadata/providers',dependencies=[Depends(admin)])
+    def metadata_providers():
+        from .providers import CATALOG
+        rows=db.connectors(enabled=False)
+        return {'items':[dict(kind=kind,**data,connections=[{'id':r['id'],'name':r['name'],'enabled':r['enabled'],'health':r['health'],'configured':bool(r['secret']) or kind in ('bangumi','tvmaze','openlibrary','musicbrainz')} for r in rows if r['kind']==kind]) for kind,data in CATALOG.items()], 'fallback':['TMDB 对应图片角色','手工绑定的辅助资料源','限量提取真实首帧','横竖版备用图；清晰标明非原始剧照']}
+
+    @app.post('/api/metadata/providers/enable-public',dependencies=[Depends(admin)])
+    def enable_public_metadata():
+        from .providers import public_defaults
+        public_defaults();db.audit('metadata_config','已启用公开 Bangumi、TVmaze 与 Open Library；无需登录凭据')
+        return {'ok':True}
 
     @app.post('/api/search/execute',dependencies=[Depends(admin)])
     def search_execute(body:Execute):
@@ -324,7 +345,7 @@ def install(app,admin):
             c.execute('DELETE FROM outbox WHERE job_id=%s',(jid,))
             c.execute('DELETE FROM cleanup_receipts WHERE job_id=%s',(jid,))
             c.execute('DELETE FROM notification_outbox WHERE job_id=%s',(jid,))
-            c.execute('UPDATE requests SET job_id=NULL WHERE job_id=%s',(jid,))
+            c.execute('UPDATE requests SET job_id=NULL,job_record_state=%s,job_record_id=%s WHERE job_id=%s',(job['state'],jid,jid))
             c.execute('UPDATE feed_entries SET job_id=NULL WHERE job_id=%s',(jid,))
             c.execute('DELETE FROM jobs WHERE id=%s',(jid,))
             db.audit('record_purge','已永久清理归档任务的队列记录；媒体文件、资源映射与元数据保留',jid,conn=c)
@@ -335,12 +356,16 @@ def install(app,admin):
         with db.tx() as c:
             leases=c.execute("SELECT connector_id,item_id,state,count(*) AS viewers,max(expires_at) AS expires_at FROM playback_leases WHERE expires_at>now() GROUP BY connector_id,item_id,state").fetchall()
             hot=c.execute("SELECT item_id,count(DISTINCT viewer) AS viewers FROM playback_leases WHERE expires_at>now() AND state='playing' GROUP BY item_id ORDER BY viewers DESC LIMIT 20").fetchall()
-        return {'leases':leases,'hot':hot,'settings':db.setting('gateway_policy',{'overflow':'retry','retry_after':10,'hot_threshold':3,'max_replicas':3,'auto_replicate':False})}
+        from .scheduling import PROFILES,profile
+        return {'leases':leases,'hot':hot,'profiles':[profile(k) for k in PROFILES],'settings':db.setting('gateway_policy',{'overflow':'retry','retry_after':10,'hot_threshold':3,'max_replicas':3,'auto_replicate':False})}
 
     @app.put('/api/gateway/accounts/{cid}',dependencies=[Depends(admin)])
     def gateway_account(cid:uuid.UUID,body:GatewaySettings):
         cfg={'play_max_concurrent':body.max_concurrent,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
+        for key in ('interval_seconds','concurrency'):
+            if getattr(body,key) is not None:cfg[key]=getattr(body,key)
         with db.tx() as c:
             if not c.execute("UPDATE connectors SET config=config||%s WHERE id=%s AND kind='openlist' RETURNING id",(Jsonb(cfg),cid)).fetchone():raise HTTPException(404,'网盘账号不存在')
+            c.execute('DELETE FROM link_cache WHERE connector_id=%s',(cid,))
             db.audit('gateway_config','已更新账号播放槽位、时间窗口与权重；不改变驱动接口并发',cid,conn=c)
         return {'ok':True}

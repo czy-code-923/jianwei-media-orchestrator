@@ -126,7 +126,8 @@ def save(body):
             existing_connector=c.execute("SELECT id,config,enabled FROM connectors WHERE kind='openlist' AND config->>'root'=%s",(mount,)).fetchone()
             cid=existing_connector['id'] if existing_connector else uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-openlist:'+mount)
             cfg=(existing_connector['config'] if existing_connector else {})|{'url':'http://openlist:5244','allow_private':True,'root':mount,'driver':driver,'provider_capabilities':drivers[driver]['config'],'managed_cloud':True,'setup_stage':'mounted','deleted':False}
-            cfg.setdefault('interval_seconds',5);cfg.setdefault('concurrency',1)
+            from .scheduling import defaults
+            cfg=defaults(cfg)
             cfg.setdefault('redirect_compatible',False)
             c.execute('INSERT INTO connectors(id,kind,name,enabled,config,secret) VALUES(%s,%s,%s,false,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,secret=excluded.secret,failures=0,circuit_until=NULL',(cid,'openlist',body.get('name') or mount,Jsonb(cfg),seal({'token':ctl.creds['token']})))
             db.audit('cloud_config','网盘账号已保存；连接测试通过后启用索引',cid,conn=c)

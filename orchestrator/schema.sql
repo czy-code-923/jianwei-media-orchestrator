@@ -129,3 +129,8 @@ CREATE TABLE IF NOT EXISTS disk_reservations(job_id uuid PRIMARY KEY REFERENCES 
 CREATE TABLE IF NOT EXISTS source_search_cache(key text PRIMARY KEY,value text NOT NULL,expires_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS resource_deletions(id uuid PRIMARY KEY,resource_id uuid NOT NULL,secret text NOT NULL,state text NOT NULL DEFAULT 'pending',attempts integer NOT NULL DEFAULT 0,error text NOT NULL DEFAULT '',next_run timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS resource_suppressions(key text PRIMARY KEY,created_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS archived_at timestamptz;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS job_record_state text NOT NULL DEFAULT '';
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS job_record_id uuid;
+CREATE TABLE IF NOT EXISTS account_waiters(id uuid PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,expires_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS account_waiters_live ON account_waiters(connector_id,expires_at);

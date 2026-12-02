@@ -17,11 +17,19 @@ def ingest(item, c):
     active=item['status'] in ('accepted','downloading')
     job=None
     supported=item.get('source') in ('tmdb','tvdb') and item.get('metadata_confirmed')
+    purged=bool(previous and not previous['job_id'] and previous.get('job_record_state'))
+    if purged:
+        tracking=item.get('tracking',{})
+        explicit_retry=active and int(item['revision'])>previous['revision'] and not tracking.get('job_id')
+        if explicit_retry:
+            c.execute("UPDATE requests SET job_record_state='',job_record_id=NULL,archived_at=NULL WHERE require_key=%s",(key,))
+            purged=False
+        else:item=dict(item,dispatch_note='关联任务记录已删除；保留原执行结果，不会因同步自动重新下单')
     if active and not supported:
         item=dict(item,dispatch_note='请在原后台确认 TMDB / TVDB 编号后执行；当前请求保留，不会阻塞其他求片')
         if not previous or not previous['payload'].get('dispatch_note'):
             db.audit('metadata_pending',item['dispatch_note'],key,conn=c)
-    if active and supported:
+    if active and supported and not purged:
         identity={k:item[k] for k in ('source','media_id','media_type','season','year','episode','episode_start','episode_end') if k in item and item[k] not in (None,'',0)}
         if previous and previous['job_id']:
             job=c.execute('SELECT * FROM jobs WHERE id=%s',(previous['job_id'],)).fetchone()

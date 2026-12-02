@@ -363,6 +363,12 @@ def step(job):
             ctx['mapping_refreshed']=True
             transition(job,'importing',95,ctx,30)
             return
+        if not ctx.get('artwork_synced'):
+            from . import artwork
+            artwork.sync(emby,parent['Id'],identity,ctx['files'],meta)
+            ctx['artwork_synced']=True
+            transition(job,'importing',96,ctx,5)
+            return
         if identity['media_type']!='music':
             for f in ctx['files']:
                 if f['id'] in ctx.get('native_probed',[]):continue

@@ -83,6 +83,19 @@ CAPABILITIES = {
 
 @contextmanager
 def account_slot(row, scope='api'):
+    waiter=uuid.uuid4()
+    if scope=='link':
+        with db.tx() as c:
+            c.execute('DELETE FROM account_waiters WHERE expires_at<now()')
+            c.execute("INSERT INTO account_waiters VALUES(%s,%s,now()+interval '2 minutes')",(waiter,row['id']))
+    try:
+        with _account_slot(row,scope):yield
+    finally:
+        if scope=='link':
+            with db.tx() as c:c.execute('DELETE FROM account_waiters WHERE id=%s',(waiter,))
+
+@contextmanager
+def _account_slot(row, scope='api'):
     lease = uuid.uuid4()
     cfg = row['config']
     for trial in range(4):
@@ -94,11 +107,14 @@ def account_slot(row, scope='api'):
             flags = c.execute('SELECT extract(epoch FROM (%s-now())) AS delay, now()<%s AS open', (live['next_allowed'], live['circuit_until'])).fetchone()
             if flags['open']:
                 raise Deferred('账号正在熔断，等待恢复或重新测试', retry_after=120)
+            if scope!='link' and c.execute('SELECT 1 FROM account_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
+                raise Deferred('播放直链正在排队，后台扫描与传输稍后继续',retry_after=10)
             wait=max(0,float(flags['delay']))
             if wait>30:
                 raise Deferred('账号正在限速退避',retry_after=int(wait)+1)
             if wait<=0:
-                active = c.execute('SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND scope=%s AND expires_at>now()', (row['id'],scope)).fetchone()['n']
+                scopes=['upload'] if scope=='upload' else ['api','link']
+                active = c.execute('SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND scope=ANY(%s) AND expires_at>now()', (row['id'],scopes)).fetchone()['n']
                 limit=int(cfg.get('transfer_concurrency',1)) if scope=='upload' else int(cfg.get('concurrency',1))
                 if active >= limit:
                     raise Deferred('账号并发已满', retry_after=20)
@@ -142,10 +158,11 @@ class Adapter:
         self.host = urlsplit(self.base).hostname
 
     def request(self, method, path, **kwargs):
+        priority=kwargs.pop('playback_priority',False)
         url = path if path.startswith(('https://', 'http://')) else self.base + path
         endpoint(url, bool(self.cfg.get('allow_private')), {self.host})
         uploading=method.upper()=='PUT' and '/api/fs/put' in url
-        with account_slot(self.row,'upload' if uploading else 'api'), httpx.Client(timeout=httpx.Timeout(45, read=900,write=900 if uploading else 45), follow_redirects=False, trust_env=False) as client:
+        with account_slot(self.row,'upload' if uploading else 'link' if priority else 'api'), httpx.Client(timeout=httpx.Timeout(45, read=900 if uploading else 30,write=900 if uploading else 45), follow_redirects=False, trust_env=False) as client:
             try:
                 r = client.request(method, url, **kwargs)
             except httpx.HTTPError as e:
@@ -217,9 +234,9 @@ class OpenList(Adapter):
     def stat(self, path):
         return self.call('get', {'path': self.path(path), 'password': self.secret.get('path_password','')}) or {}
 
-    def link(self, path, ua):
+    def link(self, path, ua,priority=False):
         data = self.json('POST', '/api/fs/get', json={'path': self.path(path), 'password': self.secret.get('path_password','')},
-                         headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua})
+                         headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua},playback_priority=priority)
         if data.get('code') != 200:
             raise UpstreamError('无法取得网盘直链', int(data.get('code',500)))
         result = data.get('data') or {}

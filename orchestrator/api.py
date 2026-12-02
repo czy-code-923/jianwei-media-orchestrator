@@ -18,9 +18,12 @@ from . import cloud
 from .adapters import CAPABILITIES, REGISTRY, adapter
 from .media import TMDB, TVDB
 from .music import MusicBrainz
-from .security import digest, endpoint, local_path, password_check, password_hash, redacted_error, seal, unseal
+from .security import GuardError, digest, endpoint, local_path, password_check, password_hash, redacted_error, seal, unseal
 
 REGISTRY.update(tmdb=TMDB,tvdb=TVDB,musicbrainz=MusicBrainz)
+from . import providers
+REGISTRY.update(providers.REGISTRY)
+for _kind in providers.REGISTRY:CAPABILITIES[_kind]={'metadata':True,'supplemental':True,'public':True}
 
 @asynccontextmanager
 async def lifespan(app):
@@ -186,7 +189,7 @@ def save_connector(cid:uuid.UUID,body:Connector):
     if any(x.lower() in ('apikey','api_key','token','password','cookie','secret') for x in parse_qs(urlsplit(cfg.get('url','')).query)):
         raise HTTPException(400,'请将地址中的密钥移到凭据栏，避免在页面回显')
     url=endpoint(cfg.get('url',''),bool(cfg.get('allow_private')))
-    if body.kind in ('mteam','tmdb','tvdb','musicbrainz') and cfg.get('allow_private'):
+    if body.kind in ('mteam','tmdb','tvdb','musicbrainz',*providers.REGISTRY) and cfg.get('allow_private'):
         raise HTTPException(400,'公共资料源不允许私网地址')
     cfg['url']=url
     if not 1<=int(cfg.get('concurrency',1))<=8 or not 1<=int(cfg.get('interval_seconds',5))<=3600:
@@ -260,12 +263,32 @@ def retry(jid:uuid.UUID):
     return {'ok':True}
 
 @app.get('/api/requests',dependencies=[Depends(admin)])
-def requests(page:int=1,q:str='',state:str=''):
-    page=max(1,min(page,100000));where="(%s='' OR status=%s) AND (payload->>'title' ILIKE %s OR require_key ILIKE %s)";args=(state,state,'%'+q[:200]+'%','%'+q[:200]+'%')
+def requests(page:int=1,q:str='',state:str='',archived:bool=False):
+    page=max(1,min(page,100000))
+    where="(r.archived_at IS NOT NULL)=%s AND (%s='' OR r.status=%s OR (%s='cancelled' AND coalesce(j.state,r.job_record_state)='cancelled') OR (%s='job_deleted' AND r.job_id IS NULL AND r.job_record_state<>'')) AND (r.payload->>'title' ILIKE %s OR r.require_key ILIKE %s)"
+    args=(archived,state,state,state,state,'%'+q[:200]+'%','%'+q[:200]+'%')
     with db.tx() as c:
-        rows=c.execute("SELECT require_key,job_id,revision,status,updated_at,payload->>'title' AS title,payload->>'dispatch_note' AS dispatch_note FROM requests WHERE "+where+' ORDER BY updated_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
-        total=c.execute('SELECT count(*) AS n FROM requests WHERE '+where,args).fetchone()['n']
+        rows=c.execute("SELECT r.require_key,r.job_id,r.revision,r.status,r.updated_at,r.archived_at,r.job_record_state,r.job_record_id,r.payload->>'title' AS title,r.payload->>'dispatch_note' AS dispatch_note,j.state AS task_state,j.archived_at AS task_archived_at,j.cancel_requested FROM requests r LEFT JOIN jobs j ON j.id=r.job_id WHERE "+where+' ORDER BY r.updated_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+        total=c.execute('SELECT count(*) AS n FROM requests r LEFT JOIN jobs j ON j.id=r.job_id WHERE '+where,args).fetchone()['n']
     return {'items':rows,'total':total,'page':page,'page_size':30}
+
+@app.post('/api/requests/{key}/archive',dependencies=[Depends(admin)])
+def archive_request_record(key:str):
+    with db.tx() as c:
+        row=c.execute('SELECT r.*,j.state AS task_state,j.cancel_requested FROM requests r LEFT JOIN jobs j ON j.id=r.job_id WHERE require_key=%s FOR UPDATE OF r',(key,)).fetchone()
+        if not row:raise HTTPException(404,'求片同步记录不存在')
+        if row['task_state'] and row['task_state'] not in workflow.TERMINAL:raise HTTPException(409,'请先取消或结束关联任务，再删除同步记录')
+        if not row['task_state'] and row['status'] in ('accepted','downloading') and not row['job_record_state']:raise HTTPException(409,'该求片仍在活动队列，请先在用户管理系统结束请求')
+        c.execute('UPDATE requests SET archived_at=now() WHERE require_key=%s',(key,))
+        db.audit('request_archive','已删除同步页记录；原用户求片、已入库媒体和执行回执保留，可恢复',key,conn=c)
+    return {'ok':True}
+
+@app.post('/api/requests/{key}/restore',dependencies=[Depends(admin)])
+def restore_request_record(key:str):
+    with db.tx() as c:
+        if not c.execute('UPDATE requests SET archived_at=NULL WHERE require_key=%s RETURNING require_key',(key,)).fetchone():raise HTTPException(404,'求片同步记录不存在')
+        db.audit('request_restore','已恢复求片同步记录，不重新下单',key,conn=c)
+    return {'ok':True}
 
 @app.get('/api/resources',dependencies=[Depends(admin)])
 def resources(page:int=1,status:str='all',category:str='',q:str=''):
@@ -274,6 +297,13 @@ def resources(page:int=1,status:str='all',category:str='',q:str=''):
         args=(status,status,status,status,category,category,*(['%'+q[:200]+'%']*3))
         rows=c.execute('SELECT r.*,c.name AS account FROM resources r LEFT JOIN connectors c ON c.id=r.connector_id WHERE '+where+' ORDER BY r.updated_at DESC LIMIT 30 OFFSET %s',args+((max(1,min(page,10000))-1)*30,)).fetchall()
         total=c.execute('SELECT count(*) AS n FROM resources r WHERE '+where,args).fetchone()['n']
+    for row in rows:
+        folder=row['labels'].get('metadata_path')
+        if folder:
+            try:
+                path=local_path(Path(folder)/'artwork.json',[config.ROOT/'metadata'])
+                if path.stat().st_size<64000:row['artwork']={k:v.get('source','') for k,v in json.loads(path.read_text()).items()}
+            except (OSError,ValueError,GuardError):pass
     return {'items':rows,'total':total,'page':page,'page_size':30}
 
 class ImportFile(BaseModel):
@@ -320,21 +350,29 @@ def rescrape(body:Rescrape):
     data=media.metadata(body.identity,body.title,force=body.force)
     with db.tx() as c:
         rows=c.execute("SELECT * FROM resources WHERE available AND identity->>'source'=%s AND identity->>'media_id'=%s ORDER BY updated_at DESC LIMIT 100",(body.identity['source'],str(body.identity['media_id']))).fetchall()
-    changed=[]
+    changed=[];processed=[]
     for resource in rows:
         ident=resource['identity']
         if body.identity.get('media_type')=='tv' and int(ident.get('season') or 1)!=int(body.identity.get('season') or 1):continue
+        if body.identity.get('episode') and int(ident.get('episode') or 0)!=int(body.identity['episode']):continue
+        if 'metadata_links' in body.identity:
+            ident=ident|{'metadata_links':body.identity['metadata_links']}
+            with db.tx() as c:c.execute('UPDATE resources SET identity=%s WHERE id=%s',(Jsonb(ident),resource['id']))
+            resource['identity']=ident
         entry=workflow.resource_entry(resource)
         entry['name']=media.entry_name(entry['name'],ident,data['_title'])
         changed.extend(media.organize({'id':resource['id'],'title':data['_title'],'identity':ident},[entry],data))
+        processed.append(resource)
     if changed:
         rows_emby=db.connectors('emby')
         if rows_emby:
             client=adapter(rows_emby[0]);client.changed([p.replace(str(config.ROOT/'library'),'/media/jianwei') for p in changed])
-            for rid in {r['emby_item_id'] for r in rows if r['emby_item_id']}:
+            for rid in {r['emby_item_id'] for r in processed if r['emby_item_id']}:
                 client.api('POST','/Items/'+rid+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'FullRefresh','ImageRefreshMode':'Default','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
-            if body.identity.get('media_type')=='tv':
-                for series in client.find(body.identity|{'episode':None}):media.sync_season_covers(client,series['Id'],body.identity,force=body.force)
+            from . import artwork
+            files=[workflow.resource_entry(r) for r in processed]
+            for parent in client.find(body.identity|{'episode':None}):
+                artwork.sync(client,parent['Id'],body.identity,files,data,force=True)
     return {'ok':True,'title':data['_title'],'organized_files':len(changed)}
 
 class Subscription(Job):

@@ -269,7 +269,7 @@ def test_gateway_failed_account_switches_only_to_exact_version_and_caches(monkey
         c.execute("UPDATE connectors SET config=config||'{\"weight\":100}'::jsonb WHERE id=%s",(first,))
     class Cloud:
         def __init__(self,row):self.row=row
-        def link(self,path,ua):
+        def link(self,path,ua,priority=False):
             calls.append((self.row['id'],path))
             if self.row['id']==first:raise UpstreamError('rate limited',429)
             return 'https://example.com/media.mkv'

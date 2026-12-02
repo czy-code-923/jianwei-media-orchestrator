@@ -62,7 +62,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
         rows=[r for r in rows if r['labels'].get('primary_source')]
     candidates=[]
     for row in rows:
-        if not row['config'].get('redirect_compatible',False):
+        if not row['config'].get('redirect_compatible',False) or row['config'].get('provider_capabilities',{}).get('only_proxy'):
             continue
         with db.tx() as c:
             count=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['connector_id'],)).fetchone()['n']
@@ -109,6 +109,8 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
                 db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],conn=c)
     if capacity:
         raise HTTPException(429,'健康账号的播放槽位已满，请稍后重试',headers={'Retry-After':'10'})
+    if rows and not candidates:
+        raise HTTPException(409,'当前副本不支持已验证的302直链；请转存至兼容账号或本地留存，系统没有启用VPS视频代理')
     raise HTTPException(404,'没有已验证可用于 302 的健康副本')
 
 @app.get('/health')

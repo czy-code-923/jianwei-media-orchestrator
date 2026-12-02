@@ -111,7 +111,8 @@ def save(body):
                 addition['qrcode_source']='web'
             if driver=='115 Cloud' and not (addition.get('cookie') or addition.get('qrcode_token')):
                 raise ValueError('115 账号需要扫码结果或登录 Cookie；OpenList 管理令牌不是 115 登录凭据')
-            data={'mount_path':mount,'driver':driver,'addition':json.dumps(addition),'cache_expiration':360,'web_proxy':False,'webdav_policy':'302_redirect','disable_index':True,'remark':body.get('name','')[:100]}
+            proxy_only=bool(drivers[driver]['config'].get('only_proxy'))
+            data={'mount_path':mount,'driver':driver,'addition':json.dumps(addition),'cache_expiration':360,'web_proxy':proxy_only,'webdav_policy':'native_proxy' if proxy_only else '302_redirect','disable_index':True,'remark':body.get('name','')[:100]}
             if old:data['id']=old['id']
             # Persist intent before driver mutation so a crash cannot lose secrets.
             saved=[x for x in rows if x['mount_path']!=mount]+[data]
@@ -128,6 +129,7 @@ def save(body):
             cfg=(existing_connector['config'] if existing_connector else {})|{'url':'http://openlist:5244','allow_private':True,'root':mount,'driver':driver,'provider_capabilities':drivers[driver]['config'],'managed_cloud':True,'setup_stage':'mounted','deleted':False}
             from .scheduling import defaults
             cfg=defaults(cfg)
+            if proxy_only:cfg['redirect_compatible']=False
             cfg.setdefault('redirect_compatible',False)
             c.execute('INSERT INTO connectors(id,kind,name,enabled,config,secret) VALUES(%s,%s,%s,false,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,secret=excluded.secret,failures=0,circuit_until=NULL',(cid,'openlist',body.get('name') or mount,Jsonb(cfg),seal({'token':ctl.creds['token']})))
             db.audit('cloud_config','网盘账号已保存；连接测试通过后启用索引',cid,conn=c)

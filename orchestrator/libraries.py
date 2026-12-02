@@ -5,9 +5,10 @@ from . import config,db
 from .adapters import adapter
 
 CATALOG=[
- ('chinese_movies','华语电影','movies'),('western_movies','欧美电影','movies'),('asian_movies','日韩电影','movies'),('other_movies','其他电影','movies'),
- ('chinese_tv','国产剧','tvshows'),('korean_tv','韩剧','tvshows'),('western_tv','欧美剧','tvshows'),('japanese_tv','日剧','tvshows'),('other_tv','其他剧集','tvshows'),
- ('chinese_animation','国漫','tvshows'),('japanese_animation','日番','tvshows'),('other_animation','其他动画','tvshows'),
+ ('chinese_movies','华语电影','movies'),('chinese_tv','国产剧','tvshows'),('chinese_animation','国漫','tvshows'),
+ ('western_movies','欧美电影','movies'),('western_tv','欧美剧','tvshows'),('korean_tv','韩剧','tvshows'),
+ ('asian_movies','日韩电影','movies'),('japanese_tv','日剧','tvshows'),('japanese_animation','日番','tvshows'),
+ ('other_movies','其他电影','movies'),('other_tv','其他剧集','tvshows'),('other_animation','其他动画','tvshows'),
  ('documentary','纪录片',''),('variety','综艺','tvshows'),('music','音乐','music')]
 
 def classify(identity,meta=None):
@@ -36,6 +37,24 @@ def location(identity,meta,folder):
 def definitions():
     return [{'key':k,'name':n,'type':t,'local_path':str(config.ROOT/'library'/'catalog'/k),'emby_path':'/media/jianwei/catalog/'+k} for k,n,t in CATALOG]
 
+def ordered(items):
+    order={name:i for i,(_,name,_) in enumerate(CATALOG)}
+    return sorted(items,key=lambda x:(order.get(x.get('Name',x.get('name')),len(order)),x.get('Name',x.get('name',''))))
+
+def apply_order(emby):
+    """Keep library IDs, names, paths and user exclusions; order presentation only."""
+    native=emby.api('GET','/Library/VirtualFolders').json()
+    ids=[str(x['ItemId']) for x in ordered(native)]
+    for user in emby.api('GET','/Users').json():
+        options=dict(user.get('Configuration') or {})
+        previous=options.get('OrderedViews') or []
+        options['OrderedViews']=ids+[x for x in previous if x not in ids]
+        if options['OrderedViews']!=previous:
+            emby.api('POST','/Users/'+user['Id']+'/Configuration',json=options)
+    db.save_setting('library_catalog_live',[{'id':x['ItemId'],'name':x['Name'],'paths':x.get('Locations',[])} for x in ordered(native)])
+    db.audit('library_order','已按国内到国外同步显示顺序；没有改名、移动文件或扩大库权限')
+    return {'ok':True,'order':[x['Name'] for x in ordered(native)]}
+
 def provision():
     rows=db.connectors('emby')
     if not rows:raise HTTPException(409,'请先连接 Emby')
@@ -56,7 +75,12 @@ def install(app,admin):
     @app.get('/api/libraries',dependencies=[Depends(admin)])
     def libraries():
         rows=db.connectors('emby');existing=adapter(rows[0]).api('GET','/Library/VirtualFolders').json() if rows else []
-        return {'items':definitions(),'emby':[{'name':x['Name'],'id':x.get('ItemId'),'paths':x.get('Locations',[]),'type':x.get('CollectionType')} for x in existing]}
+        return {'items':definitions(),'emby':[{'name':x['Name'],'id':x.get('ItemId'),'paths':x.get('Locations',[]),'type':x.get('CollectionType')} for x in ordered(existing)]}
+    @app.post('/api/libraries/order',dependencies=[Depends(admin)])
+    def order():
+        rows=db.connectors('emby')
+        if not rows:raise HTTPException(409,'请先连接 Emby')
+        return apply_order(adapter(rows[0]))
     @app.post('/api/libraries/provision',dependencies=[Depends(admin)])
     def create():return provision()
     @app.post('/api/libraries/covers',dependencies=[Depends(admin)])
@@ -161,7 +185,7 @@ def sync_one():
     if not rows:return False
     if time.time()-db.setting('library_catalog_checked',0)>900:
         raw=adapter(rows[0]).api('GET','/Library/VirtualFolders').json()
-        db.save_setting('library_catalog_live',[{'id':x['ItemId'],'name':x['Name'],'paths':x.get('Locations',[])} for x in raw])
+        db.save_setting('library_catalog_live',[{'id':x['ItemId'],'name':x['Name'],'paths':x.get('Locations',[])} for x in ordered(raw)])
         db.save_setting('library_catalog_checked',int(time.time()))
     libraries=db.setting('library_catalog_live',[])
     for account in db.connectors('openlist'):

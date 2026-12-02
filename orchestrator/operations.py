@@ -174,6 +174,8 @@ def install(app,admin):
         with db.tx() as c:
             row=c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE',(cid,)).fetchone()
             if not row:raise HTTPException(404,'连接不存在')
+            if c.execute('SELECT 1 FROM playback_leases WHERE connector_id=%s AND expires_at>now() LIMIT 1',(cid,)).fetchone():raise HTTPException(409,'此账号仍有播放，请结束播放并等待租约释放后移除')
+            if c.execute("SELECT 1 FROM replica_tasks WHERE target_id=%s AND state NOT IN ('completed','failed','expired') LIMIT 1",(cid,)).fetchone():raise HTTPException(409,'此账号仍有副本任务，请等待任务结束')
             if c.execute("SELECT 1 FROM jobs WHERE state NOT IN ('completed','failed','cancelled') AND (policy->'account_ids' @> %s OR context::text LIKE %s) LIMIT 1",(Jsonb([str(cid)]),'%'+str(cid)+'%')).fetchone():raise HTTPException(409,'仍有活动任务使用此连接，请先暂停、迁移或取消任务')
         if row['kind']=='openlist' and row['config'].get('managed_cloud'):
             with db.tx() as c:

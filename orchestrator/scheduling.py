@@ -6,6 +6,7 @@ PROFILES={
  'google':('Google Drive',2,6,5,False),
  'quark':('夸克',1,4,8,True),
  'baidu':('百度网盘',1,4,8,False),
+ 'pikpak':('PikPak',2,6,5,True),
  'webdav':('WebDAV',2,8,3,False),
  'generic':('其他网盘 / 未验证驱动',1,4,8,False),
 }

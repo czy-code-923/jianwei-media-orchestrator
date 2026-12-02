@@ -53,8 +53,21 @@ def backup():
             for name in ['master.key','metadata']:
                 p=ROOT/'runtime/data'/name
                 if p.exists():a.add(p,arcname='data/'+name)
+            for name in ['compose.yaml','VERSION','runtime/qbittorrent']:
+                p=ROOT/name
+                if p.exists():a.add(p,arcname=name)
+            library=pathlib.Path(environ().get('JW_LIBRARY',str(ROOT/'runtime/library')))
+            if not library.is_absolute():library=ROOT/library
+            if library.is_symlink() or not library.resolve().is_relative_to(ROOT.resolve()):raise ValueError('Library backup path must stay inside installation root')
+            for p in sorted(library.rglob('*')) if library.exists() else []:
+                if p.is_symlink():raise ValueError('Library backup rejects symlinks')
+                if p.is_file() and p.suffix.lower() in ('.strm','.nfo','.jpg','.jpeg','.png','.json'):
+                    a.add(p,arcname='library/'+str(p.relative_to(library)),recursive=False)
+            raw=json.dumps({'schema':1,'version':(ROOT/'VERSION').read_text().strip(),'video_files_included':False,'library_sidecars_included':True}).encode()
+            entry=tarfile.TarInfo('backup-manifest.json');entry.size=len(raw);a.addfile(entry,__import__('io').BytesIO(raw))
         out=dst/(stamp+'.tar.age')
-        run(['age','-r',recipient,'-o',str(out),str(t/'backup.tar')])
+        run(['age','-r',recipient,'-o',str(out)+'.partial',str(t/'backup.tar')])
+    pathlib.Path(str(out)+'.partial').replace(out)
     return {'file':out.name,'sha256':hashlib.file_digest(out.open('rb'),'sha256').hexdigest()}
 def health():
     for _ in range(30):
@@ -256,7 +269,9 @@ def install():
     os.chown(key,0,10004);key.chmod(0o640)
     unit='[Unit]\nDescription=Jianwei verified host manager\nAfter=docker.service\n[Service]\nExecStart=/usr/bin/python3 '+str(ROOT/'scripts/manager.py')+' serve\nRestart=on-failure\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n'
     pathlib.Path('/etc/systemd/system/jianwei-manager.service').write_text(unit)
-    run(['systemctl','daemon-reload']);run(['systemctl','enable','--now','jianwei-manager.service'])
+    pathlib.Path('/etc/systemd/system/jianwei-media-backup.service').write_text('[Unit]\nDescription=Jianwei encrypted data backup\nAfter=docker.service\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/bin/sh '+str(ROOT/'scripts/backup-daily.sh')+'\n')
+    pathlib.Path('/etc/systemd/system/jianwei-media-backup.timer').write_text('[Unit]\nDescription=Jianwei daily encrypted backup\n[Timer]\nOnCalendar=*-*-* 04:40:00 Asia/Shanghai\nRandomizedDelaySec=10m\nPersistent=true\n[Install]\nWantedBy=timers.target\n')
+    run(['systemctl','daemon-reload']);run(['systemctl','enable','--now','jianwei-manager.service','jianwei-media-backup.timer'])
     dc('up','-d');health();progress('installed',version=(ROOT/'VERSION').read_text().strip())
 if __name__=='__main__':
     os.umask(0o077)
@@ -269,5 +284,5 @@ if __name__=='__main__':
             os.chown(SOCKET,0,10004);SOCKET.chmod(0o660);server.serve_forever()
     elif action=='install':install()
     elif action=='uninstall':
-        disable();dc('down');run(['systemctl','disable','--now','jianwei-manager.service']);print('服务已卸载，数据库、媒体、备份和密钥均保留。')
+        disable();dc('down');run(['systemctl','disable','--now','jianwei-manager.service','jianwei-media-backup.timer']);print('服务已卸载，数据库、媒体、备份和密钥均保留。')
     else:print(json.dumps(execute(action,{})))

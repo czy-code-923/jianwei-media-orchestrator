@@ -197,8 +197,15 @@ def save_connector(cid:uuid.UUID,body:Connector):
     if body.kind=='openlist':
         from .security import cloud_path
         cloud_path(cfg.get('root','/'))
+        if cfg.get('provider_capabilities',{}).get('only_proxy') and cfg.get('redirect_compatible'):
+            raise HTTPException(400,'仅代理型驱动不能启用302；请选择兼容账号作为播放副本')
     with db.tx() as c:
         old=c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE',(cid,)).fetchone()
+        if old and old['config'].get('managed_cloud'):
+            for key in ['root','driver','managed_cloud','provider_capabilities']:
+                cfg[key]=old['config'].get(key)
+            if cfg.get('provider_capabilities',{}).get('only_proxy'):
+                cfg['redirect_compatible']=False
         encrypted=seal(unseal(old['secret']) | body.credentials if old else body.credentials) if body.credentials is not None else old['secret'] if old else ''
         if old and old['kind']!=body.kind:
             raise HTTPException(409,'已有连接不可修改类型')

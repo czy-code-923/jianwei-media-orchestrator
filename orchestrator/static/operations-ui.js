@@ -18,7 +18,7 @@ window.JWExtra=(()=>{
  async function render(page,helpers){H=helpers;
   if(page==='libraries'){
    const data=await H.api('libraries');library=data.items;
-   return `<div class="card">${H.head('Emby 分类与入库目录','补齐分类媒体库','library-provision')}<div class="actions">${btn('library-sync','','同步网盘分类文件夹')}${btn('library-covers','','更新分类封面')}</div><p class="muted">新资源按资料地区、类型或手动分类进入对应库。已有影片保持原位置，分类库的观看权限仍在用户管理系统配置。</p><div class="library-grid">${data.items.map(x=>{const linked=data.emby.find(v=>v.paths.includes(x.emby_path));return `<article class="library-card"><div class="section-head"><h3>${H.esc(x.name)}</h3>${H.badge(linked?'healthy':'blocked',linked?'已关联':'待建立')}</div><small>${H.esc(x.type)}</small><dl class="path-list"><dt>SSD 整理目录</dt><dd>${H.esc(x.local_path)}</dd><dt>Emby 映射</dt><dd>${H.esc(x.emby_path)}</dd></dl></article>`}).join('')}</div></div>`;
+   return `<div class="card">${H.head('Emby 分类与入库目录','补齐分类媒体库','library-provision')}<div class="actions">${btn('library-order','','按国内到国外排序')}${btn('library-sync','','同步网盘分类文件夹')}${btn('library-covers','','更新分类封面')}</div><p class="muted">新资源按资料地区、类型或手动分类进入对应库。已有影片保持原位置，分类库的观看权限仍在用户管理系统配置。</p><div class="library-grid">${data.items.map(x=>{const linked=data.emby.find(v=>v.paths.includes(x.emby_path));return `<article class="library-card"><div class="section-head"><h3>${H.esc(x.name)}</h3>${H.badge(linked?'healthy':'blocked',linked?'已关联':'待建立')}</div><small>${H.esc(x.type)}</small><dl class="path-list"><dt>SSD 整理目录</dt><dd>${H.esc(x.local_path)}</dd><dt>Emby 映射</dt><dd>${H.esc(x.emby_path)}</dd></dl></article>`}).join('')}</div></div>`;
   }
   if(page==='downloaders'){
    const [data,conn]=await Promise.all([H.api('downloads'),H.api('connectors')]);accounts=conn.items;
@@ -31,6 +31,7 @@ window.JWExtra=(()=>{
  }
  async function action(a,id,helpers){H=helpers;
   if(a==='library-covers')return H.modal('更新全部媒体库分类封面','<p>使用见微统一的彩色精选影视海报拼版与中文分类排版，独立于当前资源。覆盖分类媒体库的总览图片；影片、剧集和单集海报分别保留。</p>',async()=>H.api('libraries/covers','POST',{}));
+  if(a==='library-order')return H.api('libraries/order','POST',{});
   if(a==='library-sync')return H.api('libraries/sync','POST',{});
   if(a==='resource-delete'){
    const row=resources.find(x=>x.id===id),name=row.path.split('/').pop();

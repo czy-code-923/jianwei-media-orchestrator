@@ -235,6 +235,8 @@ class OpenList(Adapter):
         return self.call('get', {'path': self.path(path), 'password': self.secret.get('path_password','')}) or {}
 
     def link(self, path, ua,priority=False):
+        if self.cfg.get('provider_capabilities',{}).get('only_proxy'):
+            raise UpstreamError('此驱动仅支持代理；请复制到支持302的账号或采用本地留存，当前未启用VPS视频代理',permanent=True)
         data = self.json('POST', '/api/fs/get', json={'path': self.path(path), 'password': self.secret.get('path_password','')},
                          headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua},playback_priority=priority)
         if data.get('code') != 200:

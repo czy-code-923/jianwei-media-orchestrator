@@ -37,11 +37,29 @@ def test_role_specific_upload_includes_season_episode_and_backdrop(monkeypatch):
     class Emby:
         def api(self,method,path,**kw):
             if path.endswith('/Seasons'):return Response({'Items':[{'Id':'season','IndexNumber':1}]})
+            if path.endswith('/Images'):return Response([])
             if method=='GET':return Response({'Items':[{'Id':kw['params']['Ids'],'ImageTags':{}}]})
             seen.append(path);return Response({})
     artwork.sync(Emby(),'series',ident,[{'id':str(rid),'path':'/data/fixture'}],{'_title':'测试'},force=True)
     for item in ('series','season','episode'):
-        for role in ('Primary','Thumb','Backdrop'):assert '/Items/'+item+'/Images/'+role in seen
+        for role in ('Primary','Thumb','Backdrop'):assert '/Items/'+item+'/Images/'+role+('/0' if role=='Backdrop' else '') in seen
+
+def test_owned_readonly_native_images_update_ssd_without_upload_or_identity_change():
+    owned=config.ROOT/'library'/'tv'/'fixture'/'episode-thumb.jpg';owned.parent.mkdir(parents=True);owned.write_bytes(artwork.jpeg(png()))
+    replacement=config.ROOT/'staging'/'new.jpg';replacement.write_bytes(artwork.jpeg(png('teal')))
+    calls=[]
+    class Response:
+        def __init__(self,data):self.data=data
+        def json(self):return self.data
+    class Emby:
+        def api(self,method,path,**kw):
+            calls.append((method,path))
+            if path.endswith('/Images'):return Response([{'ImageType':'Primary','Path':'/media/jianwei/tv/fixture/episode-thumb.jpg'}])
+            return Response({'Items':[{'ImageTags':{'Primary':'old'}}]})
+    assert artwork.sync_item(Emby(),'65',{'Primary':replacement},force=True)==1
+    assert owned.read_bytes()==replacement.read_bytes()
+    assert not any(method=='POST' and '/Images/' in path for method,path in calls)
+    assert ('POST','/Items/65/Refresh') in calls
 
 def test_deleted_request_history_does_not_reappear_or_create_job():
     from orchestrator.api import app

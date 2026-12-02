@@ -1,5 +1,5 @@
 """Role-specific SSD artwork with bounded downloads and optional frame fallback."""
-import base64,io,json,re,shutil,subprocess,tempfile,time
+import base64,io,json,re,shutil,subprocess,sys,tempfile,time
 from pathlib import Path
 import httpx
 from PIL import Image,ImageDraw,ImageFont,ImageOps,ImageStat
@@ -86,11 +86,11 @@ def _first_frame(entry,target):
                                 for chunk in response.iter_bytes(65536):
                                     output.write(chunk[:remaining]);remaining-=min(remaining,len(chunk))
                                     if remaining<=0:break
-                                    if time.monotonic()-started>25:raise TimeoutError()
+                                    if time.monotonic()-started>20:break
                             break
                     else:return False
             else:path=local_path(entry['path'],[config.ROOT/'downloads',config.ROOT/'staging',config.ROOT/'library'])
-            result=subprocess.run(['ffmpeg','-nostdin','-v','error','-max_alloc','33554432','-threads','1','-filter_threads','1','-protocol_whitelist','file,pipe','-analyzeduration','5000000','-probesize','5000000','-i',str(path),'-frames:v','1','-an','-vf','scale=960:-2','-f','image2pipe','-vcodec','mjpeg','pipe:1'],capture_output=True,timeout=30)
+            result=subprocess.run([sys.executable,'-m','orchestrator.frame','-nostdin','-v','error','-max_alloc','33554432','-threads','1','-filter_threads','1','-protocol_whitelist','file,pipe','-analyzeduration','5000000','-probesize','5000000','-i',str(path),'-frames:v','1','-an','-vf','scale=960:-2','-f','image2pipe','-vcodec','mjpeg','pipe:1'],capture_output=True,timeout=30)
             if result.returncode or not result.stdout or len(result.stdout)>8*1024**2:return False
             raw=jpeg(result.stdout)
             with Image.open(io.BytesIO(raw)) as image:
@@ -141,15 +141,34 @@ def prepare(meta,identity,entry=None):
 def sync_item(emby,item_id,roles,force=False):
     item=emby.api('GET','/Items',params={'Ids':str(item_id),'Fields':'ImageTags','Limit':1}).json().get('Items',[])
     if not item:return 0
-    item=item[0];known=db.setting('artwork_sync:'+str(item_id),{});changed=0
+    item=item[0];known=db.setting('artwork_sync:'+str(item_id),{});changed=0;refresh=False
+    infos=emby.api('GET','/Items/'+str(item_id)+'/Images').json()
     for role,path in roles.items():
         if not path or not Path(path).is_file():continue
         exists=bool(item.get('BackdropImageTags')) if role=='Backdrop' else bool(item.get('ImageTags',{}).get(role))
         content=Path(path).read_bytes();sha=digest(content.hex())
         if exists and (not force or known.get(role)==sha):continue
-        emby.api('POST','/Items/'+str(item_id)+'/Images/'+role,headers={'Content-Type':'image/jpeg'},content=base64.b64encode(content))
+        image=next((x for x in infos if x.get('ImageType')==role and (role!='Backdrop' or int(x.get('ImageIndex') or 0)==0)),{})
+        native=image.get('Path','')
+        if native.startswith('/media/jianwei/'):
+            # Emby intentionally mounts managed STRM/artwork read-only. Update
+            # through our owned SSD mount, then ask Emby to reread its image tag.
+            owned=local_path(config.ROOT/'library'/native.removeprefix('/media/jianwei/'),[config.ROOT/'library'],exists=False)
+            if owned.suffix.lower() not in ('.jpg','.jpeg','.png','.webp'):raise ValueError('invalid owned artwork path')
+            from .media import atomic_write
+            atomic_write(owned,content);known[role]=sha;changed+=1;refresh=True
+            db.save_setting('artwork_sync:'+str(item_id),known);continue
+        from .adapters import UpstreamError
+        for trial in range(2):
+            try:
+                emby.api('POST','/Items/'+str(item_id)+'/Images/'+role+('/0' if role=='Backdrop' else ''),headers={'Content-Type':'image/jpeg'},content=base64.b64encode(content));break
+            except UpstreamError as error:
+                if error.status not in (500,502,503,504) or trial:raise
+                time.sleep(2)
         known[role]=sha;changed+=1
+        db.save_setting('artwork_sync:'+str(item_id),known)
     if changed:db.save_setting('artwork_sync:'+str(item_id),known)
+    if refresh:emby.api('POST','/Items/'+str(item_id)+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'None','ImageRefreshMode':'Default','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
     return changed
 
 def sync(emby,series_id,identity,files,meta,force=False):

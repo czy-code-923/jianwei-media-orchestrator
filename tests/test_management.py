@@ -120,7 +120,7 @@ def test_playback_events_do_not_invent_sessions_and_release_on_stop():
     from orchestrator.gateway import app,reserve
     token='fixture-gateway-key-with-more-than-32-chars';viewer='a'*64;cid=uuid.uuid4()
     db.save_setting('gateway_secret',seal({'token':token}))
-    with db.tx() as c:c.execute("INSERT INTO connectors(id,kind,name,config) VALUES(%s,'openlist','fixture','{}')",(cid,))
+    with db.tx() as c:c.execute("INSERT INTO connectors(id,kind,name,enabled,config) VALUES(%s,'openlist','fixture',true,'{}')",(cid,))
     with TestClient(app) as client:
         payload={'viewer':viewer,'item_id':'13','event':'start'};headers={'X-JW-Resolver':token}
         assert client.post('/internal/playback',json=payload).status_code==403

@@ -84,6 +84,8 @@ def save(body):
         raise ValueError('每个账号使用独立挂载目录，例如 /115-main')
     with db.tx() as c:
         c.execute('SELECT pg_advisory_xact_lock(67922102)')
+        removing=c.execute("SELECT 1 FROM connectors WHERE kind='openlist' AND config->>'root'=%s AND config->>'deleting'='true'",(mount,)).fetchone()
+        if removing:raise ValueError('账号正在移除，请先完成移除流程，再重新接入')
         with Control() as ctl:
             drivers=ctl.drivers()
             driver=body['driver']
@@ -136,7 +138,8 @@ def save(body):
     from .adapters import OpenList
     from .security import redacted_error
     try:
-        with db.tx() as c:probe=c.execute('UPDATE connectors SET enabled=true WHERE id=%s RETURNING *',(cid,)).fetchone()
+        with db.tx() as c:probe=c.execute("UPDATE connectors SET enabled=true WHERE id=%s AND COALESCE(config->>'deleting','false')<>'true' AND COALESCE(config->>'deleted','false')<>'true' RETURNING *",(cid,)).fetchone()
+        if not probe:raise ValueError('账号已进入移除流程，不再启用')
         tested=OpenList(probe).test()
         with db.tx() as c:
             c.execute("UPDATE connectors SET config=config||%s,health=%s,last_test=now() WHERE id=%s",(Jsonb({'setup_stage':'ready'}),Jsonb(tested),cid))

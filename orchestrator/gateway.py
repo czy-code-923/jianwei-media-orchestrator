@@ -36,7 +36,11 @@ class Resolve(BaseModel):
 def reserve(connector,item_id,viewer,media_source_id=''):
     """同账号事务串行分配；API 并发和实际播放槽位分别计算。"""
     with db.tx() as c:
-        account=c.execute('SELECT config FROM connectors WHERE id=%s FOR UPDATE',(connector,)).fetchone()
+        account=c.execute('SELECT config,enabled FROM connectors WHERE id=%s FOR UPDATE',(connector,)).fetchone()
+        # choose() may hold a snapshot taken just before an administrator starts
+        # removing an account. Check the locked current row before leasing it.
+        if not account or not account['enabled'] or account['config'].get('deleting') or account['config'].get('deleted'):
+            return False
         cfg=account['config']
         own=c.execute('SELECT * FROM playback_leases WHERE viewer=%s AND item_id=%s FOR UPDATE',(viewer,item_id)).fetchone()
         live=own and own['connector_id']==connector and own['media_source_id']==media_source_id and own['expires_at']>c.execute('SELECT now() AS n').fetchone()['n']

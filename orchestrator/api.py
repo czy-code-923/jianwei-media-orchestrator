@@ -201,6 +201,8 @@ def save_connector(cid:uuid.UUID,body:Connector):
             raise HTTPException(400,'仅代理型驱动不能启用302；请选择兼容账号作为播放副本')
     with db.tx() as c:
         old=c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE',(cid,)).fetchone()
+        if old and (old['config'].get('deleting') or old['config'].get('deleted')):
+            raise HTTPException(409,'连接正在移除或已移除，请完成移除流程；需要使用时重新接入')
         if old and old['config'].get('managed_cloud'):
             for key in ['root','driver','managed_cloud','provider_capabilities']:
                 cfg[key]=old['config'].get(key)
@@ -218,7 +220,10 @@ def save_connector(cid:uuid.UUID,body:Connector):
 @app.post('/api/connectors/{cid}/test',dependencies=[Depends(admin)])
 def test_connector(cid:uuid.UUID):
     with db.tx() as c:
-        row=c.execute('UPDATE connectors SET circuit_until=NULL,failures=0,next_allowed=now() WHERE id=%s RETURNING *',(cid,)).fetchone()
+        row=c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE',(cid,)).fetchone()
+        if row and (row['config'].get('deleting') or row['config'].get('deleted')):
+            raise HTTPException(409,'连接正在移除或已移除，不能通过连通性测试重新启用')
+        if row:row=c.execute('UPDATE connectors SET circuit_until=NULL,failures=0,next_allowed=now() WHERE id=%s RETURNING *',(cid,)).fetchone()
     if not row:
         raise HTTPException(404,'连接不存在')
     if not row['enabled']:

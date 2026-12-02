@@ -24,7 +24,7 @@ def storage_policy(value):
         if key in seen or not 0<=int(row.get('retention_days',0))<=3650:raise HTTPException(400,'副盘不可重复，保存天数为 0–3650，0 表示永久')
         seen.add(key)
     if primary:
-        valid={str(x['id']) for x in db.connectors('openlist',enabled=False)}
+        valid={str(x['id']) for x in db.connectors('openlist',enabled=False) if not x['config'].get('deleting')}
         if not seen<=valid:raise HTTPException(400,'所选主盘或副盘不存在')
         value['primary_account']=str(uuid.UUID(primary));value['account_ids']=[str(primary)]
     return value
@@ -171,22 +171,36 @@ def install(app,admin):
     @app.post('/api/connectors/{cid}/delete',dependencies=[Depends(admin)])
     def delete_connector(cid:uuid.UUID,body:Confirm):
         if not body.confirm:raise HTTPException(400,'请确认移除连接，保留远端所有文件')
+        def references(value):
+            if isinstance(value,dict):return any(references(x) for x in value.values())
+            if isinstance(value,list):return any(references(x) for x in value)
+            return value==str(cid)
         with db.tx() as c:
             row=c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE',(cid,)).fetchone()
             if not row:raise HTTPException(404,'连接不存在')
             if c.execute('SELECT 1 FROM playback_leases WHERE connector_id=%s AND expires_at>now() LIMIT 1',(cid,)).fetchone():raise HTTPException(409,'此账号仍有播放，请结束播放并等待租约释放后移除')
             if c.execute("SELECT 1 FROM replica_tasks WHERE target_id=%s AND state NOT IN ('completed','failed','expired') LIMIT 1",(cid,)).fetchone():raise HTTPException(409,'此账号仍有副本任务，请等待任务结束')
             if c.execute("SELECT 1 FROM jobs WHERE state NOT IN ('completed','failed','cancelled') AND (policy->'account_ids' @> %s OR context::text LIKE %s) LIMIT 1",(Jsonb([str(cid)]),'%'+str(cid)+'%')).fetchone():raise HTTPException(409,'仍有活动任务使用此连接，请先暂停、迁移或取消任务')
+            for setting in c.execute("SELECT value FROM settings WHERE key IN ('policy','gateway_policy')").fetchall():
+                if references(setting['value']):raise HTTPException(409,'默认存储或热门副本策略仍引用此账号，请先在存储策略 / 播放调度中更换目标')
+            if any(references(x['policy']) for x in c.execute('SELECT policy FROM subscriptions WHERE enabled').fetchall()):raise HTTPException(409,'自动追新仍引用此账号，请先更换订阅的主盘或副盘')
+            if any(references(x['config']) for x in c.execute('SELECT config FROM feeds WHERE enabled').fetchall()):raise HTTPException(409,'RSS 或网盘订阅仍引用此账号，请先编辑相应订阅')
+            # Persist quarantine before any provider call. reserve() locks and
+            # rechecks this same row, so stale candidates cannot add a lease.
+            c.execute("UPDATE connectors SET enabled=false,config=config||'{\"deleting\":true}'::jsonb WHERE id=%s",(cid,))
         if row['kind']=='openlist' and row['config'].get('managed_cloud'):
-            with db.tx() as c:
-                c.execute('SELECT pg_advisory_xact_lock(67922102)')
-                with cloud.Control() as ctl:
-                    mounts=ctl.storages();mount=next((x for x in mounts if x['mount_path']==row['config']['root']),None)
-                    if mount:
-                        ctl.call('POST','storage/delete',params={'id':mount['id']})
-                        cloud.snapshot([x for x in mounts if x['id']!=mount['id']])
+            try:
+                with db.tx() as c:
+                    c.execute('SELECT pg_advisory_xact_lock(67922102)')
+                    with cloud.Control() as ctl:
+                        mounts=ctl.storages();mount=next((x for x in mounts if x['mount_path']==row['config']['root']),None)
+                        if mount:ctl.call('POST','storage/delete',params={'id':mount['id']})
+                        cloud.snapshot([x for x in mounts if not mount or x['id']!=mount['id']])
+            except Exception:
+                db.audit('connector_delete_interrupted','移除中断，已暂停新分配；保留凭据供重试，不删除远端文件',cid)
+                raise HTTPException(503,'连接移除未完成，账号已暂停分配；请检查网盘连接后重试移除')
         with db.tx() as c:
-            c.execute("UPDATE connectors SET enabled=false,secret='',config=config||'{\"deleted\":true}'::jsonb WHERE id=%s",(cid,))
+            c.execute("UPDATE connectors SET enabled=false,secret='',config=(config-'deleting')||'{\"deleted\":true}'::jsonb WHERE id=%s",(cid,))
             c.execute('UPDATE resources SET available=false,mapping_version=mapping_version+1 WHERE connector_id=%s',(cid,))
             c.execute('DELETE FROM link_cache WHERE connector_id=%s',(cid,))
             db.audit('connector_delete','已移除连接及凭据，远端媒体文件保留',cid,conn=c)

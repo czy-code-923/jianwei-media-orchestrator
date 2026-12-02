@@ -122,7 +122,7 @@ def resolve(body:Resolve,x_jw_resolver:str=Header(default='')):
     secret=shared_secret()
     if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):
         raise HTTPException(403,'内部网关验证失败')
-    return {'url':choose(body.emby_item_id,body.ua,body.ip,body.viewer,body.method!='HEAD',body.media_source_id),'ttl':30}
+    return {'url':choose(body.emby_item_id,body.ua,body.ip,body.viewer,True,body.media_source_id),'ttl':30}
 
 class PlaybackEvent(BaseModel):
     viewer:str=Field(min_length=32,max_length=64,pattern=r'^[a-f0-9]+$')

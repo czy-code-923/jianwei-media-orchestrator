@@ -238,26 +238,40 @@ def expire_one():
         with db.tx() as c:c.execute('UPDATE replica_tasks SET lease_until=NULL WHERE id=%s',(row['task_id'],))
 
 def _expire_claim(row):
+    # Provider calls acquire their own account-slot transaction. Never make
+    # network requests while holding connector/resource locks: that self-blocks
+    # the secondary account and can stall other cloud operations.
+    if not row['expires_at'] or time.time()-row['expires_at'].timestamp()<600:return False
+    with db.tx() as c:
+        source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL AND retired_at IS NULL',(row['source_id'],)).fetchone()
+        prior=c.execute('SELECT * FROM remote_delete_receipts WHERE resource_id=%s',(row['id'],)).fetchone()
+        active=c.execute('SELECT 1 FROM playback_leases WHERE item_id=%s AND connector_id=%s AND expires_at>now() LIMIT 1',(row['emby_item_id'],row['connector_id'])).fetchone()
+    if active:return False
+    if not source or source['emby_item_id']!=row['emby_item_id'] or source['emby_source_id']!=row['emby_source_id']:return False
+    accounts={x['id']:x for x in db.connectors('openlist')}
+    if row['connector_id'] not in accounts or source['connector_id'] not in accounts:return False
+    remote=OpenList(accounts[row['connector_id']]);primary=OpenList(accounts[source['connector_id']])
+    root=accounts[row['connector_id']]['config']['root'].rstrip('/')+'/见微副本/'+str(row['task_id'])+'/'
+    if not row['path'].startswith(root) or '/' in row['path'][len(root):] or row['connector_id']==source['connector_id']:raise UpstreamError('副本清理路径未通过所有权核验',permanent=True)
+    if int(primary.stat(source['path']).get('size',-1))!=source['size']:return False
+    if not prior and int(remote.stat(row['path']).get('size',-1))!=row['size']:return False
     with db.tx() as c:
         # Same order as reserve(): account then resource. A stale candidate
         # cannot acquire a new playback slot after this transaction retires it.
         c.execute('SELECT id FROM connectors WHERE id=%s FOR UPDATE',(row['connector_id'],))
-        current=c.execute('SELECT retired_at,expires_at FROM resources WHERE id=%s FOR UPDATE',(row['id'],)).fetchone()
+        account=c.execute('SELECT config,enabled FROM connectors WHERE id=%s',(row['connector_id'],)).fetchone()
+        if not account or not account['enabled'] or account['config'].get('deleting') or account['config'].get('root')!=accounts[row['connector_id']]['config']['root']:return False
+        current=c.execute('SELECT * FROM resources WHERE id=%s FOR UPDATE',(row['id'],)).fetchone()
         if not current or current['retired_at'] or not current['expires_at'] or current['expires_at'].timestamp()>time.time():return False
-        source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL AND retired_at IS NULL',(row['source_id'],)).fetchone()
-        if not source or source['emby_item_id']!=row['emby_item_id'] or source['emby_source_id']!=row['emby_source_id']:return False
+        if not current['labels'].get('owned_replica'):return False
+        if any(current[k]!=row[k] for k in ('path','size','connector_id','emby_item_id','emby_source_id')):return False
+        current_source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL AND retired_at IS NULL',(row['source_id'],)).fetchone()
+        if not current_source or any(current_source[k]!=source[k] for k in ('path','size','connector_id','emby_item_id','emby_source_id')):return False
         active=c.execute('SELECT 1 FROM playback_leases WHERE item_id=%s AND connector_id=%s AND expires_at>now() LIMIT 1',(row['emby_item_id'],row['connector_id'])).fetchone()
         if active or time.time()-row['expires_at'].timestamp()<600:return False
-        accounts={x['id']:x for x in db.connectors('openlist')}
-        if row['connector_id'] not in accounts or source['connector_id'] not in accounts:return False
-        remote=OpenList(accounts[row['connector_id']]);primary=OpenList(accounts[source['connector_id']])
-        if int(primary.stat(source['path']).get('size',-1))!=source['size']:return False
-        root=accounts[row['connector_id']]['config']['root'].rstrip('/')+'/见微副本/'+str(row['task_id'])+'/'
-        if not row['path'].startswith(root) or '/' in row['path'][len(root):] or row['connector_id']==source['connector_id']:raise UpstreamError('副本清理路径未通过所有权核验',permanent=True)
         proof={'path':row['path'],'size':row['size'],'primary_id':str(source['id']),'task_id':str(row['task_id'])}
         prior=c.execute('SELECT * FROM remote_delete_receipts WHERE resource_id=%s',(row['id'],)).fetchone()
         if not prior:
-            if int(remote.stat(row['path']).get('size',-1))!=row['size']:return False
             c.execute('INSERT INTO remote_delete_receipts(resource_id,proof) VALUES(%s,%s)',(row['id'],Jsonb(proof)))
         c.execute('UPDATE resources SET available=false,mapping_version=mapping_version+1 WHERE id=%s',(row['id'],))
         c.execute('DELETE FROM link_cache WHERE connector_id=%s',(row['connector_id'],))

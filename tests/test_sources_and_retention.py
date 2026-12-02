@@ -70,6 +70,43 @@ def test_expired_mapping_snapshot_cannot_reserve_even_if_account_is_healthy():
         c.execute('UPDATE resources SET expires_at=NULL WHERE id=%s',(rid,))
     assert gateway.reserve(uuid.UUID(sid),'native','viewer','version',rid)
 
+
+@pytest.mark.parametrize('changed_during_probe',[False,True])
+def test_expiry_cloud_slots_run_outside_locks_and_revalidate_paths(monkeypatch,changed_during_probe):
+    from contextlib import contextmanager
+    from orchestrator.adapters import account_slot
+    main=source('openlist',root='/main',interval_seconds=1);second=source('openlist',root='/second',interval_seconds=1)
+    sid=uuid.uuid4();rid=uuid.uuid4();tid=uuid.uuid4();path='/second/见微副本/'+str(tid)+'/file.bin'
+    with db.tx() as c:
+        c.execute("INSERT INTO resources(id,connector_id,asset_key,path,size,emby_item_id,emby_source_id,verified_at) VALUES(%s,%s,'expiry','/main/file.bin',100,'native','version',now())",(sid,uuid.UUID(main)))
+        c.execute("INSERT INTO resources(id,connector_id,asset_key,path,size,emby_item_id,emby_source_id,verified_at,expires_at,labels) VALUES(%s,%s,'expiry',%s,100,'native','version',now(),now()-interval '11 minutes',%s)",(rid,uuid.UUID(second),path,Jsonb({'owned_replica':True})))
+        c.execute("INSERT INTO replica_tasks(id,source_id,target_id,state,context) VALUES(%s,%s,%s,'completed',%s)",(tid,sid,uuid.UUID(second),Jsonb({'resource_id':str(rid)})))
+        row=c.execute('SELECT r.*,%s::uuid AS source_id,%s::uuid AS task_id FROM resources r WHERE id=%s',(sid,tid,rid)).fetchone()
+    original_tx=db.tx
+    @contextmanager
+    def bounded_tx():
+        with original_tx() as c:
+            c.execute("SET LOCAL lock_timeout='700ms'")
+            yield c
+    monkeypatch.setattr(db,'tx',bounded_tx)
+    removed=[]
+    class Cloud:
+        def __init__(self,row):self.row=row
+        def stat(self,p):
+            with account_slot(self.row):
+                if p==path and changed_during_probe:
+                    with db.tx() as c:c.execute("UPDATE resources SET path=path||'.changed' WHERE id=%s",(rid,))
+                return {'size':100}
+        def call(self,method,body):
+            with account_slot(self.row):removed.append(body)
+    monkeypatch.setattr(replicas,'OpenList',Cloud)
+    assert replicas._expire_claim(row) is (not changed_during_probe)
+    with db.tx() as c:
+        current=c.execute('SELECT available,retired_at FROM resources WHERE id=%s',(rid,)).fetchone()
+        assert current['available'] is changed_during_probe
+        assert bool(current['retired_at']) is (not changed_during_probe)
+    assert bool(removed) is (not changed_during_probe)
+
 def test_verification_replay_preserves_committed_replica_expiry(monkeypatch):
     main=source('openlist',root='/main',redirect_compatible=True);second=source('openlist',root='/second',redirect_compatible=True)
     rid=uuid.uuid4();tid=uuid.uuid4()

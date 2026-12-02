@@ -147,7 +147,8 @@ def sync_item(emby,item_id,roles,force=False):
         if not path or not Path(path).is_file():continue
         exists=bool(item.get('BackdropImageTags')) if role=='Backdrop' else bool(item.get('ImageTags',{}).get(role))
         content=Path(path).read_bytes();sha=digest(content.hex())
-        if exists and (not force or known.get(role)==sha):continue
+        tag=(item.get('BackdropImageTags') or [''])[0] if role=='Backdrop' else item.get('ImageTags',{}).get(role,'')
+        if exists and (not force or known.get(role)==sha and known.get(role+':tag')==tag):continue
         image=next((x for x in infos if x.get('ImageType')==role and (role!='Backdrop' or int(x.get('ImageIndex') or 0)==0)),{})
         native=image.get('Path','')
         if native.startswith('/media/jianwei/'):
@@ -168,7 +169,12 @@ def sync_item(emby,item_id,roles,force=False):
         known[role]=sha;changed+=1
         db.save_setting('artwork_sync:'+str(item_id),known)
     if changed:db.save_setting('artwork_sync:'+str(item_id),known)
-    if refresh:emby.api('POST','/Items/'+str(item_id)+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'None','ImageRefreshMode':'Default','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
+    if refresh:emby.api('POST','/Items/'+str(item_id)+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'Default','ImageRefreshMode':'Default','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
+    if changed:
+        current=emby.api('GET','/Items',params={'Ids':str(item_id),'Fields':'ImageTags','Limit':1}).json().get('Items',[])
+        if current:
+            for role in roles:known[role+':tag']=(current[0].get('BackdropImageTags') or [''])[0] if role=='Backdrop' else current[0].get('ImageTags',{}).get(role,'')
+            db.save_setting('artwork_sync:'+str(item_id),known)
     return changed
 
 def sync(emby,series_id,identity,files,meta,force=False):

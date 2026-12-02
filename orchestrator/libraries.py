@@ -59,6 +59,12 @@ def install(app,admin):
         return {'items':definitions(),'emby':[{'name':x['Name'],'id':x.get('ItemId'),'paths':x.get('Locations',[]),'type':x.get('CollectionType')} for x in existing]}
     @app.post('/api/libraries/provision',dependencies=[Depends(admin)])
     def create():return provision()
+    @app.post('/api/libraries/covers',dependencies=[Depends(admin)])
+    def covers():
+        from .library_art import apply
+        rows=db.connectors('emby')
+        if not rows:raise HTTPException(409,'请先连接 Emby')
+        return apply(adapter(rows[0]))
     @app.post('/api/libraries/sync',dependencies=[Depends(admin)])
     def synchronize():
         db.save_setting('library_catalog_checked',0)

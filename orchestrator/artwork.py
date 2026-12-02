@@ -64,6 +64,31 @@ def first_frame(entry,target):
         if not conn.execute('SELECT pg_try_advisory_xact_lock(67922123) AS ok').fetchone()['ok']:return False
         return _first_frame(entry,target)
 
+def _mp4_tail(client,url,path,total):
+    """Complete only a bounded MP4 index range; preserve original file offsets."""
+    head=path.stat().st_size
+    if total<=head or total>1024**4:return False
+    start=max(head,total-1024**2);end=total-1
+    for hop in range(4):
+        endpoint(url)
+        with client.stream('GET',url,headers={'User-Agent':'JianweiArtwork/0.6','Range':f'bytes={start}-{end}'}) as response:
+            if response.status_code in (301,302,307,308):
+                from urllib.parse import urljoin
+                url=urljoin(url,response.headers['location']);continue
+            expected=f'bytes {start}-{end}/{total}'
+            if response.status_code!=206 or response.headers.get('Content-Range')!=expected:return False
+            raw=bytearray();began=time.monotonic()
+            for chunk in response.iter_bytes(65536):
+                raw.extend(chunk)
+                if len(raw)>end-start+1 or time.monotonic()-began>20:return False
+            if len(raw)!=end-start+1:return False
+            # Sparse holes take no SSD blocks. An invalid or ignored Range never
+            # creates a huge file or writes a full upstream response to disk.
+            with path.open('r+b') as output:
+                output.truncate(total);output.seek(start);output.write(raw)
+            return True
+    return False
+
 def _first_frame(entry,target):
     """Decode one frame from at most 24 MiB; no video encoding or remux output."""
     from .adapters import OpenList,account_slot
@@ -77,11 +102,11 @@ def _first_frame(entry,target):
                 with account_slot(row),httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
                     for hop in range(4):
                         endpoint(url)
-                        with client.stream('GET',url,headers={'User-Agent':'JianweiArtwork/0.6','Range':'bytes=0-25165823'}) as response:
+                        with client.stream('GET',url,headers={'User-Agent':'JianweiArtwork/0.6','Range':'bytes=0-20971519'}) as response:
                             if response.status_code in (301,302,307,308):
                                 from urllib.parse import urljoin
                                 url=urljoin(url,response.headers['location']);continue
-                            response.raise_for_status();remaining=24*1024**2;started=time.monotonic()
+                            response.raise_for_status();remaining=20*1024**2;started=time.monotonic()
                             with path.open('wb') as output:
                                 for chunk in response.iter_bytes(65536):
                                     output.write(chunk[:remaining]);remaining-=min(remaining,len(chunk))
@@ -90,11 +115,23 @@ def _first_frame(entry,target):
                             break
                     else:return False
             else:path=local_path(entry['path'],[config.ROOT/'downloads',config.ROOT/'staging',config.ROOT/'library'])
-            result=subprocess.run([sys.executable,'-m','orchestrator.frame','-nostdin','-v','error','-max_alloc','33554432','-threads','1','-filter_threads','1','-protocol_whitelist','file,pipe','-analyzeduration','5000000','-probesize','5000000','-i',str(path),'-frames:v','1','-an','-vf','scale=960:-2','-f','image2pipe','-vcodec','mjpeg','pipe:1'],capture_output=True,timeout=30)
+            args=[sys.executable,'-m','orchestrator.frame','-nostdin','-v','error','-max_alloc','33554432','-threads','1','-filter_threads','1','-protocol_whitelist','file,pipe','-analyzeduration','5000000','-probesize','5000000','-i',str(path),'-frames:v','1','-an','-vf','scale=960:-2','-f','image2pipe','-vcodec','mjpeg','pipe:1']
+            result=subprocess.run(args,capture_output=True,timeout=30)
+            if result.returncode and entry.get('connector_id') and b'moov atom not found' in result.stderr:
+                with account_slot(row),httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
+                    complete=_mp4_tail(client,url,path,int(entry.get('size') or 0))
+                if complete:result=subprocess.run(args,capture_output=True,timeout=30)
             if result.returncode or not result.stdout or len(result.stdout)>8*1024**2:return False
             raw=jpeg(result.stdout)
             with Image.open(io.BytesIO(raw)) as image:
-                if max(ImageStat.Stat(image).mean)<8:return False
+                black=max(ImageStat.Stat(image).mean)<8
+            if black:
+                retry=args.copy();retry[retry.index('-i'):retry.index('-i')]=['-ss','1']
+                result=subprocess.run(retry,capture_output=True,timeout=30)
+                if result.returncode or not result.stdout or len(result.stdout)>8*1024**2:return False
+                raw=jpeg(result.stdout)
+                with Image.open(io.BytesIO(raw)) as image:
+                    if max(ImageStat.Stat(image).mean)<8:return False
             atomic_write(target,raw);return True
     except Exception:return False
 

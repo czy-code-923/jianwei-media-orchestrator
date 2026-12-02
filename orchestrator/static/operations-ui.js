@@ -7,6 +7,7 @@ window.JWExtra=(()=>{
  const btn=(a,id,text,cls='')=>`<button class="${cls}" data-action="${a}" data-id="${H.esc(id||'')}">${text}</button>`;
  const size=v=>JWFeatures.size(v);
  function storageFields(policy={},rows=accounts){
+  policy=JWSource.policy(policy);
   const available=rows.filter(x=>x.kind==='openlist'&&x.enabled),primary=policy.primary_account||policy.account_ids?.[0]||'';
   return JWSource.fields(policy)+`<details class="storage-picker" open><summary>主盘与限时副本</summary>${H.select('primary_account','主盘（原始资源长期保留）',[['','沿用默认存储策略'],...available.map(x=>[x.id,x.name])],primary)}<div class="replica-account-grid">${available.map(x=>{const copy=policy.secondary_accounts?.find(v=>v.account_id===x.id);return `<div class="replica-setting">${H.check('secondary:'+x.id,x.name+' · 作为副盘',!!copy)}${H.field('retention:'+x.id,'保存天数（0 为永久）',copy?.retention_days??3,'number')}</div>`}).join('')}</div><p class="field-help">主盘不能同时选为副盘。每一集副本验证后独立计时，到期退出新播放分配，观看结束且宽限后删除。修改订阅仅影响后续新任务，旧副本期限保留；主盘不删除。</p></details>`;
  }

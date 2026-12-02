@@ -1,8 +1,9 @@
 'use strict';
 window.JWSource=(()=>{
- let rows=[];
- async function prepare(H){rows=(await H.api('sources')).items;}
- function fields(p={}){return `<details class="storage-picker"><summary>下载来源 · 自动 / 优先 / 仅指定</summary><label>选择策略<select name="source_mode"><option value="auto" ${!p.site_ids?.length||p.source_mode==='auto'?'selected':''}>自动：先合规 RSS 缓存，目标画质不足再查 API</option><option value="prefer" ${p.source_mode==='prefer'?'selected':''}>优先所选来源，不可用时允许其他来源</option><option value="only" ${(p.source_mode==='only'||p.site_ids?.length&&!p.source_mode)?'selected':''}>仅所选来源，失败后等待或人工更换</option></select></label><div class="replica-account-grid">${rows.map(x=>`<label><input type="checkbox" name="site:${esc(x.id)}" ${p.site_ids?.includes(x.id)?'checked':''}>${esc(x.name)}${x.blocked_reason?' · '+esc(x.blocked_reason):''}</label>`).join('')}</div><p class="field-help">身份、季集、容量校验先行。同一站点的 RSS 可绑定 PT 站点，共用暂停与分享率保护。已下单种子不自动换源，避免影响保种义务。策略修改只影响之后创建的剧集任务；已有任务保留快照。</p></details>`;}
+ let rows=[],defaults={};
+ async function prepare(H){const data=await H.api('sources');rows=data.items;defaults=data.default_policy||{};}
+ function policy(p={}){return {...defaults,...p,...(p.site_ids?.length&&!p.source_mode?{source_mode:'only'}:{})};}
+ function fields(p={}){p=policy(p);return `<details class="storage-picker"><summary>下载来源 · 自动 / 优先 / 仅指定</summary><label>选择策略<select name="source_mode"><option value="auto" ${!p.site_ids?.length||p.source_mode==='auto'?'selected':''}>自动：先合规 RSS 缓存，目标画质不足再查 API</option><option value="prefer" ${p.source_mode==='prefer'?'selected':''}>优先所选来源，不可用时允许其他来源</option><option value="only" ${(p.source_mode==='only'||p.site_ids?.length&&!p.source_mode)?'selected':''}>仅所选来源，失败后等待或人工更换</option></select></label><div class="replica-account-grid">${rows.map(x=>`<label><input type="checkbox" name="site:${esc(x.id)}" ${p.site_ids?.includes(x.id)?'checked':''}>${esc(x.name)}${x.blocked_reason?' · '+esc(x.blocked_reason):''}</label>`).join('')}</div><p class="field-help">身份、季集、容量校验先行。同一站点的 RSS 可绑定 PT 站点，共用暂停与分享率保护。已下单种子不自动换源，避免影响保种义务。策略修改只影响之后创建的剧集任务；已有任务保留快照。</p></details>`;}
  function data(f,p={}){return f.has('source_mode')?{...p,source_mode:f.get('source_mode'),site_ids:rows.filter(x=>f.has('site:'+x.id)).map(x=>x.id)}:p;}
  const handles=a=>['source-settings','source-config','api-guide'].includes(a);
  async function action(a,id,H){
@@ -12,5 +13,5 @@ window.JWSource=(()=>{
   const x=rows.find(x=>x.id===id),p=x.settings;
   H.modal('下载保护 · '+x.name,H.check('download_enabled','允许此来源下单',p.download_enabled)+H.field('download_priority','相同画质的站点优先级（0–100）',p.download_priority??50,'number')+H.field('pause_hours','从现在起暂停小时数（0 解除临时暂停）',Math.max(0,Math.ceil(((p.download_paused_until||0)-Date.now()/1000)/3600)),'number')+H.field('download_reason','暂停原因 / 风控备注',p.download_reason||'')+H.field('ratio_current','当前分享率（可留空，手工登记）',p.ratio_current??'','number')+H.field('ratio_floor','低于此分享率不下载（0 不限制）',p.ratio_floor||0,'number')+(x.kind==='rss'?H.select('download_site_id','关联 PT 站点，共用下载避让',[['','独立 RSS'],...rows.filter(r=>r.kind!=='rss').map(r=>[r.id,r.name])],p.download_site_id||''):'')+'<p class="field-help">不会自动读取所有站点分享率。填写的当前分享率须按站点实际情况维护；限流仍由站点实际响应触发退避。</p>',async f=>H.api('sources/'+id,'PUT',{download_enabled:f.has('download_enabled'),download_priority:Number(f.get('download_priority')),download_paused_until:Number(f.get('pause_hours'))?Math.floor(Date.now()/1000+Number(f.get('pause_hours'))*3600):0,download_reason:f.get('download_reason'),ratio_current:f.get('ratio_current')===''?null:Number(f.get('ratio_current')),ratio_floor:Number(f.get('ratio_floor')),download_site_id:f.get('download_site_id')||null}));
  }
- return {prepare,fields,data,handles,action};
+ return {prepare,policy,fields,data,handles,action};
 })();

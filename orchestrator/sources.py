@@ -48,7 +48,7 @@ def rank(candidates,policy,rows,rejected=()):
         seen.add(key);selected.append(dict(x))
     def key(x):
         row=rows[x['source']];cfg=row['config'];source=cfg.get('download_site_id') or x['source']
-        prefer=(len(preferred)-preferred.index(source)) if source in preferred else (len(preferred)-preferred.index(x['source'])) if x['source'] in preferred else 0
+        prefer=int(source in preferred or x['source'] in preferred)
         quality=media.quality(x['title'])['resolution']
         return ((prefer if policy.get('source_mode')=='prefer' else 0),quality==desired,media.resolution_rank(quality),int(cfg.get('download_priority',50)),int(x['seeders']),-int(x['size']),fingerprint(x))
     return sorted(selected,key=key,reverse=True)

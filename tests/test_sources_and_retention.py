@@ -44,6 +44,7 @@ def test_preferred_fallback_and_quality_priority_are_deterministic():
     choices=[candidate(a,'Fixture.1080p'),candidate(b)]
     assert sources.rank(choices,{'quality':'2160p'},rows)[0]['source']==b
     assert sources.rank(choices,{'quality':'2160p','source_mode':'prefer','site_ids':[a]},rows)[0]['source']==a
+    assert sources.rank(choices,{'quality':'2160p','source_mode':'prefer','site_ids':[a,b]},rows)[0]['source']==b
     with db.tx() as c:c.execute('UPDATE connectors SET enabled=false WHERE id=%s',(uuid.UUID(a),))
     assert sources.rank(choices,{'source_mode':'prefer','site_ids':[a]},sources.catalog())[0]['source']==b
 

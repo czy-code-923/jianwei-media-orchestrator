@@ -10,7 +10,8 @@ from .adapters import adapter,OpenList
 from .security import seal,unseal,cloud_path
 
 def storage_policy(value):
-    value=dict(value)
+    from .sources import normalize
+    value=normalize(value)
     primary=value.get('primary_account') or next(iter(value.get('account_ids',[])),None)
     second=value.get('secondary_accounts',[])
     if second and not primary:

@@ -217,7 +217,10 @@ def transfer_entry(entry):
         if not entry['identity'].get('media_id'):
             with db.tx() as c:c.execute("UPDATE feed_entries SET state='review',error='请确认资料编号后执行' WHERE id=%s",(entry['id'],))
             return True
-        policy={k:cfg[k] for k in ('primary_account','secondary_accounts','max_size_gb','quality','upgrade_quality') if k in cfg}
+        from . import sources
+        own=sources.catalog().get(str(entry['feed_id']))
+        if not own or not sources.eligible(own,cfg,sources.catalog()):raise UpstreamError('RSS 对应下载来源已暂停、分享率不足或不在允许范围；保留候选等待调整',retry_after=1800)
+        policy={k:cfg[k] for k in ('primary_account','secondary_accounts','max_size_gb','quality','upgrade_quality','source_mode','site_ids') if k in cfg}
         policy.update(mode=cfg.get('mode','upload_then_delete'))
         if cfg.get('target_account'):policy['account_ids']=[cfg['target_account']]
         # A broad RSS feed follows only explicitly subscribed identities; unknown
@@ -229,7 +232,10 @@ def transfer_entry(entry):
         job=workflow.create_job(entry.get('display_title') or entry['title'],entry['identity'],policy)
         candidate={'id':entry['fingerprint'],'title':entry['title'],'source':str(entry['feed_id']),'url_secret':seal({'url':secret['url']}),'size':entry['size'],'seeders':1,'rss':True}
         with db.tx() as c:
-            if job['state']=='searching':c.execute('UPDATE jobs SET context=context||%s,next_run=now() WHERE id=%s',(Jsonb({'selected_candidate':candidate,'manual_run':bool(entry['manual_run'])}),job['id']))
+            if job['state']=='searching':
+                patch={'manual_run':bool(entry['manual_run'])}
+                if entry['manual_run']:patch['selected_candidate']=candidate
+                c.execute('UPDATE jobs SET context=context||%s,next_run=now() WHERE id=%s',(Jsonb(patch),job['id']))
             c.execute("UPDATE feed_entries SET state='importing',job_id=%s WHERE id=%s",(job['id'],entry['id']))
         return True
     row=next((x for x in db.connectors('openlist') if str(x['id'])==cfg.get('target_account')),None)
@@ -362,7 +368,10 @@ def install(app,admin):
                       (fid,body.name,info['kind'],info['provider'],seal({'url':url}),Jsonb(cfg),body.enabled))
             db.audit('feed_config','资源订阅已保存，分享口令或 RSS 凭据已加密',fid,conn=c)
             if info['kind']=='rss':
-                c.execute("INSERT INTO connectors(id,kind,name,enabled,config,secret) VALUES(%s,'rss',%s,true,%s,%s) ON CONFLICT(id) DO UPDATE SET enabled=true,config=excluded.config,secret=excluded.secret",(fid,'RSS · '+body.name,Jsonb({'url':'https://'+info['host'],'interval_seconds':5,'concurrency':1,'subscription_only':True}),seal({'feed_url':url})))
+                prior=c.execute('SELECT config FROM connectors WHERE id=%s',(fid,)).fetchone()
+                source_cfg=(prior['config'] if prior else {})|{'url':'https://'+info['host'],'interval_seconds':5,'concurrency':1,'subscription_only':True}
+                if 'download_site_id' in cfg:source_cfg['download_site_id']=cfg['download_site_id']
+                c.execute("INSERT INTO connectors(id,kind,name,enabled,config,secret) VALUES(%s,'rss',%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,config=excluded.config,secret=excluded.secret",(fid,'RSS · '+body.name,body.enabled,Jsonb(source_cfg),seal({'feed_url':url})))
         return {'ok':True,**info}
 
     @app.post('/api/feeds/{fid}/check',dependencies=[Depends(admin)])

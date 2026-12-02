@@ -22,6 +22,9 @@ class UpstreamError(RuntimeError):
 class Deferred(UpstreamError):
     pass
 
+class ConfirmationRejected(RuntimeError):
+    safe_message='管理员当前密码验证未通过或尝试过于频繁；同步密钥未被更改'
+
 def torrent_payload_size(raw):
     """Validate payload size and torrent paths before handing data to qBittorrent."""
     if len(raw)>10*1024*1024:raise UpstreamError('种子元数据过大',permanent=True)
@@ -159,6 +162,7 @@ class Adapter:
 
     def request(self, method, path, **kwargs):
         priority=kwargs.pop('playback_priority',False)
+        confirmation=kwargs.pop('credential_confirmation',False)
         url = path if path.startswith(('https://', 'http://')) else self.base + path
         endpoint(url, bool(self.cfg.get('allow_private')), {self.host})
         uploading=method.upper()=='PUT' and '/api/fs/put' in url
@@ -169,6 +173,10 @@ class Adapter:
                 kind=type(e).__name__
                 raise UpstreamError('上游传输暂未完成（'+kind+'）' if uploading else '上游连接失败（'+kind+'）') from e
             if r.status_code >= 400:
+                if confirmation and self.row['kind']=='twilight' and path=='/api/v2/integrations/media-worker/renew' and r.status_code in (403,429):
+                    # Password typos do not invalidate an otherwise valid worker
+                    # credential or open the connector's authorization circuit.
+                    raise ConfirmationRejected()
                 delay = r.headers.get('Retry-After', '120')
                 if r.status_code==409:
                     raise UpstreamError('远端状态冲突，等待重新对账',409,60)

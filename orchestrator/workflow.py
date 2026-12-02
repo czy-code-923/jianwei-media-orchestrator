@@ -42,6 +42,9 @@ def create_job(title, identity, policy=None, conn=None):
         ident_id=uuid.uuid4()
         generation=old['generation']+1 if old else 1
         p=config.DEFAULT_POLICY | db.setting('policy',{}) | (policy or {})
+        if (policy or {}).get('site_ids') and 'source_mode' not in policy:p['source_mode']='only'
+        from .sources import normalize
+        p=normalize(p)
         if p.get('primary_account'):p['account_ids']=[p['primary_account']]
         return c.execute('INSERT INTO jobs(id,asset_key,generation,title,identity,policy) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *',
                          (ident_id,key,generation,title[:250],Jsonb(ident),Jsonb(p))).fetchone()
@@ -171,26 +174,16 @@ def step(job):
             transition(job,'searching',min(75,10+len(chosen if existing else [])*60//max(1,len(ctx['expected']))),ctx,300)
             return
         titles=[job['title'],meta.get('original_title',''),meta.get('original_name',''),meta.get('_title',''),*meta.get('_aliases',[])]
-        from . import rss_rules
-        candidates=[ctx['selected_candidate']] if ctx.get('selected_candidate') else rss_rules.candidates(identity)
-        candidates=[x for x in candidates if media.matches(x,identity,titles)]
-        for row in ([] if candidates else db.connectors()):
-            if job['policy'].get('site_ids') and str(row['id']) not in job['policy']['site_ids']:continue
-            if row['kind'] not in ('mteam','torznab','rss') or row['config'].get('subscription_only'):
-                continue
-            try:
-                candidates.extend(x for x in adapter(row).search(identity,job['title']) if media.matches(x,identity,titles))
-            except UpstreamError as e:
-                db.audit('source_error',redacted_error(e),row['id'])
-                continue
-        candidates=[x for x in candidates if (x['size']>0 or x.get('rss')) and x['size']<=float(job['policy']['max_size_gb'])*1024**3 and x['seeders']>0]
+        from . import sources
+        if ctx.get('source_retry_at') and time.time()>=ctx['source_retry_at']:
+            ctx.pop('rejected_candidates',None);ctx.pop('source_retry_at',None)
+        candidates=sources.collect(identity,job['title'],titles,job['policy'],ctx.get('selected_candidate'),ctx.get('rejected_candidates',[]))
         if not candidates:
-            raise UpstreamError('未找到身份、季集和容量均符合条件的资源',retry_after=21600)
+            raise UpstreamError('当前下载来源策略下暂无身份、季集、画质和容量均合规的资源；请在下载源调度 / 任务处理检查暂停、分享率或指定来源',retry_after=600 if ctx.get('rejected_candidates') else 21600)
         desired=job['policy'].get('quality','2160p')
         if job['policy'].get('upgrade') and job['policy'].get('upgrade_quality'):
             candidates=[x for x in candidates if media.resolution_rank(media.quality(x['title'])['resolution'])>=media.resolution_rank(desired)]
             if not candidates:raise Deferred('尚未检索到目标高清版本，保留现有资源并等待下一轮',retry_after=21600)
-        candidates.sort(key=lambda x:(media.quality(x['title'])['resolution']==desired,media.resolution_rank(media.quality(x['title'])['resolution']),x['seeders'],-x['size']),reverse=True)
         ctx['candidate']=dict(candidates[0])
         if ctx['candidate'].get('url'):
             ctx['candidate']['url_secret']=seal({'url':ctx['candidate'].pop('url')})
@@ -212,8 +205,23 @@ def step(job):
             needed=job['context']['candidate']['size']
             if free-needed<float(job['policy']['min_free_gb'])*1024**3:
                 raise Deferred('磁盘低水位，下载调度已背压',retry_after=600)
-            row=next(x for x in db.connectors() if str(x['id'])==ctx['candidate']['source'])
-            torrent=adapter(row).torrent(ctx['candidate'])
+            from . import sources
+            rows=sources.catalog();row=rows.get(ctx['candidate']['source'])
+            if not sources.eligible(row,job['policy'],rows):
+                ctx.pop('candidate',None)
+                if ctx.get('selected_candidate'):raise Deferred('手选来源暂不可下载，请更换候选或解除站点暂停',retry_after=600)
+                transition(job,'searching',5,ctx,1);return
+            try:torrent=adapter(row).torrent(ctx['candidate'])
+            except UpstreamError as e:
+                # Never switch sources after qBittorrent accepted a torrent;
+                # preserve its files and tracker obligations for manual handling.
+                if ctx.get('selected_candidate'):raise
+                ctx.setdefault('rejected_candidates',[]).append(sources.fingerprint(ctx['candidate']))
+                ctx['rejected_candidates']=ctx['rejected_candidates'][-100:]
+                ctx['source_retry_at']=int(time.time())+600
+                ctx['source_failover_note']=redacted_error(e);ctx.pop('candidate',None)
+                db.audit('source_failover','取种未下单，改用其他合规候选；下载器已有任务不会自动换源',job['id'])
+                transition(job,'searching',5,ctx,3);return
             from .adapters import torrent_payload_size
             actual_size=torrent_payload_size(torrent)
             from .capacity import admit

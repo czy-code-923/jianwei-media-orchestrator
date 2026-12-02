@@ -126,12 +126,16 @@ def step(task):
                 next(response.iter_bytes(chunk_size=1),b'')
         resource_id=uuid.uuid4()
         with db.tx() as c:
-            labels=source['labels']|{'replica_of':str(source['id'])}
+            labels={k:v for k,v in source['labels'].items() if k not in ('owned_replica','replica_task','replica_of','replica_verified_at','retention_days')}|{'replica_of':str(source['id'])}
             saved=c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,emby_item_id,emby_source_id,verified_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now()) ON CONFLICT(COALESCE(connector_id,\'00000000-0000-0000-0000-000000000000\'::uuid),path) DO UPDATE SET available=true,verified_at=now() RETURNING id',
                             (resource_id,source['asset_key'],target_account['id'],remote,source['size'],Jsonb(source['identity']),Jsonb(labels),source['emby_item_id'],source['emby_source_id'])).fetchone()
             ctx['resource_id']=str(saved['id']);ctx['verified']=True
             days=int(ctx.get('retention_days',0))
-            c.execute("UPDATE resources SET available=true,retired_at=NULL,expires_at=CASE WHEN %s>0 THEN now()+%s*interval '1 day' ELSE NULL END,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s",(days,days,Jsonb({'owned_replica':True,'replica_task':str(task['id']),'replica_of':str(source['id'])}),saved['id']))
+            # Replaying verification after a crash must not extend an already
+            # committed retention deadline.
+            prior=c.execute('SELECT expires_at,retired_at,labels FROM resources WHERE id=%s FOR UPDATE',(saved['id'],)).fetchone()
+            first=bool(prior['retired_at']) or not prior['labels'].get('replica_verified_at')
+            c.execute("UPDATE resources SET available=true,retired_at=NULL,expires_at=CASE WHEN %s THEN CASE WHEN %s>0 THEN now()+%s*interval '1 day' ELSE NULL END ELSE expires_at END,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s",(first,days,days,Jsonb({'owned_replica':True,'replica_task':str(task['id']),'replica_of':str(source['id']),'retention_days':days,'replica_verified_at':prior['labels'].get('replica_verified_at') or int(time.time())}),saved['id']))
             c.execute('DELETE FROM remote_delete_receipts WHERE resource_id=%s',(saved['id'],))
         update(task,'cleaning',ctx);return
     if task['state']=='cleaning':
@@ -199,7 +203,7 @@ class Copy(BaseModel):
 def install(app,admin):
     @app.get('/api/replicas',dependencies=[Depends(admin)])
     def tasks():
-        with db.tx() as c:return {'policy':policy(),'items':c.execute('SELECT t.id,t.state,t.error,t.attempts,t.updated_at,r.path,r.size,c.name AS target FROM replica_tasks t JOIN resources r ON r.id=t.source_id JOIN connectors c ON c.id=t.target_id ORDER BY t.updated_at DESC LIMIT 50').fetchall()}
+        with db.tx() as c:return {'policy':policy(),'items':c.execute("SELECT t.id,t.state,t.error,t.attempts,t.updated_at,r.path,r.size,c.name AS target,t.context->>'retention_days' AS retention_days,copy.expires_at,copy.retired_at FROM replica_tasks t JOIN resources r ON r.id=t.source_id JOIN connectors c ON c.id=t.target_id LEFT JOIN resources copy ON copy.id::text=t.context->>'resource_id' ORDER BY t.updated_at DESC LIMIT 50").fetchall()}
     @app.put('/api/gateway/policy',dependencies=[Depends(admin)])
     def save_policy(body:Policy):
         value=body.model_dump();value['target_accounts']=[str(x) for x in body.target_accounts]
@@ -235,6 +239,11 @@ def expire_one():
 
 def _expire_claim(row):
     with db.tx() as c:
+        # Same order as reserve(): account then resource. A stale candidate
+        # cannot acquire a new playback slot after this transaction retires it.
+        c.execute('SELECT id FROM connectors WHERE id=%s FOR UPDATE',(row['connector_id'],))
+        current=c.execute('SELECT retired_at,expires_at FROM resources WHERE id=%s FOR UPDATE',(row['id'],)).fetchone()
+        if not current or current['retired_at'] or not current['expires_at'] or current['expires_at'].timestamp()>time.time():return False
         source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL AND retired_at IS NULL',(row['source_id'],)).fetchone()
         if not source or source['emby_item_id']!=row['emby_item_id'] or source['emby_source_id']!=row['emby_source_id']:return False
         active=c.execute('SELECT 1 FROM playback_leases WHERE item_id=%s AND connector_id=%s AND expires_at>now() LIMIT 1',(row['emby_item_id'],row['connector_id'])).fetchone()

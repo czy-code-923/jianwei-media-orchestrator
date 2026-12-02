@@ -8,13 +8,13 @@ window.JWExtra=(()=>{
  const size=v=>JWFeatures.size(v);
  function storageFields(policy={},rows=accounts){
   const available=rows.filter(x=>x.kind==='openlist'&&x.enabled),primary=policy.primary_account||policy.account_ids?.[0]||'';
-  return `<details class="storage-picker" open><summary>主盘与限时副本</summary>${H.select('primary_account','主盘（原始资源长期保留）',[['','沿用默认存储策略'],...available.map(x=>[x.id,x.name])],primary)}<div class="replica-account-grid">${available.map(x=>{const copy=policy.secondary_accounts?.find(v=>v.account_id===x.id);return `<div class="replica-setting">${H.check('secondary:'+x.id,x.name+' · 作为副盘',!!copy)}${H.field('retention:'+x.id,'保存天数（0 为永久）',copy?.retention_days??3,'number')}</div>`}).join('')}</div><p class="field-help">主盘不能同时选为副盘。副本验证完成后开始计时，到期且无活动观看时清理；主盘文件保留。</p></details>`;
+  return JWSource.fields(policy)+`<details class="storage-picker" open><summary>主盘与限时副本</summary>${H.select('primary_account','主盘（原始资源长期保留）',[['','沿用默认存储策略'],...available.map(x=>[x.id,x.name])],primary)}<div class="replica-account-grid">${available.map(x=>{const copy=policy.secondary_accounts?.find(v=>v.account_id===x.id);return `<div class="replica-setting">${H.check('secondary:'+x.id,x.name+' · 作为副盘',!!copy)}${H.field('retention:'+x.id,'保存天数（0 为永久）',copy?.retention_days??3,'number')}</div>`}).join('')}</div><p class="field-help">主盘不能同时选为副盘。每一集副本验证后独立计时，到期退出新播放分配，观看结束且宽限后删除。修改订阅仅影响后续新任务，旧副本期限保留；主盘不删除。</p></details>`;
  }
  function storageData(form,previous={}){
   const primary=form.get('primary_account')||previous.primary_account||previous.account_ids?.[0];
-  return {...previous,...(primary?{primary_account:primary,account_ids:[primary]}:{}),secondary_accounts:accounts.filter(x=>form.has('secondary:'+x.id)).map(x=>({account_id:x.id,retention_days:Number(form.get('retention:'+x.id))}))};
+  return {...JWSource.data(form,previous),...(primary?{primary_account:primary,account_ids:[primary]}:{}),secondary_accounts:accounts.filter(x=>form.has('secondary:'+x.id)).map(x=>({account_id:x.id,retention_days:Number(form.get('retention:'+x.id))}))};
  }
- async function prepare(){accounts=(await H.api('connectors')).items;return accounts}
+ async function prepare(){await JWSource.prepare(H);accounts=(await H.api('connectors')).items;return accounts}
  async function render(page,helpers){H=helpers;
   if(page==='libraries'){
    const data=await H.api('libraries');library=data.items;

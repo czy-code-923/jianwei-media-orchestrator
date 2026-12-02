@@ -61,6 +61,7 @@ class Search(BaseModel):
     title:str=Field(min_length=1,max_length=250)
     identity:dict
     quality:str=Field(default='2160p',pattern='^(2160p|1080p|720p|any)$')
+    policy:dict=Field(default_factory=dict)
 
 class Execute(BaseModel):
     result_id:uuid.UUID
@@ -87,17 +88,16 @@ def content_search(body):
     meta=media.metadata(body.identity,body.title)
     titles=[body.title,meta.get('_title',''),meta.get('original_name',''),meta.get('original_title',''),*meta.get('_aliases',[])]
     results=[]
-    for source in db.connectors():
-        if source['kind'] not in ('mteam','torznab','rss') or source['config'].get('subscription_only'):continue
-        try:candidates=adapter(source).search(body.identity,body.title)
-        except UpstreamError as e:
-            db.audit('search_error',e.safe_message,source['id']);continue
-        for candidate in candidates[:100]:
+    from . import sources
+    policy=sources.normalize(body.policy|{'quality':body.quality})
+    candidates=sources.collect(body.identity,body.title,titles,policy,force_api=True)
+    for source in sources.catalog().values():
+        for candidate in [x for x in candidates if x['source']==str(source['id'])][:100]:
             matched=media.matches(candidate,body.identity,titles)
             if not matched:continue
             quality=media.quality(candidate['title'])
             rid=uuid.uuid4()
-            payload={'candidate':candidate,'identity':body.identity,'title':body.title,'quality':body.quality}
+            payload={'candidate':candidate,'identity':body.identity,'title':body.title,'quality':body.quality,'source_policy':policy}
             with db.tx() as c:
                 c.execute("INSERT INTO search_results(id,secret,expires_at) VALUES(%s,%s,now()+interval '30 minutes')",(rid,seal(payload)))
             results.append({'id':str(rid),'title':candidate['title'],'size':candidate['size'],'seeders':candidate['seeders'],'quality':quality,'site':source['name']})
@@ -128,6 +128,8 @@ def attach(jid,body):
     return {'ok':True,'id':str(jid)}
 
 def install(app,admin):
+    from . import source_admin
+    source_admin.install(app,admin)
     from . import feeds,notifications,replicas,metadata_history,libraries,operations,cloud_auth
     feeds.install(app,admin)
     notifications.install(app,admin)
@@ -259,7 +261,7 @@ def install(app,admin):
             ident=dict(data['identity']);start=ident.pop('episode',1);ident.pop('episode_start',None);ident.pop('episode_end',None)
             sid=uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-subscription:'+media.asset_key(ident))
             with db.tx() as c:c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled) VALUES(%s,%s,%s,%s,true) ON CONFLICT(id) DO UPDATE SET policy=excluded.policy,enabled=true,next_run=now()',
-                (sid,data['title'],Jsonb(ident),Jsonb(chosen_policy|{'start_episode':start,'site_ids':[data['candidate']['source']]})))
+                (sid,data['title'],Jsonb(ident),Jsonb(chosen_policy|{'start_episode':start,'source_mode':'prefer','site_ids':[data['candidate']['source']]})))
         if job['state']!='searching':return {'id':job['id'],'state':job['state'],'message':'已关联同媒体任务，未重复创建'}
         with db.tx() as c:
             candidate=data['candidate']

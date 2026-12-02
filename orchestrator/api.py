@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from . import config, db, media, workflow
 from . import cloud
-from .adapters import CAPABILITIES, REGISTRY, adapter
+from .adapters import CAPABILITIES, REGISTRY, adapter, ConfirmationRejected
 from .media import TMDB, TVDB
 from .music import MusicBrainz
 from .security import GuardError, digest, endpoint, local_path, password_check, password_hash, redacted_error, seal, unseal
@@ -444,7 +444,9 @@ def renew_worker(body:Login):
     if not rows:
         raise HTTPException(409,'尚未配置同步连接')
     try:
-        result=adapter(rows[0]).api('POST','/api/v2/integrations/media-worker/renew',json={'password':body.password})
+        result=adapter(rows[0]).api('POST','/api/v2/integrations/media-worker/renew',json={'password':body.password},credential_confirmation=True)
+    except ConfirmationRejected as e:
+        raise HTTPException(403,e.safe_message) from e
     except Exception as e:
         raise HTTPException(400,'续期未完成，请确认原后台已更新、密钥仍有效、原管理员密码正确') from e
     db.audit('credential_renewal','求片工作器密钥已续期，权限仍为 media:sync；不保存管理员密码')

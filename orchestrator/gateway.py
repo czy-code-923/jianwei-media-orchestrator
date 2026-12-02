@@ -33,7 +33,7 @@ class Resolve(BaseModel):
     viewer: str=Field(default='',max_length=64,pattern=r'^[a-f0-9]*$')
     media_source_id:str=Field(default='',max_length=100,pattern=r'^[A-Za-z0-9_-]*$')
 
-def reserve(connector,item_id,viewer,media_source_id=''):
+def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
     """同账号事务串行分配；API 并发和实际播放槽位分别计算。"""
     with db.tx() as c:
         account=c.execute('SELECT config,enabled FROM connectors WHERE id=%s FOR UPDATE',(connector,)).fetchone()
@@ -41,6 +41,7 @@ def reserve(connector,item_id,viewer,media_source_id=''):
         # removing an account. Check the locked current row before leasing it.
         if not account or not account['enabled'] or account['config'].get('deleting') or account['config'].get('deleted'):
             return False
+        if resource_id and not c.execute('SELECT 1 FROM resources WHERE id=%s AND connector_id=%s AND available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE',(resource_id,connector)).fetchone():return False
         cfg=account['config']
         own=c.execute('SELECT * FROM playback_leases WHERE viewer=%s AND item_id=%s FOR UPDATE',(viewer,item_id)).fetchone()
         live=own and own['connector_id']==connector and own['media_source_id']==media_source_id and own['expires_at']>c.execute('SELECT now() AS n').fetchone()['n']
@@ -76,7 +77,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
     capacity=False
     viewer=viewer or digest(ip+'\0'+ua)
     for _,r in candidates:
-        if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id']):
+        if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id'],r['id']):
             capacity=True
             continue
         # 缓存隔离至账号、资源、UA、客户端 IP 和映射版本。

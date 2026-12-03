@@ -7,6 +7,14 @@ from test_workflow import isolated
 from test_sources_and_retention import source
 from test_automation import resource,row,META
 
+def test_exclusive_episode_images_removed_without_touching_series_or_siblings():
+    from orchestrator import config,resource_delete
+    folder=config.ROOT/'library'/'Show'/'Season 01';folder.mkdir(parents=True)
+    for name in ['Show - S01E167-thumb.jpg','Show - S01E167.jpg','Show - S01E169-thumb.jpg','poster.jpg']:(folder/name).write_bytes(b'fixture')
+    removed=resource_delete.remove_exclusive_sidecars(str(folder/'Show - S01E167.strm'))
+    assert sorted(removed)==['Show - S01E167-thumb.jpg','Show - S01E167.jpg']
+    assert (folder/'Show - S01E169-thumb.jpg').exists() and (folder/'poster.jpg').exists()
+
 def test_source_priority_rejects_auxiliary_id_as_movie_id_and_adapts_new_config(monkeypatch):
     source('bangumi');source('tmdb')
     db.save_setting('metadata_policy',{'priority':['bangumi','tmdb']})

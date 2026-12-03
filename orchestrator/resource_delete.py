@@ -44,6 +44,15 @@ def absent(cloud,path):
         if not isinstance(entries,list) or type(listing.get('total')) is not int or listing['total']!=len(entries) or any(e.get('name')==name for e in entries):raise error
         return None
 
+def remove_exclusive_sidecars(mapping):
+    """Remove only images named for this file; keep season/series artwork."""
+    path=Path(mapping);removed=[]
+    for suffix in ('.jpg','.jpeg','.png','.webp','-thumb.jpg','-thumb.png','-landscape.jpg','-poster.jpg'):
+        image=path.with_name(path.stem+suffix)
+        if image.is_file():
+            local_path(image,[config.ROOT/'library']).unlink();removed.append(image.name)
+    return removed
+
 def perform(task):
     from .adapters import adapter
     plan=unseal(task['secret']);rows=plan['resources'];ids=[uuid.UUID(r['id']) for r in rows]
@@ -66,6 +75,7 @@ def perform(task):
         with db.tx() as c:
             shared_mapping=c.execute("SELECT 1 FROM resources WHERE NOT(id=ANY(%s)) AND ((%s<>'' AND emby_item_id=%s AND emby_source_id=%s) OR labels->>'library_path'=%s) LIMIT 1",(ids,resource['emby_item_id'],resource['emby_item_id'],resource['emby_source_id'],mapping or '/none')).fetchone()
         if mapping and not shared_mapping:
+            remove_exclusive_sidecars(mapping)
             for path in (Path(mapping),Path(mapping).with_suffix('.nfo')):
                 if path.exists():local_path(path,[config.ROOT/'library']).unlink()
             folder=Path(mapping).parent

@@ -6,6 +6,7 @@ import shutil
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urljoin
 import httpx
@@ -46,7 +47,35 @@ def enqueue(source_id,target_id,retention_days=0):
 def update(task,state,context,wait=3):
     with db.tx() as c:c.execute("UPDATE replica_tasks SET state=%s,context=%s,error='',updated_at=now(),next_run=now()+%s*interval '1 second' WHERE id=%s",(state,Jsonb(context),wait,task['id']))
 
-def download(source,row,path,limit):
+@contextmanager
+def download_slot(row):
+    """Background transfers share account capacity and leave room to watch."""
+    lease=uuid.uuid4();stop=threading.Event()
+    with db.tx() as c:
+        live=c.execute('SELECT config,enabled FROM connectors WHERE id=%s FOR UPDATE',(row['id'],)).fetchone()
+        if not live or not live['enabled']:raise Deferred('源账号已停用，保留副本断点',retry_after=300)
+        cfg=live['config'];capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
+        keep=max(1,int(cfg.get('background_reserved_slots',1)))
+        playing=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['id'],)).fetchone()['n']
+        copying=c.execute("SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND scope='download' AND expires_at>now()",(row['id'],)).fetchone()['n']
+        if playing+copying>=capacity-keep:raise Deferred('保留前台观看槽位，后台跨盘下载等待；单槽位账号不并行拉取',retry_after=120)
+        c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'download',now()+interval '3 minutes')",(lease,row['id']))
+    def pulse():
+        while not stop.wait(25):
+            with db.tx() as c:c.execute("UPDATE account_leases SET expires_at=now()+interval '3 minutes' WHERE id=%s",(lease,))
+    thread=threading.Thread(target=pulse,daemon=True);thread.start()
+    def check():
+        with db.tx() as c:
+            live=c.execute('SELECT config,enabled FROM connectors WHERE id=%s',(row['id'],)).fetchone()
+            count=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND scope='download' AND expires_at>now()) AS n",(row['id'],row['id'])).fetchone()['n']
+        cfg=live['config'] if live else {};capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
+        if not live or not live['enabled'] or count>capacity-max(1,int(cfg.get('background_reserved_slots',1))):raise Deferred('前台播放优先或槽位已调整，后台下载暂停并保留断点',retry_after=120)
+    try:yield check
+    finally:
+        stop.set();thread.join(timeout=1)
+        with db.tx() as c:c.execute('DELETE FROM account_leases WHERE id=%s',(lease,))
+
+def download(source,row,path,limit,check=None):
     expected=source['size']
     path.parent.mkdir(parents=True,exist_ok=True)
     if path.exists() and (path.is_symlink() or path.stat().st_nlink!=1):raise UpstreamError('副本暂存路径异常',permanent=True)
@@ -69,9 +98,11 @@ def download(source,row,path,limit):
                     content_range=response.headers.get('content-range','')
                     if not content_range.startswith('bytes '+str(offset)+'-') or not content_range.endswith('/'+str(expected)):raise UpstreamError('副本断点范围未通过校验',permanent=True)
                 elif offset:offset=0
-                started=time.monotonic();written=0
+                started=time.monotonic();written=0;last_check=started
                 with path.open('ab' if offset else 'wb') as f:
                     for chunk in response.iter_bytes(chunk_size=65536):
+                        if check and time.monotonic()-last_check>=5:check();last_check=time.monotonic()
+                        if time.monotonic()-started>900:raise Deferred('单轮跨盘传输达到15分钟，保存断点后继续调度其他任务',retry_after=60)
                         if offset+written+len(chunk)>expected:raise UpstreamError('副本下载超出原文件大小',permanent=True)
                         f.write(chunk);written+=len(chunk)
                         delay=written/max(1,limit*1024)-(time.monotonic()-started)
@@ -96,7 +127,9 @@ def step(task):
     cloud_path(remote,target_account['config']['root'])
     if task['state'] in ('queued','downloading'):
         if task['state']=='queued':update(task,'downloading',ctx)
-        download(source,source_account,path,int(cfg['copy_limit_kib']))
+        if path.exists() and path.stat().st_size==source['size']:download(source,source_account,path,int(cfg['copy_limit_kib']))
+        else:
+            with download_slot(source_account) as check:download(source,source_account,path,int(cfg['copy_limit_kib']),check)
         with path.open('rb') as file:ctx['local_sha256']=hashlib.file_digest(file,'sha256').hexdigest()
         update(task,'uploading',ctx);return
     if task['state']=='uploading':

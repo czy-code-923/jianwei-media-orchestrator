@@ -78,6 +78,7 @@ class Attach(BaseModel):
     identity:dict=Field(default_factory=dict)
 
 class GatewaySettings(BaseModel):
+    background_reserved_slots:int=Field(default=1,ge=1,le=100)
     delivery_mode:str|None=Field(default=None,pattern='^(direct|proxy|auto|off)$')
     stream_proxy_enabled:bool|None=None
     max_concurrent:int=Field(default=2,ge=1,le=100)
@@ -406,7 +407,7 @@ def install(app,admin):
             from . import cloud
             try:proxy_result=cloud.sync_stream_proxy(cid,body.stream_proxy_enabled)
             except Exception:raise HTTPException(409,'未能同步挂载的原生代理能力，账号开关未保存；请检查授权和挂载') from None
-        cfg={'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
+        cfg={'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'background_reserved_slots':body.background_reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
         for key in ('interval_seconds','concurrency'):
             if getattr(body,key) is not None:cfg[key]=getattr(body,key)
         if body.stream_proxy_enabled is not None:cfg['stream_proxy_enabled']=body.stream_proxy_enabled

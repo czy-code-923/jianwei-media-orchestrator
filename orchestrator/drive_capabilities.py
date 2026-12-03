@@ -22,6 +22,8 @@ def declaration(name,definition):
 
 def present(row,definition=None,native=None):
     cfg=row['config'];decl=declaration(cfg.get('driver',''),definition or {'config':cfg.get('provider_capabilities',{})})
+    from .tv_playback import paired
+    if paired(cfg):decl|={'only_proxy':False,'direct_candidate':True,'note':'Cookie挂载负责读写；已绑定'+cfg['tv_playback_driver']+'读取原文件302，共用此账号接口预算与播放槽位。'}
     policy=mode(cfg);direct=bool(cfg.get('redirect_compatible') and decl['direct_candidate'] and policy in ('direct','auto'))
     proxy=bool(cfg.get('stream_proxy_enabled') and policy in ('proxy','auto'))
     needs_auth=bool(cfg.get('managed_cloud') and native is None or native is not None and native.get('status')!='work')

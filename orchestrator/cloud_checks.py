@@ -40,7 +40,8 @@ def install(app,admin):
     def probe(cid:uuid.UUID,body:Probe):
         with db.tx() as c:row=c.execute("SELECT * FROM connectors WHERE id=%s AND kind='openlist'",(cid,)).fetchone()
         if not row:raise HTTPException(404,'网盘账号不存在')
-        result={'directory':None,'direct_link':False,'range':False,'head':False,'proxy_only':bool(row['config'].get('provider_capabilities',{}).get('only_proxy')),'kind':body.kind,'tested_at':int(time.time()),'state':'untested'}
+        from .tv_playback import only_proxy
+        result={'directory':None,'direct_link':False,'range':False,'head':False,'proxy_only':only_proxy(row['config']),'kind':body.kind,'tested_at':int(time.time()),'state':'untested'}
         try:
             cloud=OpenList(row);path=body.path
             if not path:

@@ -565,3 +565,5 @@ from . import site_catalog
 site_catalog.install(app,admin)
 from . import request_dispatch
 request_dispatch.install(app,admin)
+from . import tv_playback
+tv_playback.install(app,admin)

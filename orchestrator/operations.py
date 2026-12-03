@@ -170,6 +170,9 @@ def install(app,admin):
     @app.post('/api/connectors/{cid}/delete',dependencies=[Depends(admin)])
     def delete_connector(cid:uuid.UUID,body:Confirm):
         if not body.confirm:raise HTTPException(400,'请确认移除连接，保留远端所有文件')
+        with db.tx() as c:
+            if c.execute("SELECT 1 FROM connectors WHERE config->>'tv_playback_id'=%s AND config->>'deleted' IS DISTINCT FROM 'true'",(str(cid),)).fetchone():raise HTTPException(409,'此TV通道仍被Cookie账号用于播放，请先解除绑定再移除')
+            if c.execute("SELECT 1 FROM connectors WHERE id=%s AND config ? 'tv_playback_id'",(cid,)).fetchone():raise HTTPException(409,'此账号已绑定TV读取通道，请先解除绑定再移除')
         def references(value):
             if isinstance(value,dict):return any(references(x) for x in value.values())
             if isinstance(value,list):return any(references(x) for x in value)

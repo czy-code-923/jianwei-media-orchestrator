@@ -247,13 +247,14 @@ class OpenList(Adapter):
         return self.call('get', {'path': self.path(path), 'password': self.secret.get('path_password','')}) or {}
 
     def link(self, path, ua,priority=False):
-        if self.cfg.get('provider_capabilities',{}).get('only_proxy'):
+        from .tv_playback import only_proxy,playback_path
+        if only_proxy(self.cfg):
             raise NeedsProxy('当前安装驱动的私有文件接口需要授权头，不能裸302；请使用账号流式代理')
         # /fs/get may return OpenList's own /p URL when WebProxy is enabled.
         # Managed /fs/link exposes the real provider reference to the server
         # only; vendor headers are inspected and never sent to clients.
         raw_api=bool(self.cfg.get('managed_cloud'))
-        data = self.json('POST', '/api/fs/link' if raw_api else '/api/fs/get', json={'path': self.path(path), 'password': self.secret.get('path_password','')},headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua},playback_priority=priority)
+        data = self.json('POST', '/api/fs/link' if raw_api else '/api/fs/get', json={'path': playback_path(self.cfg,path), 'password': self.secret.get('path_password','')},headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua},playback_priority=priority)
         if data.get('code') != 200:
             raise UpstreamError('无法取得网盘直链', int(data.get('code',500)))
         result = data.get('data') or {}

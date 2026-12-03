@@ -397,7 +397,8 @@ def install(app,admin):
         if body.reserved_slots>=body.max_concurrent:raise HTTPException(400,'预留槽位必须小于总播放槽位')
         with db.tx() as c:current=c.execute("SELECT * FROM connectors WHERE id=%s AND kind='openlist'",(cid,)).fetchone()
         if not current:raise HTTPException(404,'网盘账号不存在')
-        if body.delivery_mode in ('direct','auto') and (not current['config'].get('redirect_compatible') or current['config'].get('provider_capabilities',{}).get('only_proxy')):
+        from .tv_playback import only_proxy
+        if body.delivery_mode in ('direct','auto') and (not current['config'].get('redirect_compatible') or only_proxy(current['config'])):
             raise HTTPException(409,'请先用该账号的样本完成302直链验证，再选择包含直链的策略')
         if body.delivery_mode is not None:body.stream_proxy_enabled=body.delivery_mode in ('proxy','auto')
         proxy_result={}

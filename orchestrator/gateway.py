@@ -83,6 +83,7 @@ def verified_direct_url(target,ua):
     raise UpstreamError('网盘直链跳转次数超过限制')
 
 def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False):
+    from .tv_playback import only_proxy
     viewer=viewer or digest(ip+'\0'+ua)
     with db.tx() as c:
         rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND r.available AND r.retired_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(item_id,media_source_id,media_source_id)).fetchall()
@@ -91,8 +92,9 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
     candidates=[]
     with db.tx() as c:sticky=c.execute('SELECT connector_id FROM playback_leases WHERE item_id=%s AND viewer=%s AND expires_at>now()',(item_id,viewer)).fetchone()
     for row in rows:
+        if row['config'].get('playback_helper_for'):continue
         policy=drive_capabilities.mode(row['config'])
-        direct=policy in ('direct','auto') and row['config'].get('redirect_compatible',False) and not row['config'].get('provider_capabilities',{}).get('only_proxy') and row['health'].get('direct_backoff_until',0)<=time.time()
+        direct=policy in ('direct','auto') and row['config'].get('redirect_compatible',False) and not only_proxy(row['config']) and row['health'].get('direct_backoff_until',0)<=time.time()
         proxy=delivery and policy in ('proxy','auto') and row['config'].get('stream_proxy_enabled',False)
         if not direct and not proxy:continue
         with db.tx() as c:

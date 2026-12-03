@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS schema_version(version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS settings(key text PRIMARY KEY, value jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS administrators(username text PRIMARY KEY,password_hash text NOT NULL,totp text NOT NULL DEFAULT '',enabled boolean NOT NULL DEFAULT true,created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS connectors(
  id uuid PRIMARY KEY, kind text NOT NULL, name text NOT NULL, enabled boolean NOT NULL DEFAULT false,
  config jsonb NOT NULL DEFAULT '{}', secret text NOT NULL DEFAULT '',
@@ -142,3 +143,7 @@ ALTER TABLE requests ADD COLUMN IF NOT EXISTS job_record_state text NOT NULL DEF
 ALTER TABLE requests ADD COLUMN IF NOT EXISTS job_record_id uuid;
 CREATE TABLE IF NOT EXISTS account_waiters(id uuid PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,expires_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS account_waiters_live ON account_waiters(connector_id,expires_at);
+
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS username text;
+ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_interval_seconds_check;
+ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_interval_seconds_check CHECK(interval_seconds BETWEEN 600 AND 604800);

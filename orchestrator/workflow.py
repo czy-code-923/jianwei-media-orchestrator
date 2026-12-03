@@ -183,7 +183,12 @@ def step(job):
             ctx.pop('rejected_candidates',None);ctx.pop('source_retry_at',None)
         candidates=sources.collect(identity,job['title'],titles,job['policy'],ctx.get('selected_candidate'),ctx.get('rejected_candidates',[]))
         if not candidates:
+            if job['policy'].get('_subscription_id'):
+                ctx['_waiting_sources']=True
+                transition(job,'searching',0,ctx,min(21600,int(job['policy'].get('rss_interval_seconds',900))))
+                return
             raise UpstreamError('当前下载来源策略下暂无身份、季集、画质和容量均合规的资源；请在下载源调度 / 任务处理检查暂停、分享率或指定来源',retry_after=600 if ctx.get('rejected_candidates') else 21600)
+        ctx.pop('_waiting_sources',None)
         desired=job['policy'].get('quality','2160p')
         if job['policy'].get('upgrade') and job['policy'].get('upgrade_quality'):
             candidates=[x for x in candidates if media.resolution_rank(media.quality(x['title'])['resolution'])>=media.resolution_rank(desired)]
@@ -202,43 +207,47 @@ def step(job):
         tag='jw-'+str(job['id'])
         torrents=qb.find(tag)
         if not torrents:
-            all_active=qb.api('GET','torrents/info',params={'filter':'downloading'}).json()
-            if len(all_active)>=int(job['policy'].get('max_active',2)):
-                raise Deferred('下载并发达到预算，等待空闲槽位',retry_after=60)
-            free=shutil.disk_usage(config.ROOT).free
-            needed=job['context']['candidate']['size']
-            if free-needed<float(job['policy']['min_free_gb'])*1024**3:
-                raise Deferred('磁盘低水位，下载调度已背压',retry_after=600)
-            from . import sources
-            rows=sources.catalog();row=rows.get(ctx['candidate']['source'])
-            if not sources.eligible(row,job['policy'],rows):
-                ctx.pop('candidate',None)
-                if ctx.get('selected_candidate'):raise Deferred('手选来源暂不可下载，请更换候选或解除站点暂停',retry_after=600)
-                transition(job,'searching',5,ctx,1);return
-            try:torrent=adapter(row).torrent(ctx['candidate'])
-            except UpstreamError as e:
-                # Never switch sources after qBittorrent accepted a torrent;
-                # preserve its files and tracker obligations for manual handling.
-                if ctx.get('selected_candidate'):raise
-                ctx.setdefault('rejected_candidates',[]).append(sources.fingerprint(ctx['candidate']))
-                ctx['rejected_candidates']=ctx['rejected_candidates'][-100:]
-                ctx['source_retry_at']=int(time.time())+600
-                ctx['source_failover_note']=redacted_error(e);ctx.pop('candidate',None)
-                db.audit('source_failover','取种未下单，改用其他合规候选；下载器已有任务不会自动换源',job['id'])
-                transition(job,'searching',5,ctx,3);return
-            from .adapters import torrent_payload_size
-            actual_size=torrent_payload_size(torrent)
-            from .capacity import admit
-            admit(job,actual_size)
-            if actual_size>float(job['policy']['max_size_gb'])*1024**3:
-                raise UpstreamError('实际种子文件总容量超过任务预算，未下单',permanent=True)
-            if free-actual_size<float(job['policy']['min_free_gb'])*1024**3:
-                raise Deferred('实际种子容量触发磁盘低水位，未下单',retry_after=600)
-            directory=config.ROOT/'downloads'/str(job['id'])
-            directory.mkdir(parents=True,exist_ok=True)
-            qb.add(torrent,tag,str(directory),int(job['policy'].get('download_limit_kib',4096)))
-            transition(job,'downloading',10,ctx,30)
-            return
+            with db.tx() as admission:
+                admission.execute('SELECT pg_advisory_xact_lock(67922154)')
+                from .automation import settings as automation_settings
+                all_active=qb.api('GET','torrents/info',params={'filter':'downloading'}).json()
+                active=[x for x in all_active if x.get('state') not in ('pausedDL','stoppedDL','queuedDL','error','missingFiles')]
+                if len(active)>=int(automation_settings()['max_downloads']):
+                    raise Deferred('下载并发达到预算，等待空闲槽位',retry_after=60)
+                free=shutil.disk_usage(config.ROOT).free
+                needed=job['context']['candidate']['size']
+                if free-needed<float(job['policy']['min_free_gb'])*1024**3:
+                    raise Deferred('磁盘低水位，下载调度已背压',retry_after=600)
+                from . import sources
+                rows=sources.catalog();row=rows.get(ctx['candidate']['source'])
+                if not sources.eligible(row,job['policy'],rows):
+                    ctx.pop('candidate',None)
+                    if ctx.get('selected_candidate'):raise Deferred('手选来源暂不可下载，请更换候选或解除站点暂停',retry_after=600)
+                    transition(job,'searching',5,ctx,1);return
+                try:torrent=adapter(row).torrent(ctx['candidate'])
+                except UpstreamError as e:
+                    # Never switch sources after qBittorrent accepted a torrent;
+                    # preserve its files and tracker obligations for manual handling.
+                    if ctx.get('selected_candidate'):raise
+                    ctx.setdefault('rejected_candidates',[]).append(sources.fingerprint(ctx['candidate']))
+                    ctx['rejected_candidates']=ctx['rejected_candidates'][-100:]
+                    ctx['source_retry_at']=int(time.time())+600
+                    ctx['source_failover_note']=redacted_error(e);ctx.pop('candidate',None)
+                    db.audit('source_failover','取种未下单，改用其他合规候选；下载器已有任务不会自动换源',job['id'])
+                    transition(job,'searching',5,ctx,3);return
+                from .adapters import torrent_payload_size
+                actual_size=torrent_payload_size(torrent)
+                from .capacity import admit
+                admit(job,actual_size)
+                if actual_size>float(job['policy']['max_size_gb'])*1024**3:
+                    raise UpstreamError('实际种子文件总容量超过任务预算，未下单',permanent=True)
+                if free-actual_size<float(job['policy']['min_free_gb'])*1024**3:
+                    raise Deferred('实际种子容量触发磁盘低水位，未下单',retry_after=600)
+                directory=config.ROOT/'downloads'/str(job['id'])
+                directory.mkdir(parents=True,exist_ok=True)
+                qb.add(torrent,tag,str(directory),int(job['policy'].get('download_limit_kib',4096)))
+                transition(job,'downloading',10,ctx,30)
+                return
         tor=torrents[0]
         if float(tor.get('progress',0))>=1 and not (config.DEFAULT_POLICY | db.setting('policy',{})).get('seed_enabled',True) and tor.get('state') not in ('stoppedUP','pausedUP'):
             qb.stop(tor['hash'])
@@ -254,7 +263,12 @@ def step(job):
             p=local_path(str(config.ROOT/'downloads'/str(job['id'])/f['name']),[config.ROOT/'downloads'/str(job['id'])])
             if p.stat().st_size!=int(f['size']) or time.time()-p.stat().st_mtime<30:
                 raise Deferred('文件尚未稳定落盘',retry_after=60)
-            files.append({'path':str(p),'name':p.name,'size':p.stat().st_size,'seeding':True})
+            from . import naming
+            parsed=naming.parse(f['name'])
+            name=p.name
+            if not parsed.get('manual_reason') and parsed.get('season') and parsed.get('episode'):
+                name=naming.standard_name({'_title':job['title']},identity|{'season':parsed['season'],'episode':parsed['episode']},p.name)
+            files.append({'path':str(p),'name':name,'size':p.stat().st_size,'seeding':True})
         files=select_files(files,identity,ctx['expected'],job['policy'].get('quality','1080p'))
         if not coverage(files,identity,ctx['expected']):
             # Partial season packs remain usable: import every requested episode
@@ -399,6 +413,8 @@ def step(job):
                 if f.get('staging') and Path(f['staging']).exists():
                     row=next(x for x in db.connectors('openlist') if str(x['id'])==f['connector_id'])
                     f['cleanup_result']=media.cleanup(job,f['staging'],f['path'],f['id'],OpenList(row))
+                from .download_cleanup import one_file
+                f['source_cleanup_result']=one_file(job,f)
         from . import replicas
         replicas.plan_job(job)
         transition(job,'completed',100,ctx)

@@ -40,21 +40,35 @@ def asset_key(identity):
     return base
 
 def episode_number(name):
+    import unicodedata
+    name=unicodedata.normalize('NFKC',name)
     match=re.search(r'(?i)S(\d{1,3})[ ._-]*E(\d{1,4})', name)
     if not match:match=re.search(r'第\s*(\d{1,3})\s*季[^\d]*第?\s*(\d{1,4})\s*集',name)
-    return (int(match[1]),int(match[2])) if match else None
+    if match:return int(match[1]),int(match[2])
+    from .naming import number
+    season=re.search(r'第([零一二三四五六七八九十百千\d]+)[季期]|시즌\s*(\d{1,3})',name)
+    episode=re.search(r'第([零一二三四五六七八九十百千\d]+)[集話话]|(?:제\s*)?(\d{1,4})\s*[화회](?:$|\W)',name)
+    if season and episode:return number(season[1]) if season[1] else int(season[2]),number(episode[1]) if episode[1] else int(episode[2])
+    return None
 
 
 def release_scope(name):
     """Only explicit season/range syntax; resolution/year numbers are not episodes."""
+    import unicodedata
+    name=unicodedata.normalize('NFKC',name)
     season=re.search(r'(?i)(?:\bS|Season[ ._-]*)(\d{1,3})\b|第\s*(\d{1,3})\s*季',name)
     ep=re.search(r'(?i)S(\d{1,3})[ ._-]*E(\d{1,4})(?:\s*[-~至到]\s*(?:S\1[ ._-]*)?E?(\d{1,4}))?',name)
     if ep:
         start=int(ep[2]);end=int(ep[3] or start)
         return {'season':int(ep[1]),'start':start,'end':end,'pack':bool(ep[3])} if 1<=start<=end<=10000 else {}
     season_number=int(season[1] or season[2]) if season else None
+    if season_number is None:
+        foreign=re.search(r'第(\d{1,3})期|시즌\s*(\d{1,3})',name)
+        if foreign:season_number=int(foreign[1] or foreign[2])
     numbered=re.search(r'(?i)(?:第\s*)?(\d{1,4})\s*[-~至到]\s*(\d{1,4})\s*(?:集|话|話|eps?\b)',name)
     if numbered and 1<=int(numbered[1])<=int(numbered[2])<=10000:return {'season':season_number,'start':int(numbered[1]),'end':int(numbered[2]),'pack':True}
+    single=episode_number(name)
+    if single:return {'season':single[0],'start':single[1],'end':single[1],'pack':False}
     return {'season':season_number,'pack':True} if season_number is not None and re.search(r'(?i)complete|全集|合集|全\s*\d+\s*集|pack',name) else {}
 
 def entry_name(name,identity,title):

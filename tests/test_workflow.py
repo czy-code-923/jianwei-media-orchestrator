@@ -15,7 +15,7 @@ def isolated(tmp_path,monkeypatch):
     monkeypatch.setattr(sec,'ROOT',tmp_path)
     db.migrate()
     with db.tx() as c:
-        c.execute('TRUNCATE resource_automation,audit,cleanup_receipts,outbox,requests,resources,jobs,subscriptions,index_cursors,account_leases,link_cache,connectors,settings,sessions,rate_limits,feeds,media_operations,search_results,resource_deletions,resource_suppressions,source_search_cache RESTART IDENTITY CASCADE')
+        c.execute('TRUNCATE administrators,resource_automation,audit,cleanup_receipts,outbox,requests,resources,jobs,subscriptions,index_cursors,account_leases,link_cache,connectors,settings,sessions,rate_limits,feeds,media_operations,search_results,resource_deletions,resource_suppressions,source_search_cache RESTART IDENTITY CASCADE')
     (tmp_path/'staging').mkdir();(tmp_path/'downloads').mkdir()
 
 IDENT={'source':'tmdb','media_id':123,'media_type':'movie'}

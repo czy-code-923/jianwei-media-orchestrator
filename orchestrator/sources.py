@@ -53,6 +53,21 @@ def rank(candidates,policy,rows,rejected=()):
         return ((prefer if policy.get('source_mode')=='prefer' else 0),quality==desired,media.resolution_rank(quality),int(cfg.get('download_priority',50)),int(x['seeders']),-int(x['size']),fingerprint(x))
     return sorted(selected,key=key,reverse=True)
 
+def query(row,identity,title,policy,force=False):
+    from .security import seal,unseal
+    from .automation import settings
+    cfg=settings();rss=row['kind']=='rss'
+    interval=int(policy.get('rss_interval_seconds',cfg['rss_seconds']) if rss else policy.get('api_interval_seconds',cfg['api_seconds']))
+    interval=max(600 if rss else 3600,min(604800,interval))
+    key=digest('source-poll:'+str(row['id'])+':'+('rss' if rss else title))
+    with db.tx() as c:
+        c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,52))',(key,))
+        cached=c.execute('SELECT value FROM source_search_cache WHERE key=%s AND expires_at>now()',(key,)).fetchone()
+        if cached and (not force or rss):return unseal(cached['value'])
+        items=adapter(row).search(identity,title)
+        c.execute("INSERT INTO source_search_cache(key,value,expires_at) VALUES(%s,%s,now()+%s*interval '1 second') ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",(key,seal(items),interval))
+        return items
+
 def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=False):
     from . import rss_rules
     rows=catalog()
@@ -71,6 +86,6 @@ def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=Fal
         if policy.get('source_mode')!='prefer' or candidates[0]['source'] in preferred or winner['config'].get('download_site_id') in preferred:return candidates
     for row in rows.values():
         if not eligible(row,policy,rows) or row['config'].get('subscription_only'):continue
-        try:candidates.extend(x for x in adapter(row).search(identity,title) if media.matches(x,identity,titles))
+        try:candidates.extend(x for x in query(row,identity,title,policy,force_api) if media.matches(x,identity,titles))
         except UpstreamError as e:db.audit('source_error',redacted_error(e),row['id'])
     return rank([x for x in candidates if not single_auto or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)

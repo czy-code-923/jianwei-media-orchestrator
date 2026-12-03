@@ -75,8 +75,9 @@ def admin(request:Request):
     if len(token)<32:
         raise HTTPException(401,'请登录管理后台')
     with db.tx() as c:
-        row=c.execute('SELECT token_hash FROM sessions WHERE token_hash=%s AND expires_at>now()',(digest(token),)).fetchone()
-    if not row:
+        row=c.execute('SELECT token_hash,username FROM sessions WHERE token_hash=%s AND expires_at>now()',(digest(token),)).fetchone()
+    from .admin_accounts import credential
+    if not row or row.get('username') and not credential(row['username']):
         raise HTTPException(401,'管理会话已过期')
 
 class Login(BaseModel):
@@ -91,14 +92,17 @@ def login(body:Login,request:Request,response:Response):
         row=c.execute("INSERT INTO rate_limits(key,count,reset_at) VALUES(%s,1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.reset_at<now() THEN 1 ELSE rate_limits.count+1 END,reset_at=CASE WHEN rate_limits.reset_at<now() THEN excluded.reset_at ELSE rate_limits.reset_at END RETURNING count",('login:'+ip,)).fetchone()
     if row['count']>10:
         raise HTTPException(429,'登录尝试过多，请十分钟后再试')
-    if not hmac.compare_digest(body.username.encode(),db.setting('admin_username','admin').encode()) or not password_check(body.password,db.setting('admin_hash','')):
+    from .admin_accounts import credential
+    record=credential(body.username)
+    if not record or not password_check(body.password,record['password_hash']):
         raise HTTPException(401,'账号或密码不正确')
     from .management import verify_otp
-    if db.setting('admin_totp') and not verify_otp(unseal(db.setting('admin_totp'))['secret'],body.otp):
+    otp=db.setting('admin_totp','') if record.get('primary') else db.setting('admin_totp:'+body.username,record.get('totp',''))
+    if otp and not verify_otp(unseal(otp)['secret'],body.otp):
         raise HTTPException(401,'请输入有效的动态验证码')
     token=secrets.token_urlsafe(40)
     with db.tx() as c:
-        c.execute("INSERT INTO sessions(token_hash,expires_at) VALUES(%s,now()+interval '8 hours')",(digest(token),))
+        c.execute("INSERT INTO sessions(token_hash,expires_at,username) VALUES(%s,now()+interval '8 hours',%s)",(digest(token),body.username))
     response.set_cookie('jw_admin',token,httponly=True,secure=request.url.scheme=='https' or request.headers.get('x-forwarded-proto')=='https',samesite='strict',max_age=28800)
     return {'ok':True}
 
@@ -389,7 +393,7 @@ def rescrape(body:Rescrape):
 
 class Subscription(Job):
     enabled:bool=False
-    interval_seconds:int=Field(default=21600,ge=3600,le=604800)
+    interval_seconds:int=Field(default=900,ge=600,le=604800)
 
 @app.get('/api/subscriptions',dependencies=[Depends(admin)])
 def subscriptions(page:int=1,q:str='',state:str='',archived:bool=False):
@@ -403,6 +407,7 @@ def subscriptions(page:int=1,q:str='',state:str='',archived:bool=False):
 def subscription(sid:uuid.UUID,body:Subscription):
     from .operations import storage_policy
     body.policy=storage_policy(body.policy)
+    if not 3600<=int(body.policy.get("api_interval_seconds",21600))<=604800:raise HTTPException(400,"令牌检索间隔支持1小时至7天")
     if body.identity.get('source') not in ('tmdb','tvdb') or body.identity.get('media_type') not in ('tv','series'):
         raise HTTPException(400,'自动追新使用 TMDB / TVDB 影视身份；辅助资料请先匹配影视编号')
     if int(body.identity.get('media_id',0))<=0 or not 0<=int(body.identity.get('season',0))<=1000:
@@ -497,6 +502,8 @@ def settings_save(body:Settings):
             raise HTTPException(400,'本地任务并发支持1–4，单文件预算支持1–10000GB；实际仍受SSD准入限制')
         from .operations import storage_policy
         db.save_setting('policy',storage_policy(policy))
+        from .automation import settings as automation_settings
+        db.save_setting('automation',automation_settings()|{'max_downloads':int(policy['max_active'])})
     db.audit('config','系统调度与存储策略已保存')
     return {'ok':True}
 
@@ -543,3 +550,6 @@ app.mount('/static',StaticFiles(directory=Path(__file__).with_name('static')),na
 @app.get('/')
 def index():
     return FileResponse(Path(__file__).with_name('static')/'index.html')
+
+from . import automation
+automation.install(app,admin)

@@ -8,7 +8,8 @@ from .security import redacted_error
 
 class JobBatch(BaseModel):
     ids:list[uuid.UUID]=Field(min_length=1,max_length=100)
-    action:Literal['execute','cancel','retry','archive','restore']
+    action:Literal['execute','cancel','retry','archive','restore','purge']
+    confirm:str=''
 
 class SubscriptionBatch(BaseModel):
     ids:list[uuid.UUID]=Field(min_length=1,max_length=100)
@@ -33,9 +34,13 @@ def install(app,admin,subscription_action):
     # same lifecycle guards rather than writing a second set of SQL mutations.
     paths={'execute':'/api/jobs/{jid}/execute','cancel':'/api/jobs/{jid}/cancel','retry':'/api/jobs/{jid}/retry','archive':'/api/jobs/{jid}/{action}','restore':'/api/jobs/{jid}/{action}'}
     callbacks={action:next(r.endpoint for r in app.routes if getattr(r,'path','')==path and 'POST' in getattr(r,'methods',set())) for action,path in paths.items()}
+    purge=next(r.endpoint for r in app.routes if getattr(r,'path','')=='/api/jobs/{jid}' and 'DELETE' in getattr(r,'methods',set()))
     def job_action(ident,action):
+        if action=='purge':return purge(ident)
         return callbacks[action](ident,action) if action in ('archive','restore') else callbacks[action](ident)
     @app.post('/api/batch/jobs',dependencies=[Depends(admin)])
-    def jobs(body:JobBatch):return run(body.ids,body.action,job_action)
+    def jobs(body:JobBatch):
+        if body.action=='purge' and body.confirm!='清理记录':raise HTTPException(400,'请输入清理记录确认，仅清理回收站任务记录')
+        return run(body.ids,body.action,job_action)
     @app.post('/api/batch/subscriptions',dependencies=[Depends(admin)])
     def subscriptions(body:SubscriptionBatch):return run(body.ids,body.action,subscription_action)

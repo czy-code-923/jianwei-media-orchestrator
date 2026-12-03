@@ -193,7 +193,10 @@ def one():
             result=identify(resource)
             if result['state']=='matched' and batch['organize']:
                 queued=queue_resource(rid);result.update(state='merged' if queued.get('merged') else 'skipped' if queued.get('skipped') else 'queued',reason=queued['message'],job_id=queued.get('id'))
+        if result['state']=='manual':db.audit('recognition_manual',result['reason'],rid)
         result.update(id=str(rid),path=resource['path'] if resource else '')
+        if resource:
+            with db.tx() as c:c.execute("UPDATE resources SET labels=labels||jsonb_build_object('automation_snapshot',jsonb_build_array(path,size,provider_hash,identity)) WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s",(rid,resource['path'],resource['size'],resource['provider_hash']))
         with db.tx() as c:
             next_cursor=batch['cursor']+1
             c.execute("UPDATE resource_automation SET cursor=%s,results=results||%s,state=%s,lease_until=NULL,attempts=0,last_error='',updated_at=now() WHERE id=%s AND cursor=%s",(next_cursor,Jsonb([result]),'completed' if next_cursor==len(batch['ids']) else 'running',batch['id'],batch['cursor']))

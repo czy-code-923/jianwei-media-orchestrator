@@ -75,6 +75,7 @@ def one():
     return False
 
 def subscriptions(manual_only=False):
+    import time
     from datetime import datetime
     from zoneinfo import ZoneInfo
     from .security import redacted_error
@@ -85,7 +86,9 @@ def subscriptions(manual_only=False):
         c.execute("UPDATE subscriptions SET lease_until=now()+interval '5 minutes',manual_requested=false WHERE id=%s",(row['id'],))
     try:
         identity=row['identity']
-        meta=media.metadata(identity,row['title'],force=True)
+        api_interval=int(row['policy'].get('api_interval_seconds',21600))
+        refresh=time.time()-float(row['policy'].get('_metadata_checked',0))>=api_interval
+        meta=media.metadata(identity,row['title'],force=refresh)
         today=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
         seasons=[meta['_season']] if meta.get('_season') else meta.get('_seasons',[])
         episodes=[x|{'season_number':s.get('season_number',identity.get('season',1))} for s in seasons for x in s.get('episodes',[]) if x.get('air_date') and x['air_date']<=today]
@@ -104,7 +107,9 @@ def subscriptions(manual_only=False):
                     versions=c.execute('SELECT labels FROM resources WHERE asset_key=%s AND available AND verified_at IS NOT NULL',(media.asset_key(ident),)).fetchall()
                     desired=media.resolution_rank(policy.get('quality','2160p'))
                     if versions and max(media.resolution_rank(x['labels'].get('resolution','unknown')) for x in versions)<desired:policy['upgrade']=True
-                workflow.create_job(row['title'],ident,policy,conn=c)
+                created=workflow.create_job(row['title'],ident,policy,conn=c)
+                c.execute("UPDATE jobs SET next_run=now() WHERE id=%s AND state='searching' AND context->>'_waiting_sources'='true'",(created['id'],))
+            if refresh:c.execute('UPDATE subscriptions SET policy=policy||%s WHERE id=%s',(Jsonb({'_metadata_checked':int(time.time())}),row['id']))
             c.execute("UPDATE subscriptions SET next_run=CASE WHEN manual_requested THEN now() ELSE now()+interval_seconds*interval '1 second' END,last_error='',last_checked=now(),last_count=%s,lease_until=NULL WHERE id=%s",(len(episodes),row['id']))
             db.audit('subscription','已核实播出集数，重复剧集自动去重',row['id'],{'episodes':len(episodes)},conn=c)
     except Exception as e:
@@ -161,6 +166,9 @@ def main():
             background('mapping-check',mappings.one)
             from . import recognition
             background('resource-recognition',recognition.one)
+            from . import automation
+            background('automatic-import',automation.one)
+            background('automation-alerts',automation.alert_one)
             if not paused:background('equivalent-copies',recognition.alias_one)
             tasks.append(notifications.one)
             if not paused and time.time()-last_hot>=60:

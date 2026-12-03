@@ -59,7 +59,7 @@ window.JWFeatures=(()=>{
   }
   if(page==='security'){
    const data=await H.api('security');cache.security=data;
-   return `<div class="settings-grid"><div class="card">${H.head('管理账号与密码','修改账号','account-settings')}<div class="setting-row">登录账号<b>${H.esc(data.username)}</b></div><p class="muted">独立账号与密码登录；更改账号或密码会撤销已有媒体管家会话。</p></div><div class="card">${H.head('动态验证码')}<p>${data.totp_enabled?'已启用双重验证':'尚未启用动态验证码'}</p><div class="actions">${b(data.totp_enabled?'totp-disable':'totp-prepare','',data.totp_enabled?'关闭动态验证码':'设置动态验证码')}</div></div><div class="card"><h2>访问方式</h2><p>日常求片、追新、刮削与入库可在用户管理系统的 Telegram Mini App 中操作。连接凭据、账号安全和系统更新保留在内网网页总控。</p><p class="muted">Mini App 管理入口只对已验证的管理员开放，不向普通用户开放管理接口。</p></div></div>`
+   return `<div class="settings-grid"><div class="card">${H.head('管理账号与密码','修改账号','account-settings')}<div class="setting-row">登录账号<b>${H.esc(data.username)}</b></div><p class="muted">独立账号与密码登录；更改账号或密码会撤销已有媒体管家会话。</p><div class="path-list"><dt>独立备用管理员</dt><dd>${(data.backup_administrators||[]).map(x=>H.esc(x.username)+(x.enabled?" · 已启用":" · 已停用")).join("<br>")||"尚未配置"}</dd></div></div><div class="card">${H.head('动态验证码')}<p>${data.totp_enabled?'已启用双重验证':'尚未启用动态验证码'}</p><div class="actions">${b(data.totp_enabled?'totp-disable':'totp-prepare','',data.totp_enabled?'关闭动态验证码':'设置动态验证码')}</div></div><div class="card"><h2>访问方式</h2><p>日常求片、追新、刮削与入库可在用户管理系统的 Telegram Mini App 中操作。连接凭据、账号安全和系统更新保留在内网网页总控。</p><p class="muted">Mini App 管理入口只对已验证的管理员开放，不向普通用户开放管理接口。</p></div></div>`
   }
   return '';
  }

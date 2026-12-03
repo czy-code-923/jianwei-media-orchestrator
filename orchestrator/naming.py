@@ -1,18 +1,27 @@
 """Conservative path parsing. A proposal never renames an upstream cloud file."""
-import re
+import re,unicodedata
 from pathlib import PurePosixPath
 from . import media,libraries
 from .security import safe_name
 
 DIGITS={c:i for i,c in enumerate('零一二三四五六七八九')}
 def number(text):
+    text=unicodedata.normalize('NFKC',text)
     if text.isdigit():return int(text)
+    if all(c in DIGITS or c in '十百千' for c in text):
+        total=0;digit=0
+        for c in text:
+            if c in DIGITS:digit=DIGITS[c]
+            else:total+=(digit or 1)*{'十':10,'百':100,'千':1000}[c];digit=0
+        return total+digit
     if text=='两':return 2
     if '十' in text:
         a,b=text.split('十',1);return (DIGITS.get(a,1) if a else 1)*10+DIGITS.get(b,0)
     return DIGITS.get(text)
 
 def clean_title(value):
+    value=unicodedata.normalize('NFKC',value)
+    value=re.split(r'(?i)시즌\s*\d+|제?\s*\d+\s*[화회기]|第[零一二三四五六七八九十百千\d]+(?:話|话|期)',value)[0]
     value=re.sub(r'[\[{](?:tmdb|tvdb)(?:id)?[=:-]\d+[\]}]','',value,flags=re.I)
     value=re.split(r'(?i)S\d{1,3}[ ._-]*E\d|第[零一二三四五六七八九十百\d]+季|第\s*\d+\s*[集话話]',value)[0]
     value=re.split(r'(?i)(?:\b|[ ._-])(?:\d{3,4}p|[48]K|WEB[- .]?DL|WEBRIP|BluRay|HEVC|AVC|H[ .]?26[45]|X26[45]|AAC|DDP|HDR|DOVI)(?:\b|[ ._-])',value)[0]
@@ -21,11 +30,15 @@ def clean_title(value):
     return re.sub(r'[._]+',' ',value).strip(' -_[]()（）')
 
 def parse(path):
+    path=unicodedata.normalize('NFKC',path)
     parts=list(PurePosixPath(path.replace('\\','/')).parts);filename=parts[-1];stem=PurePosixPath(filename).stem
     season_values=[]
     for component in parts:
         match=re.search(r'(?i)(?:Season[ ._-]*|\bS)(\d{1,3})(?:\b|E)|第([零一二三四五六七八九十\d]+)季',component)
         if match:season_values.append(int(match[1]) if match[1] else number(match[2]))
+    for component in parts:
+        match=re.search(r'시즌\s*(\d{1,3})|(?:제\s*)?(\d{1,3})\s*기(?:$|\W)|第([零一二三四五六七八九十百千\d]+)期',component)
+        if match:season_values.append(int(match[1] or match[2]) if match[1] or match[2] else number(match[3]))
     explicit=media.episode_number(stem)
     if explicit:season_values.append(explicit[0])
     seasons=set(x for x in season_values if x is not None)
@@ -35,6 +48,9 @@ def parse(path):
     if episode is None:
         match=re.search(r'(?i)(?:第\s*(\d{1,4})\s*[集话話]|(?:^|[ ._\[-])E(?:P)?[ ._-]*(\d{1,4})(?:\b|[ ._\]-]))',stem)
         if match:episode=int(match[1] or match[2])
+        if episode is None:
+            match=re.search(r'第([零一二三四五六七八九十百千\d]+)[話话集]|(?:제\s*)?(\d{1,4})\s*[화회](?:$|\W)',stem)
+            if match:episode=number(match[1]) if match[1] else int(match[2])
         if episode is None and season is not None:
             match=re.fullmatch(r'(?i)(\d{1,4})(?:[ ._-]*(?:4K|8K|\d{3,4}p|HEVC|H264|H265))*',stem)
             if match:episode=int(match[1])
@@ -46,6 +62,7 @@ def parse(path):
     generic=set(category_map)|{'见微媒体库','电影','剧集','动漫','Movies','TV','TV Shows','media','测试','见微副本','cloud','drive','library','downloads','staging','资源','合集','电视剧'}
     parents=[]
     for part in reversed(parts[1:-1]):
+        if re.fullmatch(r'시즌\s*\d+|(?:제\s*)?\d+\s*기|第[零一二三四五六七八九十百千\d]+期',part):continue
         if part in generic or re.fullmatch(r'(?i)Season[ ._-]*\d+|S\d+|第[零一二三四五六七八九十\d]+季|[\d]+[pP]|[48][kK]|[0-9a-f-]{32,36}|(?:115|cloud|drive)[-_].*',part):continue
         title=clean_title(part)
         if len(title)>=2 and not title.isdigit():parents.append(title)

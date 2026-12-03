@@ -188,7 +188,7 @@ def scan(feed):
                 if index and saved and ident:
                     with db.tx() as c:c.execute("UPDATE feed_entries SET state='skipped',error='同集已优先选择更合适的清晰度版本' WHERE id=%s",(saved['id'],))
         with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'last_filtered':filtered,'last_matched':sum(len(x) for x in groups.values())}),feed['id']))
-        return max(1800,int(cfg.get('interval_seconds',3600)))
+        return max(600,int(cfg.get('interval_seconds',900)))
     row=next((x for x in db.connectors('openlist') if str(x['id'])==cfg.get('target_account')),None)
     if not row:raise UpstreamError('请先选择已授权的目标网盘账号',permanent=True)
     if feed['provider']!='115' or cfg.get('source_account'):return scan_mounted(feed)

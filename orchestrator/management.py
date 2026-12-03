@@ -185,35 +185,47 @@ def install(app,admin):
                     if len(raw)>2*1024*1024:raise HTTPException(413,'海报过大')
         return Response(bytes(raw),media_type='image/png' if filename.endswith('.png') else 'image/jpeg')
     @app.get('/api/security',dependencies=[Depends(admin)])
-    def security_info():
-        return {'username':db.setting('admin_username','admin'),'totp_enabled':bool(db.setting('admin_totp'))}
+    def security_info(request:Request):
+        from .admin_accounts import current_name,totp_key
+        with db.tx() as c:others=c.execute('SELECT username,enabled,created_at FROM administrators ORDER BY created_at').fetchall()
+        return {'username':current_name(request),'totp_enabled':bool(db.setting(totp_key(request))),'backup_administrators':others}
 
     @app.put('/api/security/account',dependencies=[Depends(admin)])
-    def account(body:Account):
-        if not password_check(body.password,db.setting('admin_hash','')):raise HTTPException(403,'当前密码不正确')
-        if db.setting('admin_totp') and not verify_otp(unseal(db.setting('admin_totp'))['secret'],body.otp):raise HTTPException(403,'动态验证码不正确')
+    def account(body:Account,request:Request):
+        from . import admin_accounts
+        if not admin_accounts.check(request,body.password):raise HTTPException(403,'当前密码不正确')
+        if db.setting(admin_accounts.totp_key(request)) and not verify_otp(unseal(db.setting(admin_accounts.totp_key(request)))['secret'],body.otp):raise HTTPException(403,'动态验证码不正确')
         if body.new_password and len(body.new_password)<12:raise HTTPException(400,'新密码至少 12 位')
-        db.save_setting('admin_username',body.username)
-        if body.new_password:db.save_setting('admin_hash',password_hash(body.new_password))
+        name=admin_accounts.current_name(request)
+        if name!=admin_accounts.primary():
+            if body.username!=name:raise HTTPException(400,'备用管理员用户名固定；可以修改独立密码')
+            if body.new_password:
+                with db.tx() as c:c.execute('UPDATE administrators SET password_hash=%s WHERE username=%s',(password_hash(body.new_password),name))
+        else:
+            if body.username!=name and admin_accounts.credential(body.username):raise HTTPException(409,'该管理员用户名已存在')
+            db.save_setting('admin_username',body.username)
+            if body.new_password:db.save_setting('admin_hash',password_hash(body.new_password))
         with db.tx() as c:c.execute('DELETE FROM sessions')
         db.audit('security','管理账号已更新，已有管理会话已撤销')
         return {'ok':True}
 
     @app.post('/api/security/totp/prepare',dependencies=[Depends(admin)])
-    def totp_prepare(body:OTPChange):
-        if not password_check(body.password,db.setting('admin_hash','')):raise HTTPException(403,'当前密码不正确')
+    def totp_prepare(body:OTPChange,request:Request):
+        from . import admin_accounts
+        if not admin_accounts.check(request,body.password):raise HTTPException(403,'当前密码不正确')
         secret=base64.b32encode(secrets.token_bytes(20)).decode().rstrip('=')
-        db.save_setting('totp_pending',seal({'secret':secret,'until':int(time.time())+600}))
+        db.save_setting('totp_pending:'+admin_accounts.current_name(request),seal({'secret':secret,'until':int(time.time())+600}))
         return {'secret':secret,'uri':'otpauth://totp/Jianwei:'+db.setting('admin_username','admin')+'?secret='+secret+'&issuer=Jianwei'}
 
     @app.post('/api/security/totp/{operation}',dependencies=[Depends(admin)])
-    def totp_action(operation:str,body:OTPChange):
-        if not password_check(body.password,db.setting('admin_hash','')):raise HTTPException(403,'当前密码不正确')
-        pending=unseal(db.setting('totp_pending','')) if operation=='enable' else unseal(db.setting('admin_totp',''))
+    def totp_action(operation:str,body:OTPChange,request:Request):
+        from . import admin_accounts
+        if not admin_accounts.check(request,body.password):raise HTTPException(403,'当前密码不正确')
+        pending=unseal(db.setting('totp_pending:'+admin_accounts.current_name(request),'')) if operation=='enable' else unseal(db.setting(admin_accounts.totp_key(request),''))
         if not pending.get('secret') or pending.get('until',int(time.time())+1)<time.time() or not verify_otp(pending['secret'],body.otp):raise HTTPException(403,'动态验证码不正确或设置已过期')
         if operation not in ('enable','disable'):raise HTTPException(400,'未知操作')
-        db.save_setting('admin_totp',seal({'secret':pending['secret']}) if operation=='enable' else '')
-        db.save_setting('totp_pending','')
+        db.save_setting(admin_accounts.totp_key(request),seal({'secret':pending['secret']}) if operation=='enable' else '')
+        db.save_setting('totp_pending:'+admin_accounts.current_name(request),'')
         db.audit('security','已'+('启用' if operation=='enable' else '关闭')+'管理动态验证码')
         return {'ok':True}
 

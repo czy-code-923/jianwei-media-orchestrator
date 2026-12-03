@@ -148,7 +148,7 @@ def _account_slot(row, scope='api'):
         yield
     except UpstreamError as e:
         with db.tx() as c:
-            c.execute("UPDATE connectors SET failures=failures+1, circuit_until=CASE WHEN %s THEN now()+interval '365 days' WHEN failures>=2 OR %s=429 THEN now()+%s*interval '1 second' ELSE circuit_until END,health=%s WHERE id=%s",
+            c.execute("UPDATE connectors SET failures=failures+1, circuit_until=CASE WHEN %s THEN now()+interval '365 days' WHEN failures>=2 OR %s=429 THEN now()+%s*interval '1 second' ELSE circuit_until END,health=health||%s WHERE id=%s",
                       (e.permanent, e.status, min(86400, max(60, e.retry_after)), Jsonb({'status': e.status, 'message': e.safe_message}), row['id']))
         db.audit('upstream', e.safe_message, row['id'], {'status': e.status})
         raise

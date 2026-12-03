@@ -145,3 +145,24 @@ def test_rate_limited_direct_account_is_not_retried_as_proxy(monkeypatch):
     monkeypatch.setattr(gateway,'OpenList',Cloud)
     assert gateway.choose('native','UA','ip','a'*64,media_source_id='version',delivery=True)['mode']=='proxy'
     assert calls==[('direct',first),('proxy',second)]
+
+
+def test_directory_checks_and_transfer_failure_preserve_playback_receipts(monkeypatch):
+    cid=source('openlist');proof={'state':'passed','range':True,'head':True,'size':100}
+    with db.tx() as c:c.execute('UPDATE connectors SET health=%s WHERE id=%s',(Jsonb({'ok':True,'playback_probes':{'playback':proof}}),cid))
+    class Directory:
+        def test(self):return {'ok':True,'files':1}
+    monkeypatch.setattr(api,'adapter',lambda row:Directory())
+    assert api.test_connector(cid)['ok']
+    with db.tx() as c:row=c.execute('SELECT * FROM connectors WHERE id=%s',(cid,)).fetchone()
+    with pytest.raises(adapters.UpstreamError):
+        with adapters.account_slot(row,'upload'):raise adapters.UpstreamError('Upload temporarily unavailable',503)
+    class FailedDirectory:
+        def test(self):raise adapters.UpstreamError('Directory temporarily unavailable',503)
+    monkeypatch.setattr(api,'adapter',lambda row:FailedDirectory())
+    with pytest.raises(Exception) as e:api.test_connector(cid)
+    assert e.value.status_code==400
+    with db.tx() as c:
+        row=c.execute('SELECT health FROM connectors WHERE id=%s',(cid,)).fetchone()
+        assert not row['health']['ok']
+        assert row['health']['playback_probes']['playback']==proof

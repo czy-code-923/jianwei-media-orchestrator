@@ -235,10 +235,10 @@ def test_connector(cid:uuid.UUID):
     try:
         result=adapter(row).test()
         with db.tx() as c:
-            c.execute('UPDATE connectors SET last_test=now(),health=%s WHERE id=%s',(Jsonb(result),cid))
+            c.execute('UPDATE connectors SET last_test=now(),health=health||%s WHERE id=%s',(Jsonb(result),cid))
         return result
     except Exception as e:
-        with db.tx() as c:c.execute('UPDATE connectors SET health=%s,last_test=now() WHERE id=%s',(Jsonb({'ok':False,'message':redacted_error(e)}),cid))
+        with db.tx() as c:c.execute('UPDATE connectors SET health=health||%s,last_test=now() WHERE id=%s',(Jsonb({'ok':False,'message':redacted_error(e)}),cid))
         db.audit('connection_error',redacted_error(e),cid)
         raise HTTPException(400,redacted_error(e)) from e
 

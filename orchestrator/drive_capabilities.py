@@ -42,7 +42,8 @@ def snapshot():
     for row in db.connectors('openlist',enabled=False):
         native=next((s for s in storages if row['config'].get('managed_cloud') and s['mount_path']==row['config'].get('root')),None)
         items.append({'id':str(row['id']),'name':row['name'],'enabled':row['enabled'],'config':row['config'],'last_test':row['last_test'],'playback':present(row,definitions.get(row['config'].get('driver','')),native)})
-    return {'items':items,'drivers':[declaration(k,v) for k,v in sorted(definitions.items())]}
+    from .replicas import policy
+    return {'items':items,'drivers':[declaration(k,v) for k,v in sorted(definitions.items())],'redirect_only':bool(policy().get('redirect_only'))}
 
 def install(app,admin):
     from fastapi import Depends

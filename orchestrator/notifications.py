@@ -84,6 +84,7 @@ def one():
     except Exception as e:
         delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(row['attempts']+1,9)))
         with db.tx() as c:c.execute("UPDATE notification_outbox SET attempts=attempts+1,state=%s,next_run=now()+%s*interval '1 second',lease_until=NULL,error=%s WHERE id=%s",('failed' if row['attempts']>=7 or getattr(e,'permanent',False) else 'pending',delay,redacted_error(e),row['id']))
+        db.audit('channel_notification_error',redacted_error(e),row['job_id'])
     return True
 
 class Settings(BaseModel):

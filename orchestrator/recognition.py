@@ -185,7 +185,7 @@ def one():
             try:
                 with db.tx() as c:c.execute("UPDATE resource_automation SET lease_until=now()+interval '5 minutes' WHERE id=%s AND cursor=%s AND state='running'",(batch['id'],batch['cursor']))
             except Exception:pass
-    keeper=threading.Thread(target=heartbeat,daemon=True);keeper.start()
+    keeper=threading.Thread(target=heartbeat,daemon=True);keeper.start();resource=None
     try:
         with db.tx() as c:resource=c.execute('SELECT * FROM resources WHERE id=%s AND available AND retired_at IS NULL',(rid,)).fetchone()
         if not resource:result={'state':'skipped','reason':'资源已移除'}
@@ -208,6 +208,8 @@ def one():
             with db.tx() as c:c.execute("UPDATE resource_automation SET lease_until=NULL,attempts=attempts+1,next_run=now()+%s*interval '1 second',last_error=%s WHERE id=%s AND cursor=%s",(delay,redacted_error(error),batch['id'],batch['cursor']))
             return True
         result={'id':str(rid),'state':'failed','reason':str(error.detail)[:200] if isinstance(error,HTTPException) else redacted_error(error)}
+        if resource:
+            with db.tx() as c:c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s AND path=%s AND size=%s',(Jsonb({'automation_retry_at':int(time.time())+21600}),rid,resource['path'],resource['size']))
         with db.tx() as c:c.execute('UPDATE resource_automation SET cursor=cursor+1,results=results||%s,state=%s,lease_until=NULL,attempts=0,last_error=%s,updated_at=now() WHERE id=%s AND cursor=%s',(Jsonb([result]),'completed' if batch['cursor']+1==len(batch['ids']) else 'running',result['reason'],batch['id'],batch['cursor']))
         db.audit('recognition_error',result['reason'],rid)
     finally:stop.set();keeper.join(timeout=1)

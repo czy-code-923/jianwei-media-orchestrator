@@ -118,3 +118,24 @@ def test_disposable_download_cleanup_retains_seeding_and_requires_all_proofs(tmp
     job['context']['seeding']=False
     assert download_cleanup.one_file(job,entry)=='deleted' and not path.exists()
     with db.tx() as c:assert c.execute('SELECT state FROM cleanup_receipts').fetchone()['state']=='deleted'
+
+def test_failed_auto_match_backs_off_instead_of_creating_a_batch_each_minute(monkeypatch):
+    db.save_setting('system',{'paused':False});db.save_setting('automation',{'auto_import':True})
+    rid=uuid.uuid4();cid=uuid.uuid4()
+    with db.tx() as c:
+        c.execute("INSERT INTO connectors(id,kind,name,enabled) VALUES(%s,'openlist','fixture',true)",(cid,))
+        c.execute("INSERT INTO resources(id,connector_id,path,size,asset_key) VALUES(%s,%s,'/cloud/fixture.mp4',10,'unknown')",(rid,cid))
+    def fail(*a):raise ValueError('fixture unavailable')
+    monkeypatch.setattr(recognition,'identify',fail)
+    assert automation.one() and recognition.one()
+    db.save_setting('automation_last_submit',0)
+    assert not automation.one()
+
+def test_task_failure_alert_goes_to_private_admin_and_is_not_repeated(monkeypatch):
+    from orchestrator import notifications
+    from orchestrator.security import seal
+    db.save_setting('automation',{'alert_enabled':True,'admin_chat_id':'123456789'})
+    db.save_setting('notification_secret',seal({'token':'fixture-private-token'}));db.audit('task_error','fixture task failed')
+    sent=[];monkeypatch.setattr(notifications,'bot_call',lambda token,method,body:sent.append(body))
+    assert automation.alert_one() and sent[0]['chat_id']=='123456789'
+    assert not automation.alert_one() and len(sent)==1

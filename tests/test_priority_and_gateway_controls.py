@@ -54,6 +54,9 @@ def test_reserved_headroom_keeps_existing_viewer_and_limits_only_new_viewers():
     assert gateway.reserve(cid,'film','a','v') and gateway.reserve(cid,'film','b','v')
     assert not gateway.reserve(cid,'film','c','v')
     assert gateway.reserve(cid,'film','a','v')
+    with db.tx() as c:c.execute("UPDATE playback_leases SET state='playing' WHERE viewer='a'")
+    gateway.release(cid,'film','a')
+    with db.tx() as c:assert c.execute("SELECT state FROM playback_leases WHERE viewer='a'").fetchone()['state']=='playing'
 
 def test_normalized_load_balances_before_saturation_and_is_sticky(monkeypatch):
     accounts=[source('openlist'),source('openlist')];calls=[]

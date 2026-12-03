@@ -59,7 +59,9 @@ def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
 
 def release(connector,item_id,viewer):
     with db.tx() as c:
-        c.execute('DELETE FROM playback_leases WHERE connector_id=%s AND item_id=%s AND viewer=%s',(connector,item_id,viewer))
+        # A failed new link must not erase a lease backed by real Emby playing
+        # events. Existing transfers are released by stop events or expiry.
+        c.execute("DELETE FROM playback_leases WHERE connector_id=%s AND item_id=%s AND viewer=%s AND state='reserved'",(connector,item_id,viewer))
 
 def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
     viewer=viewer or digest(ip+'\0'+ua)

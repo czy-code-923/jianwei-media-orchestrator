@@ -28,3 +28,12 @@ def test_single_slot_and_dynamic_reduction_pause_background_without_losing_playb
         check()
         with db.tx() as c:c.execute('UPDATE connectors SET config=config||%s WHERE id=%s',(Jsonb({'play_max_concurrent':1}),cid))
         with pytest.raises(Deferred):check()
+
+def test_same_viewer_replaces_only_unconfirmed_old_item_lease():
+    cid=source('openlist',play_max_concurrent=1,play_max_starts=10)
+    assert gateway.reserve(cid,'first','a'*64)
+    assert gateway.reserve(cid,'second','a'*64)
+    with db.tx() as c:
+        assert c.execute('SELECT item_id FROM playback_leases').fetchone()['item_id']=='second'
+        c.execute("UPDATE playback_leases SET state='playing'")
+    assert not gateway.reserve(cid,'third','a'*64)

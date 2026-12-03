@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 from . import config, db
 from .adapters import OpenList, UpstreamError, Deferred
 from .security import digest, endpoint, seal, unseal
-from . import stream_proxy
+from . import stream_proxy,drive_capabilities
 
 def shared_secret():
     return unseal(db.setting('gateway_secret','')).get('token','')
@@ -37,11 +37,12 @@ class Resolve(BaseModel):
 def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
     """同账号事务串行分配；API 并发和实际播放槽位分别计算。"""
     with db.tx() as c:
-        account=c.execute('SELECT config,enabled FROM connectors WHERE id=%s FOR UPDATE',(connector,)).fetchone()
+        account=c.execute('SELECT config,enabled,circuit_until FROM connectors WHERE id=%s FOR UPDATE',(connector,)).fetchone()
         # choose() may hold a snapshot taken just before an administrator starts
         # removing an account. Check the locked current row before leasing it.
         if not account or not account['enabled'] or account['config'].get('deleting') or account['config'].get('deleted'):
             return False
+        if account['circuit_until'] and account['circuit_until'].timestamp()>time.time():return False
         if resource_id and not c.execute('SELECT 1 FROM resources WHERE id=%s AND connector_id=%s AND available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE',(resource_id,connector)).fetchone():return False
         cfg=account['config']
         own=c.execute('SELECT * FROM playback_leases WHERE viewer=%s AND item_id=%s FOR UPDATE',(viewer,item_id)).fetchone()
@@ -73,15 +74,18 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
     candidates=[]
     with db.tx() as c:sticky=c.execute('SELECT connector_id FROM playback_leases WHERE item_id=%s AND viewer=%s AND expires_at>now()',(item_id,viewer)).fetchone()
     for row in rows:
-        direct=row['config'].get('redirect_compatible',False) and not row['config'].get('provider_capabilities',{}).get('only_proxy') and not row['config'].get('stream_proxy_enabled',False)
-        mode='redirect' if direct else 'proxy'
-        if not direct and not (delivery and row['config'].get('stream_proxy_enabled',False)):
-            continue
+        policy=drive_capabilities.mode(row['config'])
+        direct=policy in ('direct','auto') and row['config'].get('redirect_compatible',False) and not row['config'].get('provider_capabilities',{}).get('only_proxy') and row['health'].get('direct_backoff_until',0)<=time.time()
+        proxy=delivery and policy in ('proxy','auto') and row['config'].get('stream_proxy_enabled',False)
+        if not direct and not proxy:continue
         with db.tx() as c:
             count=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['connector_id'],)).fetchone()['n']
         capacity=max(1,int(row['config'].get('play_max_concurrent',2))-int(row['config'].get('play_reserved_slots',0)))
         weight=float(row['config'].get('weight',1))/(1+4*count/capacity+row['failures']*3+row['health'].get('latency_ms',0)/1000)
-        candidates.append(((bool(sticky and sticky['connector_id']==row['connector_id']),direct,weight),row,mode))
+        for mode in (['redirect'] if direct else [])+(['proxy'] if proxy else []):
+            # Delivery class precedes affinity: a sticky proxy must never win
+            # over a healthy direct replica on another account.
+            candidates.append(((mode=='redirect',bool(sticky and sticky['connector_id']==row['connector_id']),weight),row,mode))
     candidates.sort(key=lambda x:x[0],reverse=True)
     capacity=False
     viewer=viewer or digest(ip+'\0'+ua)
@@ -119,10 +123,15 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
                 db.audit('resolve','已签发播放引用；实际播放以 Emby 事件为准',r['id'],{'account':str(r['connector_id']),'mode':mode},conn=c)
                 return result(value)
             except Exception as e:
-                if enforce:
+                auto_fallback=mode=='redirect' and delivery and drive_capabilities.mode(r['config'])=='auto' and r['config'].get('stream_proxy_enabled') and not isinstance(e,Deferred) and getattr(e,'status',0) not in (401,403,429)
+                if enforce and not auto_fallback:
                     release(r['connector_id'],item_id,viewer)
                 if isinstance(e,Deferred):
                     capacity=True
+                    continue
+                if auto_fallback:
+                    c.execute('UPDATE connectors SET health=health||%s WHERE id=%s',(Jsonb({'direct_backoff_until':int(time.time())+120}),r['connector_id']))
+                    db.audit('gateway_proxy_fallback','该账号直链暂不可用，按已开启策略尝试VPS代理；不发送网盘授权头到客户端',r['id'],conn=c)
                     continue
                 c.execute("UPDATE connectors SET failures=failures+1,circuit_until=now()+interval '120 seconds' WHERE id=%s",(r['connector_id'],))
                 c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))

@@ -73,9 +73,12 @@ def reconcile():
                 snapshot(rows)
 
 def available():
+    from .cloud_login import auth_schema
+    from .drive_capabilities import declaration
     with Control() as ctl:
         drivers=ctl.drivers()
         rows=ctl.storages()
+    drivers={name:value|{'auth_schema':auth_schema(value,driver=name),'capability':declaration(name,value)} for name,value in drivers.items()}
     return {'drivers':drivers,'accounts':[{'id':x['id'],'mount_path':x['mount_path'],'driver':x['driver'],'status':('可用' if x.get('status')=='work' else '需要检查授权或挂载'),'disabled':x.get('disabled',False)} for x in rows]}
 
 def save(body):
@@ -141,6 +144,7 @@ def save(body):
     from .adapters import OpenList
     from .security import redacted_error
     try:
+        if row.get('status')!='work':raise UpstreamError('驱动尚未完成授权，请更新对应网盘登录信息',permanent=True)
         with db.tx() as c:probe=c.execute("UPDATE connectors SET enabled=true WHERE id=%s AND COALESCE(config->>'deleting','false')<>'true' AND COALESCE(config->>'deleted','false')<>'true' RETURNING *",(cid,)).fetchone()
         if not probe:raise ValueError('账号已进入移除流程，不再启用')
         tested=OpenList(probe).test()

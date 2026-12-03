@@ -68,6 +68,14 @@ def cloud_path(value, root='/'):
         raise GuardError('网盘路径超出账号目录')
     return str(p)
 
+def account_path(value,root='/'):
+    """Accept a provider-internal absolute path or an already mounted path."""
+    if not value or value.startswith(('http:','https:')):raise GuardError('请填写网盘内文件路径，不是分享链接')
+    cloud_path(value)
+    base=PurePosixPath(cloud_path(root))
+    path=PurePosixPath(value)
+    return cloud_path(str(path if path.is_relative_to(base) else base.joinpath(value.lstrip('/'))),str(base))
+
 def endpoint(value, allow_private=False, hosts=None):
     u = urlsplit(value)
     if u.scheme not in ('https', 'http') or not u.hostname or u.username or u.password or u.fragment:

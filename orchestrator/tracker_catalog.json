@@ -1,0 +1,4041 @@
+{
+  "source": "Jackett public tracker identity metadata",
+  "source_url": "https://github.com/Jackett/Jackett",
+  "source_commit": "f9489375327903e70460d22f63ec494e208970f4",
+  "items": [
+    {
+      "id": "0dayfiles-api",
+      "name": "0DayFiles (API)",
+      "homepage": "https://0dayfiles.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "0daykiev",
+      "name": "0day.kiev",
+      "homepage": "https://tracker.0day.community/",
+      "language": "uk-UA",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "13city",
+      "name": "13City",
+      "homepage": "https://13city.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "13city-api",
+      "name": "13City (API)",
+      "homepage": "https://13city.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "1ptbar",
+      "name": "1ptbar",
+      "homepage": "https://1ptba.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "1ptbar-api",
+      "name": "1ptbar (API)",
+      "homepage": "https://1ptba.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "3dtorrents",
+      "name": "3D Torrents",
+      "homepage": "",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "3dvault-api",
+      "name": "3D Vault (API)",
+      "homepage": "https://3dvault.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "4thd",
+      "name": "4thD",
+      "homepage": "https://4thd.xyz/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "52pt",
+      "name": "52PT",
+      "homepage": "https://52pt.site/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "Bittorrentfiles",
+      "name": "Bittorrentfiles",
+      "homepage": "https://bittorrentfiles.me/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "abnormal-api",
+      "name": "Abnormal (API)",
+      "homepage": "https://abn.lol/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "abtorrents",
+      "name": "ABtorrents",
+      "homepage": "https://usefultrash.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "acrossthetasman",
+      "name": "Across The Tasman",
+      "homepage": "https://acrossthetasman.com/",
+      "language": "en-AU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "aftershock",
+      "name": "Aftershock",
+      "homepage": "https://aftershock.hu/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "agsvpt",
+      "name": "AGSVPT",
+      "homepage": "https://www.agsvpt.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "aidoruonline",
+      "name": "Aidoru!Online",
+      "homepage": "https://aidoru-online.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "aither-api",
+      "name": "Aither (API)",
+      "homepage": "https://aither.cc/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "alabala-api",
+      "name": "AlaBala (API)",
+      "homepage": "https://alabala.net/",
+      "language": "bg-BG",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "alingpt",
+      "name": "alingPT",
+      "homepage": "https://pt.aling.de/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "alingpt-api",
+      "name": "alingPT (API)",
+      "homepage": "https://pt.aling.de/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "amigosshare",
+      "name": "Amigos Share Club",
+      "homepage": "https://amigos-share.club/",
+      "language": "pt-BR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "animebybelka",
+      "name": "Anime by Belka",
+      "homepage": "https://anibelka.com/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "animelayer",
+      "name": "AnimeLayer",
+      "homepage": "https://animelayer.ru/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "animetorrentsro",
+      "name": "AnimeTorrents.ro",
+      "homepage": "https://animetorrents.io/",
+      "language": "ro-RO",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "animeworld-api",
+      "name": "AnimeWorld (API)",
+      "homepage": "https://animeworld.cx/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "anthelion-api",
+      "name": "Anthelion (API)",
+      "homepage": "https://anthelion.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "arabafenice",
+      "name": "ArabaFenice",
+      "homepage": "https://www.arabafenice.me/",
+      "language": "it-IT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "arabicsource-api",
+      "name": "ArabicSource (API)",
+      "homepage": "https://arabicsource.net/",
+      "language": "ar-SA",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "arabp2p",
+      "name": "ArabP2P",
+      "homepage": "https://www.arabp2p.net/",
+      "language": "ar-AE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "arabscene",
+      "name": "ArabScene",
+      "homepage": "https://arabscene.me/",
+      "language": "ar-AE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "arabtorrents",
+      "name": "ArabTorrents",
+      "homepage": "https://arab-torrents.net/",
+      "language": "ar-AE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "asiancinema",
+      "name": "AsianCinema",
+      "homepage": "https://eiga.moi/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "asiandvdclub",
+      "name": "AsianDVDClub",
+      "homepage": "https://asiandvdclub.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "astratorrent",
+      "name": "AstraTorrent",
+      "homepage": "https://astratorrent.la/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "audiences",
+      "name": "Audiences",
+      "homepage": "https://audiences.me/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": [
+        "观众"
+      ]
+    },
+    {
+      "id": "audionews",
+      "name": "AudioNews",
+      "homepage": "https://audionews.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "aussierules",
+      "name": "Aussierul.es",
+      "homepage": "https://aussierul.es/",
+      "language": "en-AU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "azusa",
+      "name": "Azusa (梓喵)",
+      "homepage": "https://azusa.wiki/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "backups",
+      "name": "Back-ups",
+      "homepage": "https://back-ups.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "baozipt",
+      "name": "baoziPT",
+      "homepage": "https://p.t-baozi.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "baozipt-api",
+      "name": "baoziPT (API)",
+      "homepage": "https://p.t-baozi.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "beload",
+      "name": "Beload",
+      "homepage": "https://beload.org/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "best-torrents",
+      "name": "Best-Torrents",
+      "homepage": "https://best-torrents.com/",
+      "language": "pl-PL",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "bestcore",
+      "name": "Best-Core",
+      "homepage": "https://best-core.info/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bibliotik",
+      "name": "Bibliotik",
+      "homepage": "https://bibliotik.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bigcore",
+      "name": "BigCore",
+      "homepage": "https://bigcore.eu/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "binarybay",
+      "name": "BinaryBay",
+      "homepage": "https://binarybay.cc/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bitagent",
+      "name": "BitAgent",
+      "homepage": "https://bit-agent.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bitbazis",
+      "name": "Bit-Bázis",
+      "homepage": "https://bitbazis.net/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bitded",
+      "name": "Bitded",
+      "homepage": "https://www.dedbit.com/",
+      "language": "th-TH",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bitgamer",
+      "name": "bitGAMER",
+      "homepage": "https://bitgamer.ch/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bithumen",
+      "name": "BitHUmen",
+      "homepage": "https://bithumen.be/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bitmagnet",
+      "name": "BitMagnet (Local DHT)",
+      "homepage": "",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "bitporn",
+      "name": "BitPorn (API)",
+      "homepage": "https://bitporn.eu/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bitturk",
+      "name": "BiTTuRK",
+      "homepage": "https://bitturk.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bjshare",
+      "name": "BJ-Share",
+      "homepage": "https://bj-share.info/",
+      "language": "pt-BR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bluetorrents",
+      "name": "BlueTorrents",
+      "homepage": "https://bluetorrents.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bluraytracker",
+      "name": "BlurayTracker",
+      "homepage": "https://bluraytracker.cz/",
+      "language": "cs-CZ",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "blutopia-api",
+      "name": "Blutopia (API)",
+      "homepage": "https://blutopia.cc/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "booktracker",
+      "name": "BookTracker",
+      "homepage": "https://booktracker.org/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "bootytape",
+      "name": "BootyTape",
+      "homepage": "https://ssl.bootytape.com/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "borgzelle",
+      "name": "Borgzelle",
+      "homepage": "https://borgzelle.borg/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "boxingtorrents",
+      "name": "Boxing Torrents",
+      "homepage": "https://tc-boxing.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "btarg",
+      "name": "BTArg",
+      "homepage": "https://www.btarg.com.ar/",
+      "language": "es-AR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "btnext",
+      "name": "BTNext",
+      "homepage": "https://tracker.btnext.com/",
+      "language": "pt-PT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "btschool",
+      "name": "BTSCHOOL",
+      "homepage": "https://pt.btschool.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "bwtorrents",
+      "name": "BwTorrents",
+      "homepage": "https://bwtorrents.tv/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "byrbt",
+      "name": "BYRBT",
+      "homepage": "https://byr.pt/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "c411",
+      "name": "C411",
+      "homepage": "https://c411.org/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cangbaoge",
+      "name": "cangbaoge (CBG)",
+      "homepage": "https://cangbao.ge/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "capybarabr",
+      "name": "CapybaraBR (API)",
+      "homepage": "https://capybarabr.com/",
+      "language": "pt-BR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "carpathians",
+      "name": "Carpathians",
+      "homepage": "https://mycarpathians.net/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "carpt",
+      "name": "CarPT",
+      "homepage": "https://carpt.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cathoderaytube",
+      "name": "Cathode-Ray.Tube",
+      "homepage": "https://www.cathode-ray.tube/",
+      "language": "en-GB",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ceskeforum",
+      "name": "CeskeForum",
+      "homepage": "https://t.ceskeforum.com/",
+      "language": "cs-CZ",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cgpeers",
+      "name": "CGPeers",
+      "homepage": "https://cgpeers.to/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "chdbits",
+      "name": "CHDBits",
+      "homepage": "https://ptchdbits.co/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cinemageddon",
+      "name": "Cinemageddon",
+      "homepage": "https://cinemageddon.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cinemamovies",
+      "name": "CinemaMovieS_ZT",
+      "homepage": "https://cinemamovies.pl/",
+      "language": "pl-PL",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cinematik",
+      "name": "Cinematik (API)",
+      "homepage": "https://cinematik.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "clearjav-api",
+      "name": "ClearJAV (API)",
+      "homepage": "https://clearjav.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "coastalcrew",
+      "name": "Coastal-Music-Crew",
+      "homepage": "https://coastal-crew.bounceme.net/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "comicat",
+      "name": "comicat",
+      "homepage": "https://www.comicat.org/",
+      "language": "zh-CN",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "concertos",
+      "name": "Concertos (API)",
+      "homepage": "https://concertos.live/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "crabpt",
+      "name": "CrabPT (蟹黄堡)",
+      "homepage": "https://crabpt.vip/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "crabpt-api",
+      "name": "CrabPT (蟹黄堡) (API)",
+      "homepage": "https://crabpt.vip/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "crazyspirits-api",
+      "name": "CrazySpirits (API)",
+      "homepage": "https://crazyspirits.com/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "crnaberza",
+      "name": "CrnaBerza",
+      "homepage": "https://www.crnaberza.com/",
+      "language": "sr-SP",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "crnaberza2fa",
+      "name": "CrnaBerza2FA",
+      "homepage": "https://www.crnaberza.com/",
+      "language": "sr-SP",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "crt2fa",
+      "name": "CRT2FA",
+      "homepage": "https://www.cathode-ray.tube/",
+      "language": "en-GB",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cspt",
+      "name": "Caishen (财神)",
+      "homepage": "https://cspt.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cyanbug",
+      "name": "cyanbug (大青虫)",
+      "homepage": "https://cyanbug.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cyanbug-api",
+      "name": "cyanbug (大青虫) (API)",
+      "homepage": "https://cyanbug.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "cyclingarchiveclub",
+      "name": "CyclingArchiveClub",
+      "homepage": "https://cyclingarchive.club/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "czteam-api",
+      "name": "CZTeam (API)",
+      "homepage": "https://czteam.me/",
+      "language": "ro-RO",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "danishbits-api",
+      "name": "DanishBits (API)",
+      "homepage": "https://danishbits.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "darkpeers-api",
+      "name": "Darkpeers (API)",
+      "homepage": "https://darkpeers.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "dasunerwartete",
+      "name": "Das Unerwartete",
+      "homepage": "https://dasunerwartete.biz/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "dasunerwartete-api",
+      "name": "Das Unerwartete (API)",
+      "homepage": "https://dasunerwartete.biz/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "datascene-api",
+      "name": "DataScene (API)",
+      "homepage": "https://datascene.xyz/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "daxiangjiao",
+      "name": "DaXiangJiao (大香蕉)",
+      "homepage": "https://pt.daxiangjiao.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "daxiangjiao-api",
+      "name": "DaXiangJiao (大香蕉) (API)",
+      "homepage": "https://pt.daxiangjiao.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "deep-water-api",
+      "name": "Deep-Water (API)",
+      "homepage": "https://deep-water.info/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "deildu",
+      "name": "Deildu",
+      "homepage": "https://deildu.net/",
+      "language": "is-IS",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "depthstudio",
+      "name": "Depth Studio",
+      "homepage": "https://dstudio.me/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "depthstudio-api",
+      "name": "Depth Studio (API)",
+      "homepage": "https://dstudio.me/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "desitorrents-api",
+      "name": "DesiTorrents (API)",
+      "homepage": "https://torrent.desi/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "devil-torrents",
+      "name": "Devil-Torrents",
+      "homepage": "https://devil-torrents.pl/",
+      "language": "pl-PL",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "diablotorrent",
+      "name": "Diablo Torrent",
+      "homepage": "https://diablotorrent.net/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "digitalcore-api",
+      "name": "DigitalCore (API)",
+      "homepage": "https://digitalcore.club/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "dimeadozen",
+      "name": "DimeADozen",
+      "homepage": "",
+      "language": "en-GB",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "dirtybytes-api",
+      "name": "DirtyBytes (API)",
+      "homepage": "https://dirtybytes.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "discfan",
+      "name": "DiscFan",
+      "homepage": "https://discfan.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "discfan-api",
+      "name": "DiscFan (API)",
+      "homepage": "https://discfan.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "docspedia",
+      "name": "DocsPedia",
+      "homepage": "https://www.docspedia.world/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "draupnirr",
+      "name": "Draupnirr",
+      "homepage": "https://draupnirr.xyz/",
+      "language": "fr-FR",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "dreadvault-api",
+      "name": "DreadVault (API)",
+      "homepage": "https://dreadvault.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "dreamingtree",
+      "name": "DreamingTree",
+      "homepage": "https://dreamingtree.org/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "drugari",
+      "name": "Drugari",
+      "homepage": "",
+      "language": "hr-HR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ds-reloaded",
+      "name": "DS-Reloaded",
+      "homepage": "https://ds-reloaded.com/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "dubhe",
+      "name": "dubhe (天枢)",
+      "homepage": "https://dubhe.site/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "dxp",
+      "name": "DXP",
+      "homepage": "https://dxp.ru/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "electro-torrent",
+      "name": "Electro-Torrent",
+      "homepage": "https://electro-torrent.pl/",
+      "language": "pl-PL",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "empornium",
+      "name": "Empornium",
+      "homepage": "https://emparadise.rs/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "empornium2fa",
+      "name": "Empornium2FA",
+      "homepage": "https://emparadise.rs/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "emuwarez",
+      "name": "eMuwarez (API)",
+      "homepage": "https://emu-warez.com/",
+      "language": "es-ES",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "estone",
+      "name": "eStone",
+      "homepage": "https://estone.cc/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ex-torrenty",
+      "name": "Ex-torrenty",
+      "homepage": "https://ex-torrenty.org/",
+      "language": "pl-PL",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "exitorrent-org",
+      "name": "exitorrent.org",
+      "homepage": "https://exitorrent.org/",
+      "language": "pl-PL",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "exkinoray",
+      "name": "ExKinoRay",
+      "homepage": "https://exkinoray.ru/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "explosiv-world",
+      "name": "Explosiv-World",
+      "homepage": "https://explosiv-world.biz/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "extremebits",
+      "name": "ExtremeBits",
+      "homepage": "https://extremebits.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "eztvl",
+      "name": "EZTVL",
+      "homepage": "https://eztvx.to/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "f1carreras-api",
+      "name": "F1Carreras (API)",
+      "homepage": "https://f1carreras.xyz/",
+      "language": "es-MX",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "fanoin",
+      "name": "FANO.IN",
+      "homepage": "https://www.fano.in/",
+      "language": "lv-LV",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "fappaizuri",
+      "name": "Fappaizuri",
+      "homepage": "https://www.fappaizuri.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "fappaizuri2fa",
+      "name": "Fappaizuri2FA",
+      "homepage": "https://www.fappaizuri.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "femdomcult",
+      "name": "Femdomcult",
+      "homepage": "https://femdomcult.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "fenyarnyek-tracker",
+      "name": "Fenyarnyek-Tracker",
+      "homepage": "",
+      "language": "hu-HU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "file-tracker",
+      "name": "File-Tracker",
+      "homepage": "https://file-tracker.net/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "fileiplay",
+      "name": "FileIplay",
+      "homepage": "https://fileiplay.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "finelite",
+      "name": "FinElite",
+      "homepage": "https://finelite.org/",
+      "language": "fi-FI",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "flood",
+      "name": "Flood",
+      "homepage": "https://flood.st/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "freefarm",
+      "name": "Free Farm (自由农场)",
+      "homepage": "https://pt.0ff.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "freefarm-api",
+      "name": "Free Farm (自由农场) (API)",
+      "homepage": "https://pt.0ff.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "funfile",
+      "name": "FunFile",
+      "homepage": "https://www.funfile.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "funzone-api",
+      "name": "funZone (API)",
+      "homepage": "https://myfunzone.org/",
+      "language": "ro-RO",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "futuretorrent",
+      "name": "FutureTorrent",
+      "homepage": "https://futuretorrent.org/",
+      "language": "it-IT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "fuzer",
+      "name": "Fuzer",
+      "homepage": "https://www.fuzer.xyz/",
+      "language": "he-IL",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "g3minitr4ck3r-api",
+      "name": "G3MINI TR4CK3R (API)",
+      "homepage": "https://gemini-tracker.org/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "gay-torrents",
+      "name": "Gay-Torrents.net",
+      "homepage": "https://www.gay-torrents.net/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "gaytorrentru",
+      "name": "GAYtorrent.ru",
+      "homepage": "https://www.gaytor.rent/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "generationfree-api",
+      "name": "Generation-Free (API)",
+      "homepage": "https://generation-free.org/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ggpt",
+      "name": "GGPT",
+      "homepage": "https://www.gamegamept.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "gigatorrents",
+      "name": "GigaTorrents",
+      "homepage": "https://gigatorrents.ws/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "girotorrent",
+      "name": "Girotorrent",
+      "homepage": "https://girotorrent.org/",
+      "language": "it-IT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "goldengate",
+      "name": "Golden Gate (GG)",
+      "homepage": "https://leo-test.store/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "haidan",
+      "name": "HaiDan",
+      "homepage": "https://www.haidan.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "haitang",
+      "name": "Hǎitáng (海棠PT)",
+      "homepage": "https://www.htpt.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "happyfappy",
+      "name": "HappyFappy",
+      "homepage": "https://www.happyfappy.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "happyfappy2fa",
+      "name": "HappyFappy2FA",
+      "homepage": "https://www.happyfappy.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hawke-uno",
+      "name": "hawke-uno",
+      "homepage": "https://hawke.uno/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hd-club",
+      "name": "HD-CLUB",
+      "homepage": "https://hd-czech.eu/",
+      "language": "cs-CZ",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hd-unit3d-api",
+      "name": "HD-UNiT3D (API)",
+      "homepage": "https://hd-united.vn/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdarea",
+      "name": "HDArea",
+      "homepage": "https://hdarea.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdbao",
+      "name": "HDBao",
+      "homepage": "https://hdbao.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdbao-api",
+      "name": "HDBao (API)",
+      "homepage": "https://hdbao.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdc",
+      "name": "HDCiTY",
+      "homepage": "https://hdcity.city/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdchina",
+      "name": "HDChina",
+      "homepage": "https://hdwing.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdclone",
+      "name": "HDClone",
+      "homepage": "https://pt.hdclone.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hddolby",
+      "name": "HD Dolby",
+      "homepage": "https://www.uhddolby.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdfans",
+      "name": "HDFans",
+      "homepage": "https://hdfans.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdforever-api",
+      "name": "HD-Forever (API)",
+      "homepage": "https://hdf.world/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdgalaktik",
+      "name": "HDGalaKtik",
+      "homepage": "https://www.trackerpmr.com/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "hdhome",
+      "name": "HDHome",
+      "homepage": "https://hdhome.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdkylin",
+      "name": "HDKylin (麒麟)",
+      "homepage": "https://na.hdkylin.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdolimpo-api",
+      "name": "HD-Olimpo (API)",
+      "homepage": "https://hd-olimpo.club/",
+      "language": "es-ES",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdonly-api",
+      "name": "HD-Only (API)",
+      "homepage": "https://hd-only.org/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdroute",
+      "name": "HDRoute",
+      "homepage": "",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdsky",
+      "name": "HDSky",
+      "homepage": "https://hdsky.me/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdspace",
+      "name": "HD-Space",
+      "homepage": "https://hd-space.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdspacecookie",
+      "name": "HD-SpaceCookie",
+      "homepage": "https://hd-space.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdtime",
+      "name": "HDtime",
+      "homepage": "https://hdtime.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdtorrents",
+      "name": "HD-Torrents",
+      "homepage": "https://hdts.ru/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdtorrentsit",
+      "name": "HDTorrents.it (API)",
+      "homepage": "https://hdtorrents.eu/",
+      "language": "it-IT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdturk",
+      "name": "HDTurk",
+      "homepage": "https://hdturk.club/",
+      "language": "tr-TR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdu",
+      "name": "HDU",
+      "homepage": "https://pt.upxin.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdvideo",
+      "name": "HDVideo",
+      "homepage": "https://hdvideo.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdvideo-api",
+      "name": "HDVideo (API)",
+      "homepage": "https://hdvideo.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hdzero-api",
+      "name": "HDZero (API)",
+      "homepage": "https://hdzero.org/",
+      "language": "es-ES",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hebits",
+      "name": "Hebits",
+      "homepage": "https://hebits.net/",
+      "language": "he-IL",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hellashut",
+      "name": "HellasHut",
+      "homepage": "https://hellashut.net/",
+      "language": "el-GR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hellashut-api",
+      "name": "HellasHut (API)",
+      "homepage": "https://hellashut.net/",
+      "language": "el-GR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hellenic-hd-api",
+      "name": "HELLENIC-HD (API)",
+      "homepage": "https://hellenic-hd.cc/",
+      "language": "el-GR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "helltorrents",
+      "name": "HellTorrents",
+      "homepage": "https://helltorrents.com/",
+      "language": "pl-PL",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "herobit",
+      "name": "HeroBit",
+      "homepage": "https://herobit.info/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hhanclub",
+      "name": "HHanClub",
+      "homepage": "https://hhanclub.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hhd-api",
+      "name": "HHD (API)",
+      "homepage": "https://homiehelpdesk.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "houseofdevil",
+      "name": "House of Devil",
+      "homepage": "https://h-o-d.org/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hqmusic",
+      "name": "HQMusic",
+      "homepage": "https://tracker.hqmusic.info/",
+      "language": "vi-VN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "hudbt",
+      "name": "HUDBT (蝴蝶)",
+      "homepage": "https://hudbt.hust.edu.cn/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "huntorrent",
+      "name": "HunTorrent",
+      "homepage": "https://huntorrent.org/",
+      "language": "hu-HU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "ilcorsaroblu",
+      "name": "Il Corsaro Blu",
+      "homepage": "https://ilcorsaroblu.org/",
+      "language": "it-IT",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "ildragonero",
+      "name": "ilDraGoNeRo",
+      "homepage": "https://ildragonero2.info/",
+      "language": "it-IT",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "immortuos",
+      "name": "Immortuos",
+      "homepage": "https://immortuos.life/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "indietorrents",
+      "name": "Indietorrents",
+      "homepage": "https://www.indietorrents.com/",
+      "language": "en-GB",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "infinityhd-api",
+      "name": "InfinityHD (API)",
+      "homepage": "https://infinityhd.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "infire",
+      "name": "Infire",
+      "homepage": "https://infire.si/",
+      "language": "sl-SI",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "insanetracker",
+      "name": "Insane Tracker",
+      "homepage": "https://newinsane.info/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "itatorrents",
+      "name": "ItaTorrents",
+      "homepage": "https://itatorrents.xyz/",
+      "language": "it-IT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "jme-reunit3d-api",
+      "name": "JME-REUNIT3D (API)",
+      "homepage": "https://jme-reunit3d.de/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "jpopsuki",
+      "name": "JPopsuki",
+      "homepage": "https://jpopsuki.eu/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "jptv4us-api",
+      "name": "JPTV4us (API)",
+      "homepage": "https://jptv4.us/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "kamept",
+      "name": "KamePT",
+      "homepage": "https://kamept.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "karagarga",
+      "name": "Karagarga",
+      "homepage": "https://karagarga.in/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "keepfriends",
+      "name": "Keep Friends",
+      "homepage": "https://pt.keepfrds.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "kelu",
+      "name": "Kelu",
+      "homepage": "https://our.kelu.one/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "kinorun",
+      "name": "Kinorun",
+      "homepage": "",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "kinozal",
+      "name": "Kinozal",
+      "homepage": "https://kinozal.me/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "kinozal-magnet",
+      "name": "Kinozal (M)",
+      "homepage": "https://kinozal.me/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "korsar",
+      "name": "Korsar",
+      "homepage": "",
+      "language": "ru-RU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "krazyzone",
+      "name": "KrazyZone",
+      "homepage": "https://krazyzone.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "kufei",
+      "name": "Kufei (库非)",
+      "homepage": "https://kufei.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "kufei-api",
+      "name": "Kufei (库非) (API)",
+      "homepage": "https://kufei.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "kufirc",
+      "name": "Kufirc",
+      "homepage": "https://kufirc.com/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "kufirc2fa",
+      "name": "Kufirc2FA",
+      "homepage": "https://kufirc.com/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lajidui",
+      "name": "lajidui",
+      "homepage": "https://pt.lajidui.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lajidui-api",
+      "name": "lajidui (API)",
+      "homepage": "https://pt.lajidui.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lastdigitalunderground",
+      "name": "Last Digital Underground",
+      "homepage": "https://theldu.to/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lastfiles",
+      "name": "LastFiles",
+      "homepage": "https://lastfiles.ro/",
+      "language": "ro-RO",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lat-team-api",
+      "name": "Lat-Team (API)",
+      "homepage": "https://lat-team.com/",
+      "language": "es-MX",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "learnflakes",
+      "name": "LearnFlakes",
+      "homepage": "https://learnflakes.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "leech24",
+      "name": "leech24",
+      "homepage": "https://leech24.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lemonhd-net",
+      "name": "LemonHD.net",
+      "homepage": "https://lemonhd.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lemonhd-net-api",
+      "name": "LemonHD.net (API)",
+      "homepage": "https://lemonhd.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lesaloon",
+      "name": "LeSaloon",
+      "homepage": "https://lesaloonv2-0.lol/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "letseed",
+      "name": "LetSeed",
+      "homepage": "https://letseed.org/",
+      "language": "tr-TR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "libranet",
+      "name": "LibraNet",
+      "homepage": "https://libranet.org/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "linkomanija",
+      "name": "LinkoManija",
+      "homepage": "https://www.linkomanija.net/",
+      "language": "lt-LT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "locadora",
+      "name": "Locadora (API)",
+      "homepage": "https://locadora.cc/",
+      "language": "pt-BR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "longpt",
+      "name": "LongPT",
+      "homepage": "https://longpt.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "longpt-api",
+      "name": "LongPT (API)",
+      "homepage": "https://longpt.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "losslessclub",
+      "name": "LosslessClub",
+      "homepage": "https://losslessclub.com/",
+      "language": "ru-RU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lp-bits",
+      "name": "LP-Bits 2.0",
+      "homepage": "https://lp-bits.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "lst",
+      "name": "LST",
+      "homepage": "https://lst.gg/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "luckpt",
+      "name": "LuckPT",
+      "homepage": "https://pt.luckpt.de/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "luminarr-api",
+      "name": "Luminarr (API)",
+      "homepage": "https://luminarr.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "madsrevolution",
+      "name": "MaDs Revolution",
+      "homepage": "https://madsrevolution.net/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "magico",
+      "name": "Magico",
+      "homepage": "https://mpellas.me/",
+      "language": "el-GR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "magnetz",
+      "name": "Magnetz",
+      "homepage": "https://magnetz.eu/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "majomparade",
+      "name": "Majomparádé",
+      "homepage": "https://majomparade.eu/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "malayabits-api",
+      "name": "Malayabits (API)",
+      "homepage": "https://malayabits.cc/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "march",
+      "name": "March",
+      "homepage": "https://duckboobee.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "marinetracker",
+      "name": "Marine Tracker",
+      "homepage": "https://seatracker.org/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "matrix",
+      "name": "Matrix",
+      "homepage": "https://matrixworld.info/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "mazepa",
+      "name": "Mazepa",
+      "homepage": "https://mazepa.to/",
+      "language": "uk-UA",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "mdan",
+      "name": "MDAN",
+      "homepage": "https://bt.mdan.org/",
+      "language": "pt-BR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "memphis",
+      "name": "Memphis",
+      "homepage": "https://memphis.fit/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "mesevilag",
+      "name": "MeseVilág",
+      "homepage": "https://mese-vilag.net/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "metalguru",
+      "name": "MetalGuru",
+      "homepage": "https://metalguru.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "metaltracker",
+      "name": "Metal Tracker",
+      "homepage": "https://en.metal-tracker.com/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "midnightscene",
+      "name": "MidnightScene",
+      "homepage": "https://midnightscene.cc/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "milkie",
+      "name": "Milkie",
+      "homepage": "https://milkie.cc/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "milnueve-api",
+      "name": "Milnueve (API)",
+      "homepage": "https://tracker.milnueve.cc/",
+      "language": "es-ES",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "miobt",
+      "name": "MioBT",
+      "homepage": "https://miobt.com/",
+      "language": "zh-CN",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "mma-torrents",
+      "name": "MMA-torrents",
+      "homepage": "https://mma-torrents.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "mnv",
+      "name": "MNV",
+      "homepage": "https://mnvv2.info/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "mojblink",
+      "name": "MOJBLiNK",
+      "homepage": "https://www.mojblink.si/",
+      "language": "sl-SI",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "monikadesign-api",
+      "name": "MonikaDesign (API)",
+      "homepage": "https://monikadesign.uk/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "mousebits",
+      "name": "MouseBits",
+      "homepage": "https://mousebits.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "musebootlegs",
+      "name": "MuseBootlegs",
+      "homepage": "https://musebootlegs.com/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "musopia",
+      "name": "Musopia (音乐乌托邦)",
+      "homepage": "https://www.musopia.vip/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "musopia-api",
+      "name": "Musopia (音乐乌托邦) (API)",
+      "homepage": "https://www.musopia.vip/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "muxuege",
+      "name": "Muxuege",
+      "homepage": "https://pt.muxuege.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "mvgroupforum",
+      "name": "MVGroup Forum",
+      "homepage": "https://forums.mvgroup.org/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "mvgroupmain",
+      "name": "MVGroup Main",
+      "homepage": "https://forums.mvgroup.org/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "myspleen",
+      "name": "MySpleen",
+      "homepage": "https://www.myspleen.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "nanyangpt",
+      "name": "NanyangPT (南洋)",
+      "homepage": "https://nanyangpt.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ncore",
+      "name": "nCore",
+      "homepage": "https://ncore.pro/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "nethd",
+      "name": "NetHD",
+      "homepage": "https://nethd.org/",
+      "language": "vi-VN",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "new-team",
+      "name": "New-Team",
+      "homepage": "https://new-team.org/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "newheaven",
+      "name": "New Heaven",
+      "homepage": "https://newheaven.nl/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "newretro",
+      "name": "The New Retro",
+      "homepage": "https://new-retro.eu/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "newstudiol",
+      "name": "NewStudioL",
+      "homepage": "https://newstudio.tv/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "nicept",
+      "name": "NicePT",
+      "homepage": "https://www.nicept.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "nicept-api",
+      "name": "NicePT (API)",
+      "homepage": "https://www.nicept.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "nightbloom-api",
+      "name": "NightBloom (API)",
+      "homepage": "https://nightbloom.cx/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "nirvana",
+      "name": "Nirvana (API)",
+      "homepage": "https://nirvana.li/",
+      "language": "ru-RU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "njtupt",
+      "name": "njtupt (浦园)",
+      "homepage": "https://njtupt.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "nobs",
+      "name": "NOBS",
+      "homepage": "https://nobs.rawsmoke.net/",
+      "language": "es-ES",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "noname-clubl",
+      "name": "NoNaMe ClubL",
+      "homepage": "https://nnmclub.to/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "nordicbytes",
+      "name": "NordicBytes",
+      "homepage": "https://nordicbytes.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "nordicquality-api",
+      "name": "NordicQuality (API)",
+      "homepage": "https://nordicq.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "nostradamus",
+      "name": "Nostradamus",
+      "homepage": "https://nostradamus.foo/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "novahd",
+      "name": "NovaHD",
+      "homepage": "https://pt.novahd.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "okpt",
+      "name": "OKPT",
+      "homepage": "https://www.okpt.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "oldgreektracker",
+      "name": "Old Greek Tracker (OGT)",
+      "homepage": "https://greekseeders.site/",
+      "language": "el-GR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "oldtoonsworld",
+      "name": "OldToonsWorld (API)",
+      "homepage": "https://oldtoons.world/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "onlyencodes-api",
+      "name": "OnlyEncodes+ (API)",
+      "homepage": "https://onlyencodes.cc/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "opencd",
+      "name": "OpenCD",
+      "homepage": "https://open.cd/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "order66",
+      "name": "Order66",
+      "homepage": "https://executeorder66.info/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "oshenpt",
+      "name": "OshenPT",
+      "homepage": "https://www.oshen.win/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "oshenpt-api",
+      "name": "OshenPT (API)",
+      "homepage": "https://www.oshen.win/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ourbits",
+      "name": "OurBits",
+      "homepage": "https://ourbits.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "p2pbg",
+      "name": "P2PBG",
+      "homepage": "https://www.p2pbg.com/",
+      "language": "bg-BG",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "panda",
+      "name": "Panda",
+      "homepage": "https://pandapt.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "parabellumhd-api",
+      "name": "ParabellumHD (API)",
+      "homepage": "https://parabellumhd.cx/",
+      "language": "es-ES",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "party-tracker",
+      "name": "Party-Tracker",
+      "homepage": "https://party-tracker.info/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "peeratiko",
+      "name": "Peeratiko",
+      "homepage": "https://peeratiko.org/",
+      "language": "el-GR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "peergarden",
+      "name": "PeerGarden",
+      "homepage": "https://peergarden.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "peersfm",
+      "name": "Peers.FM",
+      "homepage": "https://peers.fm/",
+      "language": "ru-RU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "phoenixproject",
+      "name": "Phoenix Project",
+      "homepage": "https://phoenixproject.app/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "phoenixpt",
+      "name": "PhoenixPT (凤凰PT)",
+      "homepage": "https://pt.521.best/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "phoenixpt-api",
+      "name": "PhoenixPT (凤凰PT) (API)",
+      "homepage": "https://pt.521.best/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pier720",
+      "name": "720pier",
+      "homepage": "https://720pier.ru/",
+      "language": "ru-RU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pixelcove",
+      "name": "PixelCove",
+      "homepage": "https://www.pixelcove.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pixelcove2fa",
+      "name": "PixelCove2FA",
+      "homepage": "https://www.pixelcove.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "playletpt",
+      "name": "PlayletPT",
+      "homepage": "https://playlet.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "podzemlje",
+      "name": "Podzemlje",
+      "homepage": "https://podzemlje.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "polishtorrent",
+      "name": "Polish Torrent (API)",
+      "homepage": "https://polishtorrent.top/",
+      "language": "pl-PL",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "polishtracker-api",
+      "name": "PolishTracker (API)",
+      "homepage": "https://pte.nu/",
+      "language": "pl-PL",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pornolab",
+      "name": "PornoLab",
+      "homepage": "https://pornolab.net/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "pornorip",
+      "name": "Pornorip",
+      "homepage": "https://www.pornorip.si/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "portugas-api",
+      "name": "Portugas (API)",
+      "homepage": "https://portugas.org/",
+      "language": "pt-PT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "postman-api",
+      "name": "Postman (API)",
+      "homepage": "",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "proaudiotorrents",
+      "name": "ProAudioTorrents",
+      "homepage": "https://proaudiotorrents.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "proporno",
+      "name": "ProPorno",
+      "homepage": "https://proporno.org/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "ptcafe",
+      "name": "PTCafe (咖啡)",
+      "homepage": "https://ptcafe.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptcafe-api",
+      "name": "PTCafe (咖啡) (API)",
+      "homepage": "https://ptcafe.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptcc",
+      "name": "PTCC (我的PT)",
+      "homepage": "https://cc.mypt.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pterclub",
+      "name": "PTerClub (PT之友俱乐部)",
+      "homepage": "https://pterclub.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptfans",
+      "name": "PTFans",
+      "homepage": "https://ptfans.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptfiles",
+      "name": "PTFiles",
+      "homepage": "https://ptfiles.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptgtk",
+      "name": "PT GTK",
+      "homepage": "",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptgtk-api",
+      "name": "PT GTK (API)",
+      "homepage": "",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pthome",
+      "name": "PThome",
+      "homepage": "https://www.pthome.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptitzmx",
+      "name": "PT分享站 (itzmx)",
+      "homepage": "https://pt.itzmx.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptlgs",
+      "name": "PTLGS",
+      "homepage": "https://ptlgs.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptsbao",
+      "name": "PTSBAO (烧包)",
+      "homepage": "https://ptsbao.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptskit",
+      "name": "PTSKIT",
+      "homepage": "https://www.ptskit.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptskit-api",
+      "name": "PTSKIT (API)",
+      "homepage": "https://www.ptskit.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pttey",
+      "name": "PTTey",
+      "homepage": "https://pt.tey.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pttime",
+      "name": "PTTime",
+      "homepage": "https://www.pttime.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptzone",
+      "name": "PTzone",
+      "homepage": "https://ptzone.xyz/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ptzone-api",
+      "name": "PTzone (API)",
+      "homepage": "https://ptzone.xyz/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "punkshorror",
+      "name": "Punk's Horror Tracker",
+      "homepage": "https://punck-tracker.net/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "puntotorrent",
+      "name": "PuntoTorrent",
+      "homepage": "https://xbt.puntotorrent.com/",
+      "language": "es-ES",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pussytorrents",
+      "name": "PussyTorrents",
+      "homepage": "https://pussytorrents.org/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "putao",
+      "name": "PuTao (葡萄)",
+      "homepage": "https://pt.sjtu.edu.cn/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pwtorrents",
+      "name": "PWTorrents",
+      "homepage": "https://pwtorrents.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "pwtorrents2fa",
+      "name": "PWTorrents2FA",
+      "homepage": "https://pwtorrents.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "qingwa",
+      "name": "Qingwa (青蛙)",
+      "homepage": "https://www.qingwapt.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "r3vwtf",
+      "name": "R3V WTF!",
+      "homepage": "https://r3vuk.wtf/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "racing4everyone-api",
+      "name": "Racing4Everyone (API)",
+      "homepage": "https://racing4everyone.eu/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "racing4us",
+      "name": "Racing4us",
+      "homepage": "https://racing4us.site/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "racingforme",
+      "name": "RacingForMe",
+      "homepage": "https://www.racingfor.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "railgunpt",
+      "name": "RailgunPT",
+      "homepage": "https://bilibili.download/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "railgunpt-api",
+      "name": "RailgunPT (API)",
+      "homepage": "https://bilibili.download/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "rainbowtracker",
+      "name": "Rainbow Tracker",
+      "homepage": "https://gaytracker.ru/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "rastastugan-api",
+      "name": "Rastastugan (API)",
+      "homepage": "https://rastastugan.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "redangel",
+      "name": "Red Angel",
+      "homepage": "https://red-angel.net/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "redstartorrent",
+      "name": "Red Star Torrent",
+      "homepage": "",
+      "language": "pl-PL",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "reelflix-api",
+      "name": "ReelFLiX (API)",
+      "homepage": "https://reelflix.cc/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "retromoviesclub-api",
+      "name": "RetroMoviesClub (API)",
+      "homepage": "https://retro-movies.club/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "retrotoon",
+      "name": "RetroToon",
+      "homepage": "https://www.retrotoon.world/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "rgfootball",
+      "name": "RGFootball",
+      "homepage": "https://rgfootball.net/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "rintor",
+      "name": "RinTor",
+      "homepage": "https://rintor.org/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "riperam",
+      "name": "RiperAM",
+      "homepage": "https://riperam.org/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "rockethd",
+      "name": "RocketHD (API)",
+      "homepage": "https://rocket-hd.cc/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "romanianmetaltorrents",
+      "name": "Romanian Metal Torrents",
+      "homepage": "https://metal.iplay.ro/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "rousi-pro",
+      "name": "Rousi.pro",
+      "homepage": "https://rousi.pro/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "rudub",
+      "name": "RUDUB",
+      "homepage": "https://r4.rudub.world/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "rustorka",
+      "name": "Rustorka",
+      "homepage": "https://rustorka.com/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "sagmire",
+      "name": "Sagmire",
+      "homepage": "https://sagmire.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "samaritano",
+      "name": "SAMARITANO (API)",
+      "homepage": "https://samaritano.cc/",
+      "language": "pt-BR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "sapibr",
+      "name": "SAPIbr (API)",
+      "homepage": "https://sapibr.com/",
+      "language": "pt-PT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "sbpt",
+      "name": "SBPT",
+      "homepage": "https://sbpt.link/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "scenerush",
+      "name": "SceneRush",
+      "homepage": "https://www.scene-rush.pt/",
+      "language": "pt-PT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "scenetime-api",
+      "name": "SceneTime (API)",
+      "homepage": "https://www.scenetime.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "seedcore-api",
+      "name": "SeedCore (API)",
+      "homepage": "https://seedcore.net/",
+      "language": "ro-RO",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "seedfile",
+      "name": "SeedFile",
+      "homepage": "https://seedfile.io/",
+      "language": "ro-RO",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "seedpool-api",
+      "name": "seedpool (API)",
+      "homepage": "https://seedpool.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "selezen",
+      "name": "seleZen",
+      "homepage": "https://use.selezen.club/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "sewerpt",
+      "name": "SewerPT",
+      "homepage": "https://sewerpt.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "sextorrent-api",
+      "name": "SexTorrent (API)",
+      "homepage": "https://sextorrent.myds.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "shadow-api",
+      "name": "Shadow (API)",
+      "homepage": "https://shadow.vip3ra.org/",
+      "language": "ro-RO",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "shadowbit",
+      "name": "Shadowbit",
+      "homepage": "https://shadowbit.cc/",
+      "language": "ro-RO",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "shakaw",
+      "name": "ShaKaw",
+      "homepage": "https://tracker.shakaw.com.br/",
+      "language": "pt-BR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "shareisland-api",
+      "name": "Shareisland (API)",
+      "homepage": "https://shareisland.org/",
+      "language": "it-IT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "siambit",
+      "name": "SiamBIT",
+      "homepage": "https://bearbit.org/",
+      "language": "th-TH",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "siqi",
+      "name": "Siqi",
+      "homepage": "https://si-qi.xyz/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "skipthecommercials-api",
+      "name": "SkipTheCommercials (API)",
+      "homepage": "https://skipthecommercials.xyz/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "sktorrent",
+      "name": "Sk-CzTorrent",
+      "homepage": "https://sktorrent.eu/",
+      "language": "cs-CZ",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "sktorrent-org",
+      "name": "SkTorrent.org",
+      "homepage": "https://sktorrent.org/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "snowpt",
+      "name": "SnowPT",
+      "homepage": "https://skyeysnow.com/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "soulvoice",
+      "name": "SoulVoice (聆音Club)",
+      "homepage": "https://pt.soulvoice.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "soulvoice-api",
+      "name": "SoulVoice (聆音Club) (API)",
+      "homepage": "https://pt.soulvoice.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "speedmasterhd",
+      "name": "Speedmaster HD",
+      "homepage": "https://speedmaster-hd.net/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "spiritofrevolution",
+      "name": "Spirit of Revolution",
+      "homepage": "https://sor-next.org/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "sportscora",
+      "name": "SportsCora (API)",
+      "homepage": "https://sportscora.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "sportscult",
+      "name": "SportsCult",
+      "homepage": "https://sportscult.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "sportshd-api",
+      "name": "SportsHD (API)",
+      "homepage": "https://www.sportshd.online/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "springsunday",
+      "name": "SpringSunday",
+      "homepage": "https://springsunday.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "stellarwinds",
+      "name": "Stellarwinds",
+      "homepage": "https://stellarwinds.me/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "superbits",
+      "name": "Superbits",
+      "homepage": "https://superbits.org/",
+      "language": "sv-SE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "swarmazon-api",
+      "name": "Swarmazon (API)",
+      "homepage": "https://swarmazon.club/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tangpt",
+      "name": "TangPT (躺平)",
+      "homepage": "https://www.tangpt.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tapochek",
+      "name": "Tapochek",
+      "homepage": "https://tapochek.net/",
+      "language": "ru-RU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tasmanit",
+      "name": "Tasmanit",
+      "homepage": "https://tasmanit.es/",
+      "language": "en-AU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "teamctgame",
+      "name": "Team CT Game",
+      "homepage": "https://tctg.pm/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "teamflix",
+      "name": "TeamFlix",
+      "homepage": "https://tracker.teamflix.cc/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "teamhd",
+      "name": "TeamHD",
+      "homepage": "https://teamhd.org/",
+      "language": "ru-RU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "teamos",
+      "name": "TeamOS",
+      "homepage": "https://www.teamos.xyz/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "thecrazyones",
+      "name": "The Crazy Ones",
+      "homepage": "https://thecrazyones.hopto.org/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "theempire",
+      "name": "The Empire",
+      "homepage": "https://theempire.click/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "thefallingangels",
+      "name": "The Falling Angels",
+      "homepage": "https://tfa.tf/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "thegeeks",
+      "name": "The Geeks",
+      "homepage": "https://thegeeks.click/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "thekitchen",
+      "name": "The Kitchen",
+      "homepage": "https://thekitchen.click/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "theleachzone-api",
+      "name": "TheLeachZone (API)",
+      "homepage": "https://tlzdigital.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "themixingbowl",
+      "name": "themixingbowl",
+      "homepage": "https://tmb.dj/",
+      "language": "en-US",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "thenewfun",
+      "name": "The-New-Fun",
+      "homepage": "https://the-new-fun.com/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "theoccult",
+      "name": "The Occult",
+      "homepage": "https://theoccult.click/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "theoldschool-api",
+      "name": "The Old School (API)",
+      "homepage": "https://theoldschool.cc/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "theplace",
+      "name": "The Place",
+      "homepage": "https://theplace.click/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "theshow",
+      "name": "The Show",
+      "homepage": "https://theshow.click/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "thevault",
+      "name": "The Vault",
+      "homepage": "https://thevault.click/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "thewordmusic",
+      "name": "The Word Music",
+      "homepage": "https://thewordmusic.org/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "thorhub-api",
+      "name": "Thor HUB (API)",
+      "homepage": "https://thorhub.eu/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tjupt",
+      "name": "TJUPT (北洋园PT)",
+      "homepage": "https://tjupt.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tlfbits",
+      "name": "TLFBits",
+      "homepage": "https://pt.eastgame.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tmghub",
+      "name": "TmGHuB",
+      "homepage": "https://tmghub.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tormac",
+      "name": "Tormac",
+      "homepage": "https://tormac.org/",
+      "language": "ru-RU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tornado",
+      "name": "Tornado",
+      "homepage": "https://www.tornado.si/",
+      "language": "sl-SI",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrent-heaven",
+      "name": "Torrent Heaven",
+      "homepage": "https://www.torrentheaven.org/",
+      "language": "nl-NL",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrent-turk",
+      "name": "TOrrent-tuRK",
+      "homepage": "https://torrent-turk.de/",
+      "language": "tr-TR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrentbd",
+      "name": "TorrentBD",
+      "homepage": "https://www.torrentbd.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrentccf",
+      "name": "TorrentCCF",
+      "homepage": "https://et8.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrentclaw",
+      "name": "TorrentClaw",
+      "homepage": "https://torrentclaw.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrentdd",
+      "name": "TorrentDD",
+      "homepage": "https://www.torrentdd.com/",
+      "language": "th-TH",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrenteros-api",
+      "name": "Torrenteros (API)",
+      "homepage": "https://torrenteros.org/",
+      "language": "es-ES",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrenthr-api",
+      "name": "TorrentHR (API)",
+      "homepage": "https://www.torrenthr.org/",
+      "language": "hr-HR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrenting",
+      "name": "Torrenting",
+      "homepage": "https://torrenting.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrentleech",
+      "name": "TorrentLeech",
+      "homepage": "https://www.torrentleech.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrentlt",
+      "name": "Torrent.LT",
+      "homepage": "https://torrent.ai/",
+      "language": "lt-LT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "torrentmasters",
+      "name": "TorrentMasters",
+      "homepage": "https://torrentmasters.org/",
+      "language": "hu-HU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "torrenttrader",
+      "name": "Torrent Trader",
+      "homepage": "https://the-torrent-trader.com/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "totheglory",
+      "name": "ToTheGlory",
+      "homepage": "https://totheglory.im/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "totheglory2fa",
+      "name": "ToTheGlory2FA",
+      "homepage": "https://totheglory.im/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tr4ker",
+      "name": "TR4KER",
+      "homepage": "https://tr4ker.net/",
+      "language": "fr-FR",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "trackerformers",
+      "name": "Trackerformers",
+      "homepage": "https://trackerformers.org/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "trackermk",
+      "name": "TrackerMK",
+      "homepage": "https://trackermk.com/",
+      "language": "mk-MK",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "trackerzero",
+      "name": "TrackerZero",
+      "homepage": "https://trackerzero.it/",
+      "language": "it-IT",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "traht",
+      "name": "TrahT",
+      "homepage": "https://traht.org/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "trancetraffic",
+      "name": "TranceTraffic",
+      "homepage": "https://www.trancetraffic.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "trezzor",
+      "name": "TreZzoR",
+      "homepage": "https://tracker.czech-server.com/",
+      "language": "cs-CZ",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "trezzorcookie",
+      "name": "TreZzoRCookie",
+      "homepage": "https://tracker.czech-server.com/",
+      "language": "cs-CZ",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "tribalmixes",
+      "name": "TribalMixes",
+      "homepage": "https://www.tribalmixes.com/",
+      "language": "en-GB",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "turkseed-api",
+      "name": "TurkSeed (API)",
+      "homepage": "https://turkseed.com/",
+      "language": "tr-TR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "turktorrent",
+      "name": "TurkTorrent",
+      "homepage": "https://turktorrent.us/",
+      "language": "tr-TR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "u2",
+      "name": "U2",
+      "homepage": "https://u2.dmhy.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "uatorrent",
+      "name": "UATorrent",
+      "homepage": "https://uator.to/",
+      "language": "uk-UA",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "ubits",
+      "name": "UBits",
+      "homepage": "https://ubits.club/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ultrabits-api",
+      "name": "Ultrabits (API)",
+      "homepage": "https://ultrabits.org/",
+      "language": "sv-SE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ultrahd",
+      "name": "UltraHD",
+      "homepage": "https://ultrahd.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ultrahd-api",
+      "name": "UltraHD (API)",
+      "homepage": "https://ultrahd.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "unbreakable",
+      "name": "Unbreakable",
+      "homepage": "https://unbreakable5.eu/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "unionfansub",
+      "name": "Union Fansub",
+      "homepage": "https://torrent.unionfansub.com/",
+      "language": "es-ES",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "unlimitz",
+      "name": "Unlimitz",
+      "homepage": "https://www.unlimitz.biz/",
+      "language": "th-TH",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "uploadcx",
+      "name": "upload.cx (API)",
+      "homepage": "https://upload.cx/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "upscalevault-api",
+      "name": "Upscale Vault (API)",
+      "homepage": "https://upscalevault.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "utopia",
+      "name": "UTOPIA (API)",
+      "homepage": "https://utp.to/",
+      "language": "uk-UA",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "uztracker",
+      "name": "UzTracker",
+      "homepage": "https://uztracker.me/",
+      "language": "ru-RU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "v3x",
+      "name": "V3X",
+      "homepage": "https://v3x.club/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "vault-network",
+      "name": "Vault network",
+      "homepage": "https://vault-network.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "vc-lib",
+      "name": "VC-Lib",
+      "homepage": "https://pt.vclib.online/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "vc-lib-api",
+      "name": "VC-Lib (API)",
+      "homepage": "https://pt.vclib.online/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "vietmediaf",
+      "name": "VietMediaF",
+      "homepage": "https://tracker.vietmediaf.store/",
+      "language": "vi-VN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "whiteangel",
+      "name": "White Angel",
+      "homepage": "https://white-angel.hu/",
+      "language": "hu-HU",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "wihd",
+      "name": "World-In-HD",
+      "homepage": "https://world-in-hd.net/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "wintersakura",
+      "name": "WinterSakura",
+      "homepage": "https://wintersakura.net/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "world-of-tomorrow-api",
+      "name": "World-of-Tomorrow (API)",
+      "homepage": "https://w-o-t.pro/",
+      "language": "de-DE",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xdy",
+      "name": "XDY (修道院)",
+      "homepage": "https://xdypt.vip/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xdy-api",
+      "name": "XDY (修道院) (API)",
+      "homepage": "https://xdypt.vip/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xingtan",
+      "name": "Xingtan (杏坛)",
+      "homepage": "https://xingtan.one/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xingwan",
+      "name": "Xingwan (星湾)",
+      "homepage": "https://xingwan.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xingyung",
+      "name": "Xingyung (星陨阁)",
+      "homepage": "https://pt.xingyungept.org/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xloli",
+      "name": "xloli",
+      "homepage": "https://mua.xloli.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xloli-api",
+      "name": "xloli (API)",
+      "homepage": "https://mua.xloli.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xtremebytes",
+      "name": "Xtreme Bytes",
+      "homepage": "https://xtremebytes.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xwtclassics",
+      "name": "XWT-Classics",
+      "homepage": "https://xwt-classics.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xwtclassics2fa",
+      "name": "XWT-Classics2FA",
+      "homepage": "https://xwt-classics.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xwtorrents",
+      "name": "XWtorrents",
+      "homepage": "https://xtremewrestlingtorrents.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "xwtorrents2fa",
+      "name": "XWtorrents2FA",
+      "homepage": "https://xtremewrestlingtorrents.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "yggreborn-api",
+      "name": "YggReborn (API)",
+      "homepage": "https://www.yggreborn.org/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "yuscene-api",
+      "name": "YUSCENE (API)",
+      "homepage": "https://yu-scene.net/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "zappateers",
+      "name": "Zappateers",
+      "homepage": "https://zappateers.com/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "zenith",
+      "name": "Zenith",
+      "homepage": "https://znth.cx/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "zmpt",
+      "name": "ZmPT (织梦)",
+      "homepage": "https://zmpt.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "zmpt-api",
+      "name": "ZmPT (织梦) (API)",
+      "homepage": "https://zmpt.cc/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "zootoons",
+      "name": "ZooToons",
+      "homepage": "https://zootoons.org/",
+      "language": "en-US",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "zrpt",
+      "name": "ZRPT (自然)",
+      "homepage": "https://naturept.top/",
+      "language": "zh-CN",
+      "type": "private",
+      "aliases": []
+    },
+    {
+      "id": "ztracker",
+      "name": "Ztracker",
+      "homepage": "https://ztracker.cc/",
+      "language": "hu-HU",
+      "type": "semi-private",
+      "aliases": []
+    },
+    {
+      "id": "zxxclub",
+      "name": "ZXX CLUB",
+      "homepage": "https://zxxclub.com/",
+      "language": "fr-FR",
+      "type": "private",
+      "aliases": []
+    }
+  ]
+}

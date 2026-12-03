@@ -22,6 +22,10 @@ class UpstreamError(RuntimeError):
 class Deferred(UpstreamError):
     pass
 
+class NeedsProxy(UpstreamError):
+    requires_proxy=True
+    def __init__(self,message):super().__init__(message,status=409)
+
 class ConfirmationRejected(RuntimeError):
     safe_message='管理员当前密码验证未通过或尝试过于频繁；同步密钥未被更改'
 
@@ -173,7 +177,7 @@ class Adapter:
                 kind=type(e).__name__
                 raise UpstreamError('上游传输暂未完成（'+kind+'）' if uploading else '上游连接失败（'+kind+'）') from e
             if r.status_code >= 400:
-                if confirmation and self.row['kind']=='twilight' and path=='/api/v2/integrations/media-worker/renew' and r.status_code in (403,429):
+                if confirmation and self.row['kind']=='twilight' and path in ('/api/v2/integrations/media-worker/renew','/api/v2/integrations/media-playback-policy') and r.status_code in (403,429):
                     # Password typos do not invalidate an otherwise valid worker
                     # credential or open the connector's authorization circuit.
                     raise ConfirmationRejected()
@@ -244,19 +248,25 @@ class OpenList(Adapter):
 
     def link(self, path, ua,priority=False):
         if self.cfg.get('provider_capabilities',{}).get('only_proxy'):
-            raise UpstreamError('此驱动仅支持代理；请复制到支持302的账号或采用本地留存，当前未启用VPS视频代理',permanent=True)
-        data = self.json('POST', '/api/fs/get', json={'path': self.path(path), 'password': self.secret.get('path_password','')},
-                         headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua},playback_priority=priority)
+            raise NeedsProxy('当前安装驱动的私有文件接口需要授权头，不能裸302；请使用账号流式代理')
+        # /fs/get may return OpenList's own /p URL when WebProxy is enabled.
+        # Managed /fs/link exposes the real provider reference to the server
+        # only; vendor headers are inspected and never sent to clients.
+        raw_api=bool(self.cfg.get('managed_cloud'))
+        data = self.json('POST', '/api/fs/link' if raw_api else '/api/fs/get', json={'path': self.path(path), 'password': self.secret.get('path_password','')},headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua},playback_priority=priority)
         if data.get('code') != 200:
             raise UpstreamError('无法取得网盘直链', int(data.get('code',500)))
         result = data.get('data') or {}
-        url = result.get('raw_url', '')
+        url = result.get('url' if raw_api else 'raw_url', '')
         if not url:
             raise UpstreamError('驱动未提供直链')
+        if urlsplit(url).hostname==self.host:raise NeedsProxy('返回的是OpenList代理地址，不是网盘CDN直链；请使用VPS代理')
+        if urlsplit(url).scheme!='https':raise NeedsProxy('该地址不是HTTPS，当前安全播放入口要求通过VPS代理转发')
+        headers=result.get('header') if raw_api else None
+        if isinstance(headers,dict):
+            required=[k for k,v in headers.items() if v and not (k.lower()=='user-agent' and (v==ua or v==[ua]))]
+            if required:raise NeedsProxy('该文件需要额外请求头（'+', '.join(required[:5])+'），普通播放器不能裸302；可验证并开启VPS代理')
         endpoint(url)
-        # 需要 Cookie/Authorization 的链接不能给客户端发一个伪成功 302。
-        if result.get('header'):
-            raise UpstreamError('驱动直链需要额外请求头，当前不能安全 302', permanent=True)
         return url
 
     def proxy_link(self,path,ua,priority=False):

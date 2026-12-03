@@ -74,7 +74,7 @@ def test_dynamic_driver_boolean_defaults_are_typed_before_mount(monkeypatch):
         def __exit__(self,*args):pass
         def drivers(self):return {'GoogleDrive':{'config':{'only_proxy':True},'additional':[{'name':'refresh_token','type':'string','default':''},{'name':'use_online_api','type':'bool','default':'true'},{'name':'disable_disk_usage','type':'bool','default':'false'},{'name':'chunk_size','type':'number','default':'5'}]}}
         def storages(self):return rows
-        def call(self,method,path,**kw):rows.append(kw['json']|{'id':1})
+        def call(self,method,path,**kw):rows.append(kw['json']|{'id':1,'status':'work'})
     class Cloud:
         def __init__(self,row):pass
         def test(self):return {'ok':True}

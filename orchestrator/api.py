@@ -556,3 +556,7 @@ automation.install(app,admin)
 from . import cloud_login,playback_settings
 cloud_login.install(app,admin)
 playback_settings.install(app,admin)
+from . import drive_capabilities
+drive_capabilities.install(app,admin)
+from . import site_catalog
+site_catalog.install(app,admin)

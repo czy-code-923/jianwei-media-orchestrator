@@ -1,6 +1,6 @@
 [project]
 name = "jianwei-media-orchestrator"
-version = "0.6.5"
+version = "0.10.0"
 description = "见微媒体管家：持久化求片、追新、整理与多盘调度"
 requires-python = ">=3.12"
 dependencies = [
@@ -13,6 +13,6 @@ test = ["pytest==9.0.2"]
 requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 [tool.setuptools.package-data]
-orchestrator = ["schema.sql", "static/*"]
+orchestrator = ["schema.sql", "*.json", "static/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]

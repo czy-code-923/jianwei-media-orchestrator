@@ -78,6 +78,7 @@ class Attach(BaseModel):
     identity:dict=Field(default_factory=dict)
 
 class GatewaySettings(BaseModel):
+    delivery_mode:str|None=Field(default=None,pattern='^(direct|proxy|auto|off)$')
     stream_proxy_enabled:bool|None=None
     max_concurrent:int=Field(default=2,ge=1,le=100)
     reserved_slots:int=Field(default=0,ge=0,le=99)
@@ -386,6 +387,11 @@ def install(app,admin):
     @app.put('/api/gateway/accounts/{cid}',dependencies=[Depends(admin)])
     def gateway_account(cid:uuid.UUID,body:GatewaySettings):
         if body.reserved_slots>=body.max_concurrent:raise HTTPException(400,'预留槽位必须小于总播放槽位')
+        with db.tx() as c:current=c.execute("SELECT * FROM connectors WHERE id=%s AND kind='openlist'",(cid,)).fetchone()
+        if not current:raise HTTPException(404,'网盘账号不存在')
+        if body.delivery_mode in ('direct','auto') and (not current['config'].get('redirect_compatible') or current['config'].get('provider_capabilities',{}).get('only_proxy')):
+            raise HTTPException(409,'请先用该账号的样本完成302直链验证，再选择包含直链的策略')
+        if body.delivery_mode is not None:body.stream_proxy_enabled=body.delivery_mode in ('proxy','auto')
         proxy_result={}
         if body.stream_proxy_enabled is not None:
             from . import cloud
@@ -395,6 +401,8 @@ def install(app,admin):
         for key in ('interval_seconds','concurrency'):
             if getattr(body,key) is not None:cfg[key]=getattr(body,key)
         if body.stream_proxy_enabled is not None:cfg['stream_proxy_enabled']=body.stream_proxy_enabled
+        if body.delivery_mode is not None:cfg['delivery_mode']=body.delivery_mode
+        elif body.stream_proxy_enabled is not None:cfg['delivery_mode']='proxy' if body.stream_proxy_enabled else 'direct' if current['config'].get('redirect_compatible') else 'off'
         with db.tx() as c:
             if not c.execute("UPDATE connectors SET config=config||%s WHERE id=%s AND kind='openlist' RETURNING id",(Jsonb(cfg),cid)).fetchone():raise HTTPException(404,'网盘账号不存在')
             c.execute('DELETE FROM link_cache WHERE connector_id=%s',(cid,))

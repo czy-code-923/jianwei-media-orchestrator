@@ -16,3 +16,7 @@ qBittorrent: https://github.com/qbittorrent/qBittorrent (GPL-2.0-or-later)
 Prowlarr: https://github.com/Prowlarr/Prowlarr (GPL-3.0)
 Jackett: https://github.com/Jackett/Jackett (GPL-2.0)
 Provider capabilities and account permissions belong to each upstream service.
+
+Tracker identity catalog: Jackett public definition identity facts, commit f9489375327903e70460d22f63ec494e208970f4.
+Source: https://github.com/Jackett/Jackett/tree/f9489375327903e70460d22f63ec494e208970f4/src/Jackett.Common/Definitions
+No tracker scraping implementations are copied into this catalog.

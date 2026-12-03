@@ -63,6 +63,7 @@ def test_cookie_guide_never_reads_existing_credentials_and_preserves_driver(monk
         def __enter__(self):return self
         def __exit__(self,*a):pass
         def drivers(self):return {'Quark':{'additional':[{'name':'cookie','required':True},{'name':'root_folder_id'}]}}
+        def storages(self):return [{'mount_path':'/quark','addition':'{"cookie":"private-never-return"}','status':'work'}]
     monkeypatch.setattr(cloud,'Control',Control);monkeypatch.setattr(cloud,'save',lambda body:saved.append(body) or {'ok':True})
     api.app.dependency_overrides[api.admin]=lambda:None
     try:

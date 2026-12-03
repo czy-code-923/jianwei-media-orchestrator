@@ -11,6 +11,8 @@ from test_sources_and_retention import source
  ('仙逆 第167集 2160p WEB-DL.mkv','仙逆',167),
  ('Renegade.Immortal.S01E167.2160p.WEB-DL.H265.AAC-MTeam.mkv','Renegade Immortal',167),
  ('[MTeam][仙逆][2023][S01E167][4K][WEB-DL][国语中字].mkv','仙逆',167),
+ ('[PTerWEB][Renegade Immortal][S01E167][2160p].mkv','Renegade Immortal',167),
+ ('[国英双语][仙逆][S01E167][2160p].mkv','仙逆',167),
  ('[Lilith-Raws] 作品 - 12 [Baha][WEB-DL][1080p][AVC AAC].mkv','作品',12),
  ('[字幕组][作品][012][1080P][CHS].mp4','作品',12),
  ('Show.Name.2x03.1080p.WEB-DL.mkv','Show Name',3),

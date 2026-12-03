@@ -4,6 +4,7 @@ import re,unicodedata
 CN='零一二三四五六七八九十百千两'
 SEP=r'[ ._\-]'
 TECH=r'(?:4320[pi]|2160[pi]|1440[pi]|1080[pi]|720[pi]|576[pi]|480[pi]|[48]K|UHD|FHD|WEB[ ._-]?(?:DL|RIP)|Blu[ ._-]?Ray|BDRIP|BRRIP|HDTV|REMUX|DVDRIP|DVD|HEVC|AVC|AV1|H[ ._-]?26[45]|X26[45]|AAC|DDP?|DTS|TRUEHD|ATMOS|HDR10?\+?|DOVI|DOLBY[ ._-]?VISION|10[ ._-]?BIT|CHS|CHT|ENG|JPN|GB|BIG5|简繁(?:中字|内封)?|中文字幕|国语|粤语|中字)'
+GROUPS={'mteam','mteamtv','mweb','pterweb','ourtv','ubweb','hdsweb','hdsky','hdarea','chdbits','chd','cmct','wiki','frds','beast','ttg','pthome','hhweb','hdchina','hares','framestor','ctrlhd','vcb-studio','pt','rss'}
 
 def normalize(text):return unicodedata.normalize('NFKC',str(text)).replace('–','-').replace('—','-').replace('～','~')[:4096]
 
@@ -67,7 +68,8 @@ def titles(text):
         chunk=re.sub(r'[._]+',' ',chunk).strip(' -()（）')
         if len(chunk)<2 or re.fullmatch(r'(?i)'+TECH,chunk):continue
         if re.fullmatch(r'(?i).*(?:Raws|Subs?|字幕组|字幕組|压制|壓製)',chunk):continue
-        if chunk.casefold() in {'mteam','mteamtv','mweb','vcb-studio','cmct','chd','wiki','framestor','ctrlhd','beast','pt','rss'}:continue
+        if chunk.casefold() in GROUPS:continue
+        if re.fullmatch(r'(?:国|粤|英|日|韩|中|双|多|简|繁|内封|内嵌|字幕|配音|语|音轨|中字|体)+',chunk):continue
         if chunk not in result:result.append(chunk)
     return result
 

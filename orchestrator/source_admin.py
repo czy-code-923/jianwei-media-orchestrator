@@ -6,6 +6,11 @@ from psycopg.types.json import Jsonb
 from . import db,sources
 
 class SourceSettings(BaseModel):
+    download_cost_mode:str=Field(default='allow',pattern='^(free_only|budget|allow)$')
+    seedbox_accounting:bool=False
+    metered_daily_gb:float=Field(default=0,ge=0,le=100000)
+    free_buffer_seconds:int=Field(default=1800,ge=300,le=86400)
+    ratio_auto:bool=False
     download_enabled:bool=True
     download_priority:int=Field(default=50,ge=0,le=100)
     download_paused_until:int=Field(default=0,ge=0)
@@ -15,11 +20,18 @@ class SourceSettings(BaseModel):
     download_site_id:uuid.UUID|None=None
 
 def install(app,admin):
+    @app.post('/api/sources/{sid}/accounting',dependencies=[Depends(admin)])
+    def accounting(sid:uuid.UUID):
+        from . import pt_accounting
+        row=sources.catalog().get(str(sid))
+        if not row or row['kind']!='mteam':raise HTTPException(409,'此站点没有已实现的账户统计API，请手工登记分享率')
+        return {'accounting':pt_accounting.refresh(row),'budget':pt_accounting.usage(sid),'note':'下载器显示实际传输字节；站点统计为计费下载量，可能有Tracker延迟。盒子IP不享受馒头促销。'}
     @app.get('/api/sources',dependencies=[Depends(admin)])
     def list_sources():
         rows=sources.catalog()
         defaults=db.setting('policy',{})
-        return {'default_policy':{k:defaults[k] for k in ('quality','source_mode','site_ids','primary_account','account_ids','secondary_accounts') if k in defaults},'items':[{'id':x['id'],'name':x['name'],'kind':x['kind'],'enabled':x['enabled'],'settings':{k:x['config'].get(k,f.default) for k,f in SourceSettings.model_fields.items()},'blocked_reason':sources.reason(x) or (sources.reason(rows[x['config']['download_site_id']]) if x['config'].get('download_site_id') in rows else '')} for x in rows.values()]}
+        from . import pt_accounting
+        return {'default_policy':{k:defaults[k] for k in ('quality','source_mode','site_ids','primary_account','account_ids','secondary_accounts') if k in defaults},'items':[{'id':x['id'],'name':x['name'],'kind':x['kind'],'enabled':x['enabled'],'settings':{k:x['config'].get(k,f.default) for k,f in SourceSettings.model_fields.items()},'accounting':db.setting('pt_accounting:'+str(x['id']),{}),'budget':pt_accounting.usage(x['id']),'blocked_reason':sources.reason(x) or (sources.reason(rows[x['config']['download_site_id']]) if x['config'].get('download_site_id') in rows else '')} for x in rows.values()]}
     @app.put('/api/sources/{sid}',dependencies=[Depends(admin)])
     def save_source(sid:uuid.UUID,body:SourceSettings):
         rows=sources.catalog();row=rows.get(str(sid))

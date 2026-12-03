@@ -42,6 +42,9 @@ def rank(candidates,policy,rows,rejected=()):
     for x in candidates:
         row=rows.get(str(x.get('source')));key=fingerprint(x)
         if key in seen or key in rejected or not eligible(row,policy,rows):continue
+        from . import pt_accounting
+        billing=pt_accounting.billing_source(row,rows)
+        if not policy.get('_include_metered') and pt_accounting.blocked_reason(billing,x):continue
         size=int(x.get('size',0));seeders=int(x.get('seeders',0))
         if size<0 or not size and not x.get('rss') or size>float(policy.get('max_size_gb',1000))*1024**3 or seeders<=0:continue
         if policy.get('upgrade') and policy.get('upgrade_quality') and media.resolution_rank(media.quality(x['title'])['resolution'])<media.resolution_rank(desired):continue

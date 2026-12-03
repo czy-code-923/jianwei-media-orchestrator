@@ -163,7 +163,7 @@ def install(app,admin):
             return {'ok':True,'id':str(child['id'])}
         with db.tx() as c:
             ctx=old['context']|{'manual_run':True};ctx.pop('selected_candidate',None)
-            state=old['context'].get('_resume_state','searching')
+            state='blocked' if ctx.get('dispatch_hold') else old['context'].get('_resume_state','searching')
             c.execute("UPDATE jobs SET title=%s,policy=%s,state=%s,last_error='',attempt=0,next_run=now(),context=%s WHERE id=%s",(body.title or old['title'],Jsonb(policy),state,Jsonb(ctx),jid))
         return {'ok':True,'id':str(jid)}
 

@@ -246,7 +246,7 @@ def test_connector(cid:uuid.UUID):
 def jobs(page:int=1,state:str='',archived:bool=False,q:str=''):
     page=max(1,min(page,100000));where="(%s='' OR state=%s) AND (archived_at IS NOT NULL)=%s AND (title ILIKE %s OR asset_key ILIKE %s)";args=(state,state,archived,'%'+q[:200]+'%','%'+q[:200]+'%')
     with db.tx() as c:
-        rows=c.execute('SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at,EXISTS(SELECT 1 FROM requests r WHERE r.job_id=jobs.id) AS request_linked FROM jobs WHERE '+where+' ORDER BY created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+        rows=c.execute("SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at,coalesce(context->>'dispatch_hold','false')='true' AS awaiting_dispatch,EXISTS(SELECT 1 FROM requests r WHERE r.job_id=jobs.id) AS request_linked FROM jobs WHERE "+where+' ORDER BY created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
         total=c.execute('SELECT count(*) AS n FROM jobs WHERE '+where,args).fetchone()['n']
     return {'items':rows,'total':total,'page':page,'page_size':30}
 
@@ -274,6 +274,7 @@ def retry(jid:uuid.UUID):
         linked=c.execute('SELECT 1 FROM requests WHERE job_id=%s',(jid,)).fetchone()
         if not job or job['state'] not in ('blocked','failed') or (job['state']=='failed' and linked):
             raise HTTPException(409,'待配置与独立失败任务可恢复；已失败求片请在用户管理系统审核重试')
+        if job['context'].get('dispatch_hold'):raise HTTPException(409,'此求片正在等待分派，请选择匹配已有网盘或执行检索与下载')
         state=job['context'].get('_resume_state','searching')
         c.execute("UPDATE jobs SET state=%s,cancel_requested=false,attempt=0,last_error='',next_run=now(),context=context||'{\"manual_run\":true}'::jsonb WHERE id=%s",(state,jid))
     return {'ok':True}
@@ -284,7 +285,7 @@ def requests(page:int=1,q:str='',state:str='',archived:bool=False):
     where="(r.archived_at IS NOT NULL)=%s AND (%s='' OR r.status=%s OR (%s='cancelled' AND coalesce(j.state,r.job_record_state)='cancelled') OR (%s='job_deleted' AND r.job_id IS NULL AND r.job_record_state<>'')) AND (r.payload->>'title' ILIKE %s OR r.require_key ILIKE %s)"
     args=(archived,state,state,state,state,'%'+q[:200]+'%','%'+q[:200]+'%')
     with db.tx() as c:
-        rows=c.execute("SELECT r.require_key,r.job_id,r.revision,r.status,r.updated_at,r.archived_at,r.job_record_state,r.job_record_id,r.payload->>'title' AS title,r.payload->>'dispatch_note' AS dispatch_note,j.state AS task_state,j.archived_at AS task_archived_at,j.cancel_requested FROM requests r LEFT JOIN jobs j ON j.id=r.job_id WHERE "+where+' ORDER BY r.updated_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+        rows=c.execute("SELECT r.require_key,r.job_id,r.revision,r.status,r.updated_at,r.archived_at,r.job_record_state,r.job_record_id,r.payload->>'title' AS title,r.payload->>'dispatch_note' AS dispatch_note,j.state AS task_state,j.archived_at AS task_archived_at,j.cancel_requested,coalesce(j.context->>'dispatch_hold','false')='true' AS awaiting_dispatch FROM requests r LEFT JOIN jobs j ON j.id=r.job_id WHERE "+where+' ORDER BY r.updated_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
         total=c.execute('SELECT count(*) AS n FROM requests r LEFT JOIN jobs j ON j.id=r.job_id WHERE '+where,args).fetchone()['n']
     return {'items':rows,'total':total,'page':page,'page_size':30}
 
@@ -441,14 +442,16 @@ def subscription_action(sid:uuid.UUID,operation:str):
 
 @app.get('/api/sync/status',dependencies=[Depends(admin)])
 def sync_status():
+    from . import sync
+    dispatch=sync.dispatch_policy()
     rows=db.connectors('twilight')
     if not rows:
-        return {'configured':False}
+        return {'configured':False,'dispatch_policy':dispatch}
     try:
         info=adapter(rows[0]).api('GET','/api/v2/integrations/media-worker')
-        return {'configured':True,**info}
+        return {'configured':True,**info,'dispatch_policy':dispatch}
     except Exception as e:
-        return {'configured':True,'error':redacted_error(e),'upgrade_required':True}
+        return {'configured':True,'error':redacted_error(e),'upgrade_required':True,'dispatch_policy':dispatch}
 
 @app.post('/api/sync/renew',dependencies=[Depends(admin)])
 def renew_worker(body:Login):
@@ -560,3 +563,5 @@ from . import drive_capabilities
 drive_capabilities.install(app,admin)
 from . import site_catalog
 site_catalog.install(app,admin)
+from . import request_dispatch
+request_dispatch.install(app,admin)

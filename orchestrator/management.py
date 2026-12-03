@@ -95,19 +95,23 @@ def content_search(body):
     results=[]
     from . import sources
     policy=sources.normalize(body.policy|{'quality':body.quality})
-    candidates=sources.collect(body.identity,body.title,titles,policy,force_api=True)
-    for source in sources.catalog().values():
+    candidates=sources.collect(body.identity,body.title,titles,policy|{'_include_metered':True},force_api=True)
+    catalog=sources.catalog()
+    for source in catalog.values():
         for candidate in [x for x in candidates if x['source']==str(source['id'])][:100]:
             scope=media.release_scope(candidate['title'])
             if body.scope=='collection' and not scope.get('pack') or body.scope=='episode' and scope.get('pack'):continue
             matched=media.matches(candidate,body.identity,titles)
             if not matched:continue
             quality=media.quality(candidate['title'])
+            from . import pt_accounting
+            billed=pt_accounting.billing_source(source,catalog)
+            accounting=pt_accounting.estimate(billed,candidate)
             rid=uuid.uuid4()
             payload={'candidate':candidate,'identity':body.identity,'title':body.title,'quality':body.quality,'source_policy':policy}
             with db.tx() as c:
                 c.execute("INSERT INTO search_results(id,secret,expires_at) VALUES(%s,%s,now()+interval '30 minutes')",(rid,seal(payload)))
-            results.append({'id':str(rid),'title':candidate['title'],'size':candidate['size'],'seeders':candidate['seeders'],'quality':quality,'site':source['name'],'collection':scope if scope.get('pack') else None,'_rank':next(i for i,x in enumerate(candidates) if x==candidate)})
+            results.append({'id':str(rid),'title':candidate['title'],'size':candidate['size'],'seeders':candidate['seeders'],'quality':quality,'site':source['name'],'accounting':accounting,'download_blocked':pt_accounting.blocked_reason(billed,candidate),'collection':scope if scope.get('pack') else None,'_rank':next(i for i,x in enumerate(candidates) if x==candidate)})
     results.sort(key=lambda r:r.pop('_rank'))
     return {'items':results[:100]}
 
@@ -127,7 +131,7 @@ def attach(jid,body):
             raise HTTPException(409,'任务正在执行，请暂停后稍后重试')
         entry={'name':media.entry_name(Path(body.path).name,job['identity'],job['title']),'path':body.path,'size':int(info['size']),'connector_id':str(row['id'])}
         meta=media.metadata(job['identity'],job['title'])
-        ctx=job['context']|{'files':[entry],'expected':sorted(media.expected_episodes(meta,job['identity'])),'manual_attached':True,'manual_run':True}
+        ctx=job['context']|{'files':[entry],'expected':sorted(media.expected_episodes(meta,job['identity'])),'manual_attached':True,'manual_run':True,'dispatch_hold':False}
         if not workflow.coverage([entry],job['identity'],ctx['expected']):raise HTTPException(400,'该文件未覆盖任务季集，请拆分单集或选取完整目录')
         c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',cancel_requested=false,next_run=now() WHERE id=%s",(Jsonb(ctx),jid))
         workflow.emit(c,job,'verifying',70,'已核实手动下载资源，进入刮削与入库')
@@ -313,8 +317,11 @@ def install(app,admin):
             job=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(jid,)).fetchone()
             if not job:raise HTTPException(404,'任务不存在')
             if job['state'] in ('completed','cancelled','failed'):raise HTTPException(409,'任务已结束，请新建任务或在用户管理系统重试求片')
+            if job['cancel_requested'] or job['archived_at']:raise HTTPException(409,'任务已取消或移入回收站，不能执行')
+            linked=c.execute('SELECT status FROM requests WHERE job_id=%s',(jid,)).fetchall()
+            if linked and not any(x['status'] in ('accepted','downloading') for x in linked):raise HTTPException(409,'用户管理系统已结束或撤回此求片，不能继续执行')
             state=job['context'].get('_resume_state','searching') if job['state']=='blocked' else job['state']
-            c.execute('UPDATE jobs SET state=%s,next_run=now(),attempt=0,last_error=%s,context=context||%s WHERE id=%s',(state,'',Jsonb({'manual_run':True}),jid))
+            c.execute('UPDATE jobs SET state=%s,next_run=now(),attempt=0,last_error=%s,context=context||%s WHERE id=%s',(state,'',Jsonb({'manual_run':True,'dispatch_hold':False}),jid))
         db.audit('manual_execute','已提交立即执行，仍遵守账号限速和容量限制',jid)
         return {'ok':True}
 
@@ -324,6 +331,7 @@ def install(app,admin):
         sync.pull()
         with db.tx() as c:request=c.execute('SELECT * FROM requests WHERE require_key=%s',(key,)).fetchone()
         if not request or not request['job_id']:raise HTTPException(409,'请求尚未审核或缺少已确认的 TMDB / TVDB 编号')
+        if request['status'] not in ('accepted','downloading') or request['archived_at']:raise HTTPException(409,'求片已结束或删除，不能执行')
         return job_execute(request['job_id'])
 
     @app.post('/api/jobs/{jid}/{action}',dependencies=[Depends(admin)])

@@ -7,6 +7,7 @@ from .adapters import adapter, UpstreamError
 from .security import digest, redacted_error
 
 def ingest(item, c):
+    c.execute("SELECT pg_advisory_xact_lock(hashtextextended('request-dispatch-policy',0))")
     # The existing production API serializes enum statuses in uppercase.
     # Persist one canonical form for quotas, cancellation and event emission.
     item=dict(item,status=str(item['status']).lower(),source=str(item.get('source','')).lower(),media_type=str(item.get('media_type','')).lower())
@@ -42,7 +43,7 @@ def ingest(item, c):
         quota=int(db.system()['user_active_quota'])
         active_count=c.execute("SELECT count(*) AS n FROM requests WHERE requester=%s AND status IN ('accepted','downloading') AND job_id IS NOT NULL AND require_key<>%s",(requester,key)).fetchone()['n']
         if not job and (quota<=0 or active_count<quota):
-            job=workflow.create_job(item['title'],identity,conn=c)
+            job=workflow.create_job(item['title'],identity,conn=c,hold_for_dispatch=dispatch_policy()['mode']=='manual')
         elif not job:
             db.audit('quota','用户活动求片配额已满，等待前序任务结束',key,conn=c)
     c.execute('INSERT INTO requests(require_key,job_id,revision,sequence,remote_job,requester,status,payload) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(require_key) DO UPDATE SET job_id=COALESCE(excluded.job_id,requests.job_id),revision=greatest(requests.revision,excluded.revision),remote_job=excluded.remote_job,status=excluded.status,payload=excluded.payload,updated_at=now()',
@@ -51,12 +52,15 @@ def ingest(item, c):
     if job and (not previous or previous['job_id']!=job['id']):
         c.execute("UPDATE outbox SET sent_at=now(),last_error='已被新一轮任务取代' WHERE require_key=%s AND job_id<>%s AND sent_at IS NULL",(key,job['id']))
         c.execute('UPDATE requests SET sequence=%s WHERE require_key=%s',(int(item.get('tracking',{}).get('sequence',0)),key))
-        workflow.emit(c,job,job['state'],job['progress'],workflow.LABEL.get(job['state'],'求片已接收'))
+        if job['context'].get('dispatch_hold'):workflow.emit(c,job,'searching',0,'已同步，等待管理员匹配已有网盘资源或执行下载；尚未下单')
+        else:workflow.emit(c,job,job['state'],job['progress'],workflow.LABEL.get(job['state'],'求片已接收'))
     if not active and previous and previous['job_id']:
         others=c.execute("SELECT count(*) AS n FROM requests WHERE job_id=%s AND status IN ('accepted','downloading')",(previous['job_id'],)).fetchone()['n']
         if others==0:
             c.execute("UPDATE jobs SET cancel_requested=true WHERE id=%s AND state NOT IN ('completed','failed','cancelled')",(previous['job_id'],))
         c.execute("UPDATE outbox SET sent_at=now(),last_error='管理员已撤回或结束请求' WHERE require_key=%s AND sent_at IS NULL",(key,))
+
+def dispatch_policy():return {'mode':'auto'}|db.setting('request_dispatch',{})
 
 def pull():
     rows=db.connectors('twilight')

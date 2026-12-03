@@ -348,14 +348,29 @@ class MTeam(Adapter):
         data = self.call('/api/torrent/search', body) or {}
         return [{'id': str(x['id']), 'title': x.get('name',''), 'alt_title':x.get('smallDescr',''), 'size': int(x.get('size',0)),
                  'seeders': int((x.get('status') or {}).get('seeders',0)),
+                 'discount':(x.get('status') or {}).get('discount','UNKNOWN'),'discount_until':promotion_expiry((x.get('status') or {}).get('discountEndTime')),
                  'imdb': x.get('imdb',''), 'source': str(self.row['id']), 'kind': 'torrent'} for x in data.get('data', [])]
 
     def torrent(self, candidate):
+        if self.cfg.get('download_cost_mode','allow')!='allow':
+            detail=self.call('/api/torrent/detail',form={'id':candidate['id']}) or {}
+            candidate['discount']=(detail.get('status') or {}).get('discount','UNKNOWN')
+            candidate['discount_until']=promotion_expiry((detail.get('status') or {}).get('discountEndTime'))
         url = self.call('/api/torrent/genDlToken', form={'id': candidate['id']})
         if not isinstance(url, str):
             raise UpstreamError('馒头未返回种子链接')
         # 令牌只发送到该站 API 主机。重定向不携带 x-api-key。
         return self.download_torrent(url)
+
+def promotion_expiry(value):
+    if not value:return None
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    try:
+        if str(value).replace('.','',1).isdigit():return int(float(value)/(1000 if float(value)>10**12 else 1))
+        parsed=datetime.fromisoformat(str(value).replace('Z','+00:00'))
+        return int((parsed if parsed.tzinfo else parsed.replace(tzinfo=ZoneInfo('Asia/Shanghai'))).timestamp())
+    except (ValueError,TypeError):return 1  # Unparseable deadline is unsafe, not unlimited.
 
 class Torznab(Adapter):
     def api_url(self):
@@ -380,6 +395,7 @@ class Torznab(Adapter):
             url = enclosure.get('url','') if enclosure is not None else item.findtext('link','')
             rows.append({'id':item.findtext('guid',url), 'title':item.findtext('title',''),
                          'size':int(attrs.get('size', enclosure.get('length',0) if enclosure is not None else 0)),
+                         'download_factor':attrs.get('downloadvolumefactor'),
                          'seeders':int(attrs.get('seeders',0)), 'source':str(self.row['id']), 'url':url,'kind':'torrent'})
         return rows
 

@@ -16,7 +16,7 @@ TERMINAL={'completed','failed','cancelled','blocked'}
 STAGE={'searching':'searching','downloading':'downloading','uploading':'importing','verifying':'importing','importing':'importing','completed':'completed','failed':'failed'}
 LABEL={'searching':'正在检索本地库与多源资源','downloading':'下载中，保留保种源','uploading':'待上传 / 上传中','verifying':'校验中，尚未删除本地','importing':'元数据整理与增量入库','completed':'已核实 Emby 入库','failed':'任务失败，请查看媒体管家'}
 
-def create_job(title, identity, policy=None, conn=None,resource_id=None):
+def create_job(title, identity, policy=None, conn=None,resource_id=None,hold_for_dispatch=False):
     if not media.valid_identity(identity):raise ValueError('需要有效且独立的影视或音乐资料身份')
     if not identity.get('media_id') or identity.get('source') not in ('tmdb','tvdb','musicbrainz'):
         raise ValueError('需要确认 TMDB/TVDB 编号')
@@ -50,8 +50,9 @@ def create_job(title, identity, policy=None, conn=None,resource_id=None):
         from .sources import normalize
         p=normalize(p)
         if p.get('primary_account'):p['account_ids']=[p['primary_account']]
-        return c.execute('INSERT INTO jobs(id,asset_key,generation,title,identity,policy) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *',
-                         (ident_id,key,generation,title[:250],Jsonb(ident),Jsonb(p))).fetchone()
+        context={'dispatch_hold':True,'_resume_state':'searching'} if hold_for_dispatch else {}
+        return c.execute('INSERT INTO jobs(id,asset_key,generation,title,identity,policy,state,context) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *',
+                         (ident_id,key,generation,title[:250],Jsonb(ident),Jsonb(p),'blocked' if hold_for_dispatch else 'searching',Jsonb(context))).fetchone()
     if conn:
         return save(conn)
     with db.tx() as c:
@@ -244,11 +245,20 @@ def step(job):
                 if free-actual_size<float(job['policy']['min_free_gb'])*1024**3:
                     raise Deferred('实际种子容量触发磁盘低水位，未下单',retry_after=600)
                 directory=config.ROOT/'downloads'/str(job['id'])
+                from . import pt_accounting
+                ctx['accounting']=pt_accounting.admit(job,row,ctx['candidate'],actual_size)
                 directory.mkdir(parents=True,exist_ok=True)
                 qb.add(torrent,tag,str(directory),int(job['policy'].get('download_limit_kib',4096)))
                 transition(job,'downloading',10,ctx,30)
                 return
         tor=torrents[0]
+        if float(tor.get('progress',0))<1 and ctx.get('candidate',{}).get('discount_until'):
+            from . import pt_accounting,sources
+            billing_rows=sources.catalog()
+            billed=pt_accounting.billing_source(billing_rows.get(ctx['candidate']['source']),billing_rows) if ctx['candidate']['source'] in billing_rows else None
+            if billed and billed['config'].get('download_cost_mode')=='free_only' and pt_accounting.estimate(billed,ctx['candidate'])['factor']:
+                qb.stop(tor['hash'])
+                raise Deferred('免费优惠即将结束或失效，已暂停未完成下载；源文件和保种数据保留，请调整预算后手动继续',retry_after=3600)
         if float(tor.get('progress',0))>=1 and not (config.DEFAULT_POLICY | db.setting('policy',{})).get('seed_enabled',True) and tor.get('state') not in ('stoppedUP','pausedUP'):
             qb.stop(tor['hash'])
         if tor.get('state') in ('error','missingFiles'):

@@ -55,6 +55,14 @@ ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS manual_requested boolean NOT 
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS lease_until timestamptz;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_checked timestamptz;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_count integer NOT NULL DEFAULT 0;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS archived_at timestamptz;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS resource_automation(
+ id uuid PRIMARY KEY,fingerprint text NOT NULL,ids jsonb NOT NULL,organize boolean NOT NULL DEFAULT true,
+ state text NOT NULL DEFAULT 'queued',cursor integer NOT NULL DEFAULT 0,results jsonb NOT NULL DEFAULT '[]',
+ last_error text NOT NULL DEFAULT '',next_run timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE resource_automation ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS account_leases(
  id uuid PRIMARY KEY, connector_id uuid NOT NULL REFERENCES connectors(id), scope text NOT NULL,
  expires_at timestamptz NOT NULL DEFAULT now()+interval '90 seconds');

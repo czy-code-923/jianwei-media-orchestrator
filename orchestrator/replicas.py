@@ -126,7 +126,7 @@ def step(task):
                 next(response.iter_bytes(chunk_size=1),b'')
         resource_id=uuid.uuid4()
         with db.tx() as c:
-            labels={k:v for k,v in source['labels'].items() if k not in ('owned_replica','replica_task','replica_of','replica_verified_at','retention_days')}|{'replica_of':str(source['id'])}
+            labels={k:v for k,v in source['labels'].items() if k not in ('owned_replica','replica_task','replica_of','replica_verified_at','retention_days')}|{'replica_of':str(source['id']),'strm_anchor':source['labels'].get('strm_anchor') or str(source['id'])}
             saved=c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,emby_item_id,emby_source_id,verified_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now()) ON CONFLICT(COALESCE(connector_id,\'00000000-0000-0000-0000-000000000000\'::uuid),path) DO UPDATE SET available=true,verified_at=now() RETURNING id',
                             (resource_id,source['asset_key'],target_account['id'],remote,source['size'],Jsonb(source['identity']),Jsonb(labels),source['emby_item_id'],source['emby_source_id'])).fetchone()
             ctx['resource_id']=str(saved['id']);ctx['verified']=True

@@ -392,8 +392,8 @@ class Subscription(Job):
     interval_seconds:int=Field(default=21600,ge=3600,le=604800)
 
 @app.get('/api/subscriptions',dependencies=[Depends(admin)])
-def subscriptions(page:int=1,q:str='',state:str=''):
-    page=max(1,min(page,100000));where="(title ILIKE %s OR identity::text ILIKE %s) AND (%s='' OR enabled=%s)";args=('%'+q[:200]+'%','%'+q[:200]+'%',state,state=='enabled')
+def subscriptions(page:int=1,q:str='',state:str='',archived:bool=False):
+    page=max(1,min(page,100000));where="(archived_at IS NOT NULL)=%s AND (title ILIKE %s OR identity::text ILIKE %s) AND (%s='' OR enabled=%s)";args=(archived,'%'+q[:200]+'%','%'+q[:200]+'%',state,state=='enabled')
     with db.tx() as c:
         rows=c.execute('SELECT * FROM subscriptions WHERE '+where+' ORDER BY created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
         total=c.execute('SELECT count(*) AS n FROM subscriptions WHERE '+where,args).fetchone()['n']
@@ -403,12 +403,16 @@ def subscriptions(page:int=1,q:str='',state:str=''):
 def subscription(sid:uuid.UUID,body:Subscription):
     from .operations import storage_policy
     body.policy=storage_policy(body.policy)
-    if body.identity.get('source')!='tmdb' or body.identity.get('media_type') not in ('tv','series'):
-        raise HTTPException(400,'自动追新目前使用 TMDB 剧集和明确季数')
+    if body.identity.get('source') not in ('tmdb','tvdb') or body.identity.get('media_type') not in ('tv','series'):
+        raise HTTPException(400,'自动追新使用 TMDB / TVDB 影视身份；辅助资料请先匹配影视编号')
     if int(body.identity.get('media_id',0))<=0 or not 0<=int(body.identity.get('season',0))<=1000:
         raise HTTPException(400,'请输入有效剧集编号，季数留空表示所有已播季')
+    if body.policy.get('subscription_mode')=='collection':
+        low=int(body.identity.get('episode_start') or 0);high=int(body.identity.get('episode_end') or 0)
+        if not body.identity.get('season') or not 1<=low<=high<=10000 or high-low>=2000:raise HTTPException(400,'合集订阅需要明确季数及有效起止集数，一次最多2000集')
+        body.policy['collection_only']=True
     with db.tx() as c:
-        c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled,interval_seconds) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,identity=excluded.identity,policy=excluded.policy,enabled=excluded.enabled,interval_seconds=excluded.interval_seconds,next_run=now()',
+        c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled,interval_seconds) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,identity=excluded.identity,policy=excluded.policy,enabled=excluded.enabled,interval_seconds=excluded.interval_seconds,next_run=now(),revision=subscriptions.revision+1',
                   (sid,body.title,Jsonb(body.identity),Jsonb(body.policy),body.enabled,body.interval_seconds))
     return {'ok':True}
 
@@ -418,10 +422,13 @@ def subscription_action(sid:uuid.UUID,operation:str):
         row=c.execute('SELECT * FROM subscriptions WHERE id=%s FOR UPDATE',(sid,)).fetchone()
         if not row:
             raise HTTPException(404,'订阅不存在')
+        if row['archived_at'] and operation!='restore':raise HTTPException(409,'请先恢复回收站中的订阅')
         if operation=='check':
             c.execute('UPDATE subscriptions SET manual_requested=true,next_run=now() WHERE id=%s',(sid,))
         elif operation in ('pause','resume'):
-            c.execute('UPDATE subscriptions SET enabled=%s,next_run=now() WHERE id=%s',(operation=='resume',sid))
+            c.execute('UPDATE subscriptions SET enabled=%s,manual_requested=false,next_run=now(),revision=revision+1 WHERE id=%s',(operation=='resume',sid))
+        elif operation in ('archive','restore'):
+            c.execute('UPDATE subscriptions SET archived_at='+('now()' if operation=='archive' else 'NULL')+',enabled=false,manual_requested=false,revision=revision+1 WHERE id=%s',(sid,))
         else:
             raise HTTPException(400,'未知订阅操作')
         db.audit('subscription','已提交订阅操作：'+operation,sid,conn=c)
@@ -527,6 +534,9 @@ def host_action(body:HostAction):
 
 from . import management
 management.install(app,admin)
+from . import batch,recognition
+batch.install(app,admin,subscription_action)
+recognition.install(app,admin)
 
 app.mount('/static',StaticFiles(directory=Path(__file__).with_name('static')),name='static')
 

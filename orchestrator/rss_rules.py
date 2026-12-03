@@ -56,6 +56,6 @@ def candidates(identity):
         rows=c.execute("SELECT e.*,f.config FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE f.kind='rss' AND f.enabled AND e.state<>'filtered' AND e.identity->>'source'=%s AND e.identity->>'media_id'=%s ORDER BY e.created_at DESC LIMIT 300",(identity['source'],str(identity['media_id']))).fetchall()
     result=[]
     for row in rows:
-        if not same_identity(row['identity'],identity):continue
+        if not same_identity(row['identity'],identity) and not (identity.get('media_type')=='tv' and media.release_scope(row['title']).get('pack')):continue
         result.append({'id':row['fingerprint'],'title':row['title'],'source':str(row['feed_id']),'url_secret':row['secret'],'size':row['size'],'seeders':1,'rss':True})
     return result

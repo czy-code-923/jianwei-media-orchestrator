@@ -1,0 +1,74 @@
+"""Conservative path parsing. A proposal never renames an upstream cloud file."""
+import re
+from pathlib import PurePosixPath
+from . import media,libraries
+from .security import safe_name
+
+DIGITS={c:i for i,c in enumerate('零一二三四五六七八九')}
+def number(text):
+    if text.isdigit():return int(text)
+    if text=='两':return 2
+    if '十' in text:
+        a,b=text.split('十',1);return (DIGITS.get(a,1) if a else 1)*10+DIGITS.get(b,0)
+    return DIGITS.get(text)
+
+def clean_title(value):
+    value=re.sub(r'[\[{](?:tmdb|tvdb)(?:id)?[=:-]\d+[\]}]','',value,flags=re.I)
+    value=re.split(r'(?i)S\d{1,3}[ ._-]*E\d|第[零一二三四五六七八九十百\d]+季|第\s*\d+\s*[集话話]',value)[0]
+    value=re.split(r'(?i)(?:\b|[ ._-])(?:\d{3,4}p|[48]K|WEB[- .]?DL|WEBRIP|BluRay|HEVC|AVC|H[ .]?26[45]|X26[45]|AAC|DDP|HDR|DOVI)(?:\b|[ ._-])',value)[0]
+    value=re.sub(r'[\[【][^\]】]*[\]】]','',value)
+    value=re.sub(r'[（(]?(?:19|20)\d{2}[)）]?','',value)
+    return re.sub(r'[._]+',' ',value).strip(' -_[]()（）')
+
+def parse(path):
+    parts=list(PurePosixPath(path.replace('\\','/')).parts);filename=parts[-1];stem=PurePosixPath(filename).stem
+    season_values=[]
+    for component in parts:
+        match=re.search(r'(?i)(?:Season[ ._-]*|\bS)(\d{1,3})(?:\b|E)|第([零一二三四五六七八九十\d]+)季',component)
+        if match:season_values.append(int(match[1]) if match[1] else number(match[2]))
+    explicit=media.episode_number(stem)
+    if explicit:season_values.append(explicit[0])
+    seasons=set(x for x in season_values if x is not None)
+    episode=explicit[1] if explicit else None
+    if len(seasons)>1:return {'manual_reason':'文件夹与文件名的季数冲突，需手动指定'}
+    season=next(iter(seasons),None)
+    if episode is None:
+        match=re.search(r'(?i)(?:第\s*(\d{1,4})\s*[集话話]|(?:^|[ ._\[-])E(?:P)?[ ._-]*(\d{1,4})(?:\b|[ ._\]-]))',stem)
+        if match:episode=int(match[1] or match[2])
+        if episode is None and season is not None:
+            match=re.fullmatch(r'(?i)(\d{1,4})(?:[ ._-]*(?:4K|8K|\d{3,4}p|HEVC|H264|H265))*',stem)
+            if match:episode=int(match[1])
+    if episode and not 1<=episode<=10000:return {'manual_reason':'集数超出支持范围'}
+    tagged=re.findall(r'(?i)[\[{](tmdb|tvdb)(?:id)?[=:-](\d+)[\]}]',path)
+    if len(set((s.lower(),int(i)) for s,i in tagged))>1:return {'manual_reason':'路径包含多个不同资料编号，需手动指定'}
+    category_map={n:k for k,n,_ in libraries.CATALOG}|{'国产电影':'chinese_movies'}
+    category=next((category_map[x] for x in reversed(parts[:-1]) if x in category_map),'')
+    generic=set(category_map)|{'见微媒体库','电影','剧集','动漫','Movies','TV','TV Shows','media','测试','见微副本','cloud','drive','library','downloads','staging','资源','合集','电视剧'}
+    parents=[]
+    for part in reversed(parts[1:-1]):
+        if part in generic or re.fullmatch(r'(?i)Season[ ._-]*\d+|S\d+|第[零一二三四五六七八九十\d]+季|[\d]+[pP]|[48][kK]|[0-9a-f-]{32,36}|(?:115|cloud|drive)[-_].*',part):continue
+        title=clean_title(part)
+        if len(title)>=2 and not title.isdigit():parents.append(title)
+    file_title=clean_title(stem)
+    if re.fullmatch(r'[\d\W]+',file_title or '') or episode and re.fullmatch(r'\d{1,4}',file_title):file_title=''
+    title=parents[0] if parents else file_title
+    if not title or len(title)>120 or re.search(r'\d{8,}|[0-9a-f]{16,}|\d{4}-\d{2}-\d{2}',title,re.I):
+        return {'manual_reason':'命名无法可靠提取片名，保留原名并等待手动指定'}
+    tv=episode is not None or season is not None or category in {k for k,_,t in libraries.CATALOG if t=='tvshows'}
+    years=re.findall(r'(?<![A-Za-z0-9])((?:19|20)\d{2})(?![A-Za-z0-9])',path)
+    result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(years[-1]) if years else None}
+    if tagged:result.update(source=tagged[-1][0].lower(),media_id=int(tagged[-1][1]))
+    return result
+
+def standard_name(meta,identity,original):
+    title=safe_name(meta.get('_title') or meta.get('title') or meta.get('name') or '未命名')
+    if identity.get('media_type')=='tv':
+        if not identity.get('episode') or not identity.get('season'):return None
+        title+=' - S%02dE%02d'%(int(identity['season']),int(identity['episode']))
+    else:
+        year=str(meta.get('release_date') or meta.get('first_air_date') or identity.get('year') or '')[:4]
+        if year.isdigit():title+=' ('+year+')'
+    quality=media.quality(original)
+    for key in ('resolution','codec'):
+        if quality[key]!='unknown':title+='.'+quality[key]
+    return safe_name(title)+PurePosixPath(original).suffix.lower()

@@ -81,7 +81,7 @@ def subscriptions(manual_only=False):
     from zoneinfo import ZoneInfo
     from .security import redacted_error
     with db.tx() as c:
-        row=c.execute('SELECT * FROM subscriptions WHERE (lease_until IS NULL OR lease_until<now()) AND (manual_requested OR (enabled AND NOT %s)) AND next_run<=now() ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1',(manual_only,)).fetchone()
+        row=c.execute('SELECT * FROM subscriptions WHERE archived_at IS NULL AND (lease_until IS NULL OR lease_until<now()) AND (manual_requested OR (enabled AND NOT %s)) AND next_run<=now() ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1',(manual_only,)).fetchone()
         if not row:
             return False
         c.execute("UPDATE subscriptions SET lease_until=now()+interval '5 minutes',manual_requested=false WHERE id=%s",(row['id'],))
@@ -93,14 +93,20 @@ def subscriptions(manual_only=False):
         episodes=[x|{'season_number':s.get('season_number',identity.get('season',1))} for s in seasons for x in s.get('episodes',[]) if x.get('air_date') and x['air_date']<=today]
         start=int(row['policy'].get('start_episode',1))
         episodes=[x for x in episodes if int(x.get('episode_number',0))>=start]
-        for ep in episodes:
-            ident=identity | {'season':int(ep['season_number']),'episode':int(ep['episode_number'])};policy=dict(row['policy'])
-            if policy.get('upgrade_quality'):
-                with db.tx() as c:versions=c.execute('SELECT labels FROM resources WHERE asset_key=%s AND available AND verified_at IS NOT NULL',(media.asset_key(ident),)).fetchall()
-                desired=media.resolution_rank(policy.get('quality','2160p'))
-                if versions and max(media.resolution_rank(x['labels'].get('resolution','unknown')) for x in versions)<desired:policy['upgrade']=True
-            workflow.create_job(row['title'],ident,policy)
         with db.tx() as c:
+            fresh=c.execute('SELECT revision,enabled,archived_at FROM subscriptions WHERE id=%s FOR UPDATE',(row['id'],)).fetchone()
+            if not fresh or fresh['archived_at'] or fresh['revision']!=row['revision']:
+                c.execute('UPDATE subscriptions SET lease_until=NULL WHERE id=%s',(row['id'],));return True
+            identities=[identity] if row['policy'].get('subscription_mode')=='collection' else [identity | {'season':int(ep['season_number']),'episode':int(ep['episode_number'])} for ep in episodes[:2000]]
+            for ident in identities:
+                last=c.execute('SELECT state FROM jobs WHERE asset_key=%s ORDER BY generation DESC LIMIT 1',(media.asset_key(ident),)).fetchone()
+                if last and last['state']=='cancelled':continue
+                policy=dict(row['policy'])|{'_subscription_id':str(row['id'])}
+                if policy.get('upgrade_quality'):
+                    versions=c.execute('SELECT labels FROM resources WHERE asset_key=%s AND available AND verified_at IS NOT NULL',(media.asset_key(ident),)).fetchall()
+                    desired=media.resolution_rank(policy.get('quality','2160p'))
+                    if versions and max(media.resolution_rank(x['labels'].get('resolution','unknown')) for x in versions)<desired:policy['upgrade']=True
+                workflow.create_job(row['title'],ident,policy,conn=c)
             c.execute("UPDATE subscriptions SET next_run=CASE WHEN manual_requested THEN now() ELSE now()+interval_seconds*interval '1 second' END,last_error='',last_checked=now(),last_count=%s,lease_until=NULL WHERE id=%s",(len(episodes),row['id']))
             db.audit('subscription','已核实播出集数，重复剧集自动去重',row['id'],{'episodes':len(episodes)},conn=c)
     except Exception as e:
@@ -155,6 +161,8 @@ def main():
             background('resource-delete',resource_delete.one)
             from . import mappings
             background('mapping-check',mappings.one)
+            from . import recognition
+            background('resource-recognition',recognition.one)
             tasks.append(notifications.one)
             if not paused and time.time()-last_hot>=60:
                 last_hot=time.time();tasks.append(replicas.plan_hot)

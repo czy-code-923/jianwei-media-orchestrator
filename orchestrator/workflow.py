@@ -16,7 +16,7 @@ TERMINAL={'completed','failed','cancelled','blocked'}
 STAGE={'searching':'searching','downloading':'downloading','uploading':'importing','verifying':'importing','importing':'importing','completed':'completed','failed':'failed'}
 LABEL={'searching':'正在检索本地库与多源资源','downloading':'下载中，保留保种源','uploading':'待上传 / 上传中','verifying':'校验中，尚未删除本地','importing':'元数据整理与增量入库','completed':'已核实 Emby 入库','failed':'任务失败，请查看媒体管家'}
 
-def create_job(title, identity, policy=None, conn=None):
+def create_job(title, identity, policy=None, conn=None,resource_id=None):
     if not media.valid_identity(identity):raise ValueError('需要有效且独立的影视或音乐资料身份')
     if not identity.get('media_id') or identity.get('source') not in ('tmdb','tvdb','musicbrainz'):
         raise ValueError('需要确认 TMDB/TVDB 编号')
@@ -33,7 +33,11 @@ def create_job(title, identity, policy=None, conn=None):
             ident['episode']=int(ident['episode'])
             if not 1<=ident['episode']<=10000:
                 raise ValueError('集数超出范围')
-    key=media.asset_key(ident)
+        if ident.get('episode_start') or ident.get('episode_end'):
+            low=int(ident.get('episode_start') or 1);high=int(ident.get('episode_end') or low)
+            if not ident['season'] or not 1<=low<=high<=10000 or high-low>=2000:raise ValueError('合集需明确季数和有效集数范围，一次最多2000集')
+            ident.update(episode_start=low,episode_end=high)
+    key=media.asset_key(ident)+(('@resource:'+str(uuid.UUID(str(resource_id)))) if resource_id else '')
     def save(c):
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(key,))
         old=c.execute('SELECT * FROM jobs WHERE asset_key=%s ORDER BY generation DESC LIMIT 1',(key,)).fetchone()
@@ -130,7 +134,7 @@ def step(job):
                 return
         meta=media.metadata(identity,job['title'])
         ctx['expected']=sorted(media.expected_episodes(meta,identity))
-        if identity['media_type']=='tv' and not identity.get('episode') and meta.get('status') in ('Returning Series','In Production','Planned'):
+        if identity['media_type']=='tv' and not identity.get('episode') and not job['policy'].get('collection_only') and meta.get('status') in ('Returning Series','In Production','Planned'):
             sid=uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-auto-follow:'+media.asset_key(identity))
             with db.tx() as c:
                 c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled) VALUES(%s,%s,%s,%s,true) ON CONFLICT DO NOTHING',(sid,job['title'],Jsonb(identity),Jsonb(job['policy']|{'start_episode':1})))
@@ -165,7 +169,7 @@ def step(job):
             ctx['files']=ctx['manual_files']
             transition(job,'uploading' if job['policy']['mode']=='upload_then_delete' else 'verifying',60,ctx)
             return
-        if identity['media_type']=='tv' and not identity.get('episode') and len(ctx['expected'])>1 and not ctx.get('selected_candidate'):
+        if identity['media_type']=='tv' and not identity.get('episode') and len(ctx['expected'])>1 and not ctx.get('selected_candidate') and not job['policy'].get('collection_only'):
             for number in ctx['expected'][:2000]:
                 season=int(identity.get('season') or number//100000);episode=number if identity.get('season') else number%100000
                 child_identity={k:v for k,v in identity.items() if k not in ('episode_start','episode_end')}
@@ -255,7 +259,7 @@ def step(job):
         if not coverage(files,identity,ctx['expected']):
             # Partial season packs remain usable: import every requested episode
             # through a deduplicated child workflow, keep the parent pending.
-            if files and not identity.get('episode'):
+            if files and not identity.get('episode') and not job['policy'].get('collection_only'):
                 for entry in files:
                     season,episode=media.episode_number(entry['name'])
                     child_identity={k:v for k,v in identity.items() if k not in ('episode_start','episode_end')}
@@ -470,15 +474,20 @@ def resource_entry(r):
     return {'id':str(r['id']),'connector_id':str(r['connector_id']) if r['connector_id'] else None,'path':r['path'],'size':r['size'],'name':Path(r['path']).name}
 
 def save_resource(job, connector_id, path, size):
+    identity=dict(job['identity'])
+    if identity.get('media_type')=='tv' and (ep:=media.episode_number(Path(path).name)):
+        identity={k:v for k,v in identity.items() if k not in ('episode_start','episode_end')}
+        identity.update(season=ep[0],episode=ep[1])
+    key=media.asset_key(identity)
     with db.tx() as c:
         old=c.execute('SELECT id FROM resources WHERE connector_id IS NOT DISTINCT FROM %s::uuid AND path=%s',(connector_id,path)).fetchone()
         if old:
             c.execute('UPDATE resources SET asset_key=%s,identity=%s,labels=labels||%s,size=%s,available=true,missing_since=NULL,verified_at=now(),mapping_version=mapping_version+1,updated_at=now() WHERE id=%s',
-                      (job['asset_key'],Jsonb(job['identity']),Jsonb(media.quality(path)),size,old['id']))
+                      (key,Jsonb(identity),Jsonb(media.quality(path)),size,old['id']))
             return old['id']
         rid=uuid.uuid4()
         c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,verified_at) VALUES(%s,%s,%s,%s,%s,%s,%s,now())',
-                  (rid,job['asset_key'],connector_id,path,size,Jsonb(job['identity']),Jsonb(media.quality(path))))
+                  (rid,key,connector_id,path,size,Jsonb(identity),Jsonb(media.quality(path))))
         return rid
 
 def work_once(owner,manual_only=False):

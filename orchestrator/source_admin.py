@@ -19,7 +19,7 @@ def install(app,admin):
     def list_sources():
         rows=sources.catalog()
         defaults=db.setting('policy',{})
-        return {'default_policy':{k:defaults[k] for k in ('source_mode','site_ids','primary_account','account_ids','secondary_accounts') if k in defaults},'items':[{'id':x['id'],'name':x['name'],'kind':x['kind'],'enabled':x['enabled'],'settings':{k:x['config'].get(k,f.default) for k,f in SourceSettings.model_fields.items()},'blocked_reason':sources.reason(x) or (sources.reason(rows[x['config']['download_site_id']]) if x['config'].get('download_site_id') in rows else '')} for x in rows.values()]}
+        return {'default_policy':{k:defaults[k] for k in ('quality','source_mode','site_ids','primary_account','account_ids','secondary_accounts') if k in defaults},'items':[{'id':x['id'],'name':x['name'],'kind':x['kind'],'enabled':x['enabled'],'settings':{k:x['config'].get(k,f.default) for k,f in SourceSettings.model_fields.items()},'blocked_reason':sources.reason(x) or (sources.reason(rows[x['config']['download_site_id']]) if x['config'].get('download_site_id') in rows else '')} for x in rows.values()]}
     @app.put('/api/sources/{sid}',dependencies=[Depends(admin)])
     def save_source(sid:uuid.UUID,body:SourceSettings):
         rows=sources.catalog();row=rows.get(str(sid))

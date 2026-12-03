@@ -72,7 +72,7 @@ def scan_mounted(feed):
             if len(queue)<200:queue.append({'path':full,'page':1})
         elif Path(name).suffix.lower() in media.VIDEO:
             record_entry(feed,{'title':name,'size':int(entry.get('size') or 0)},
-                         {'guid':full,'source_account':str(source['id']),'source_path':full},entry_identity(feed,name))
+                         {'guid':full,'source_account':str(source['id']),'source_path':full,'source_name':full},entry_identity(feed,full))
     if cursor['page']*100<int(data.get('total',0)):queue.insert(0,{'path':path,'page':cursor['page']+1})
     with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'scan_queue':queue}),feed['id']))
     return 30 if queue else 21600
@@ -115,6 +115,7 @@ class Share115:
     def destination(self,feed):
         cfg=feed['config'];root=str(self.addition.get('root_folder_id') or '0')
         name='见微订阅-'+safe_name(feed['name'])
+        if cfg.get('collection_only'):name+='-'+str(feed['id'])[:8]
         if cfg.get('target_cid'):return str(cfg['target_cid']),cfg.get('target_path') or self.row['config']['root']+'/'+name
         found=None
         for offset in range(0,1000,100):
@@ -147,6 +148,10 @@ def entry_identity(feed,title):
     identity=dict(feed['config'].get('identity') or {})
     if not identity:identity=__import__('orchestrator.indexer',fromlist=['infer_identity']).infer_identity(title) or {}
     ep=media.episode_number(title)
+    if not ep and identity.get('media_type')=='tv' and identity.get('season'):
+        from .naming import parse
+        parsed=parse('/'+safe_name(feed.get('name') or '已绑定剧集')+'/Season %02d/'%int(identity['season'])+title)
+        if parsed.get('episode'):ep=(int(identity['season']),int(parsed['episode']))
     if not identity and ep and feed['kind']=='rss':
         with db.tx() as c:subscriptions=c.execute('SELECT title,identity FROM subscriptions WHERE enabled LIMIT 200').fetchall()
         matched=[]
@@ -156,7 +161,13 @@ def entry_identity(feed,title):
             if media.matches({'title':title},ident,[sub['title'],data.get('_title',''),*data.get('_aliases',[])]):matched.append(ident)
         if len(matched)==1:identity=dict(matched[0])
     if ep and identity:
+        bound=feed['config'].get('identity') or {}
+        if bound.get('season') and int(bound['season'])!=ep[0]:return {}
+        if bound.get('episode_start') and ep[1]<int(bound['episode_start']) or bound.get('episode_end') and ep[1]>int(bound['episode_end']):return {}
+        identity={k:v for k,v in identity.items() if k not in ('episode_start','episode_end')}
         identity.update(media_type='tv',season=ep[0],episode=ep[1])
+    elif feed['config'].get('collection_only'):
+        return {}
     return identity
 
 def scan(feed):
@@ -191,15 +202,25 @@ def scan(feed):
         if entry.get('fid'):
             if Path(entry.get('n','')).suffix.lower() in media.VIDEO:
                 title=entry['n'];size=int(entry.get('s') or 0)
-                record_entry(feed,{'title':title,'size':size},{'fid':str(entry['fid']),**link},entry_identity(feed,title))
+                display=posixpath.join(cursor.get('path',''),title)
+                record_entry(feed,{'title':title,'size':size},{'fid':str(entry['fid']),'source_name':display,**link},entry_identity(feed,display))
         elif str(entry.get('cid','')).isdigit() and len(queue)<200:
-            queue.append({'cid':str(entry['cid']),'offset':0})
-    if cursor['offset']+len(entries)<int(data.get('count',0)) and entries:queue.insert(0,{'cid':cursor['cid'],'offset':cursor['offset']+len(entries)})
+            queue.append({'cid':str(entry['cid']),'offset':0,'path':posixpath.join(cursor.get('path',''),entry.get('n',''))})
+    if cursor['offset']+len(entries)<int(data.get('count',0)) and entries:queue.insert(0,{'cid':cursor['cid'],'offset':cursor['offset']+len(entries),'path':cursor.get('path','')})
     with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'scan_queue':queue}),feed['id']))
     return 30 if queue else 21600
 
 def transfer_entry(entry):
     cfg=entry['config']
+    if entry['kind']=='share' and cfg.get('collection_only'):
+        source_name=unseal(entry['secret']).get('source_name') or entry['title']
+        permitted=entry_identity({'kind':'share','config':cfg,'name':entry['feed_name']},source_name)
+        if not permitted or not permitted.get('episode'):
+            with db.tx() as c:c.execute("UPDATE feed_entries SET state='review',error='合集范围或季集无法确认，未自动转存；请手动指定或修正订阅' WHERE id=%s",(entry['id'],))
+            return True
+        if permitted!=entry['identity']:
+            with db.tx() as c:c.execute('UPDATE feed_entries SET identity=%s WHERE id=%s',(Jsonb(permitted),entry['id']))
+            entry['identity']=permitted
     if entry['kind']=='rss':
         from .rss_rules import match,same_identity
         permitted=match({'kind':'rss','config':cfg},entry['title'])
@@ -278,7 +299,8 @@ def transfer_entry(entry):
     identity=entry['identity']
     job=None
     if identity.get('media_id') and cfg.get('auto_import'):
-        job=workflow.create_job(entry.get('display_title') or entry['title'],identity,{'mode':'cloud_direct'})
+        policy={k:cfg[k] for k in ('primary_account','secondary_accounts','max_size_gb','quality','source_mode','site_ids') if k in cfg}
+        job=workflow.create_job(entry.get('display_title') or entry['title'],identity,policy|{'mode':'cloud_direct'})
         if job['state'] in ('searching','blocked'):
             title=entry.get('display_title') or entry['title'];meta=media.metadata(identity,title)
             context={'files':[{'name':media.entry_name(entry['title'],identity,title),'path':remote,'size':entry['size'],'connector_id':str(row['id'])}],'expected':sorted(media.expected_episodes(meta,identity)),'manual_run':bool(entry['manual_run'])}
@@ -349,11 +371,15 @@ def install(app,admin):
         url=body.url or (unseal(old['secret'])['url'] if old else '')
         info=identify(url);endpoint(url)
         cfg=body.config
+        if cfg.get('collection_only'):
+            ident=cfg.get('identity') or {}
+            low=int(ident.get('episode_start') or 0);high=int(ident.get('episode_end') or 0)
+            if info['kind']!='share' or ident.get('media_type')!='tv' or not ident.get('season') or not 1<=low<=high<=10000 or high-low>=2000:raise HTTPException(400,'网盘合集订阅需指定剧集身份、季数和起止集数，一次最多2000集')
         if not 600<=int(cfg.get('interval_seconds',3600))<=604800:raise HTTPException(400,'订阅间隔支持600–604800秒')
         if cfg.get('identity'):
             ident=cfg['identity']
             if not media.valid_identity(ident):raise HTTPException(400,'请填写有效的统一资料编号')
-        if old and (url!=unseal(old['secret'])['url'] or cfg.get('source_path')!=old['config'].get('source_path')):
+        if old and (url!=unseal(old['secret'])['url'] or any(cfg.get(k)!=old['config'].get(k) for k in ('source_path','target_account','collection_only'))):
             cfg.pop('scan_queue',None)
             cfg.pop('target_cid',None)
         if not 1<=float(cfg.get('max_size_gb',1000))<=10000 or not 1<=float(cfg.get('daily_budget_gb',10000))<=1000000:raise HTTPException(400,'单文件支持 1–10000 GB，每日支持 1–1000000 GB；实际仍受网盘与磁盘空间约束')

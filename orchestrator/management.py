@@ -62,11 +62,13 @@ class Search(BaseModel):
     identity:dict
     quality:str=Field(default='2160p',pattern='^(2160p|1080p|720p|any)$')
     policy:dict=Field(default_factory=dict)
+    scope:str=Field(default='any',pattern='^(any|collection|episode)$')
 
 class Execute(BaseModel):
     result_id:uuid.UUID
     upgrade:bool=False
     subscribe:bool=False
+    collection_only:bool=False
     policy:dict=Field(default_factory=dict)
 
 class Attach(BaseModel):
@@ -93,6 +95,8 @@ def content_search(body):
     candidates=sources.collect(body.identity,body.title,titles,policy,force_api=True)
     for source in sources.catalog().values():
         for candidate in [x for x in candidates if x['source']==str(source['id'])][:100]:
+            scope=media.release_scope(candidate['title'])
+            if body.scope=='collection' and not scope.get('pack') or body.scope=='episode' and scope.get('pack'):continue
             matched=media.matches(candidate,body.identity,titles)
             if not matched:continue
             quality=media.quality(candidate['title'])
@@ -100,8 +104,8 @@ def content_search(body):
             payload={'candidate':candidate,'identity':body.identity,'title':body.title,'quality':body.quality,'source_policy':policy}
             with db.tx() as c:
                 c.execute("INSERT INTO search_results(id,secret,expires_at) VALUES(%s,%s,now()+interval '30 minutes')",(rid,seal(payload)))
-            results.append({'id':str(rid),'title':candidate['title'],'size':candidate['size'],'seeders':candidate['seeders'],'quality':quality,'site':source['name']})
-    results.sort(key=lambda r:(r['quality']['resolution']==body.quality,media.resolution_rank(r['quality']['resolution']),r['seeders']),reverse=True)
+            results.append({'id':str(rid),'title':candidate['title'],'size':candidate['size'],'seeders':candidate['seeders'],'quality':quality,'site':source['name'],'collection':scope if scope.get('pack') else None,'_rank':next(i for i,x in enumerate(candidates) if x==candidate)})
+    results.sort(key=lambda r:r.pop('_rank'))
     return {'items':results[:100]}
 
 def attach(jid,body):
@@ -218,23 +222,20 @@ def install(app,admin):
 
     @app.get('/api/search/metadata',dependencies=[Depends(admin)])
     def search_metadata(q:str='',kind:str='tv',source:str='tmdb'):
-        if len(q)<2 or len(q)>100 or kind not in ('tv','movie','animation','anime','documentary','variety','music','book','novel'):raise HTTPException(400,'请输入片名并选择类型')
-        from . import providers
-        if kind in ('book','novel') and source=='tmdb':source='openlibrary'
-        if source in providers.REGISTRY:
-            rows=db.connectors(source)
-            if not rows:raise HTTPException(409,'请在刮削资料源启用 '+source)
-            return {'items':providers.REGISTRY[source](rows[0]).search(q,kind),'source':source}
-        if source!='tmdb':raise HTTPException(400,'请选择已支持的检索资料源')
-        if kind=='music':
-            from . import music
-            return {'items':music.search(q)}
-        search_kind='movie' if kind=='movie' else 'tv'
-        rows=db.connectors('tmdb')
-        if not rows:raise HTTPException(409,'请先配置 TMDB')
-        data=media.TMDB(rows[0]).get('search/'+search_kind,query=q,include_adult='false')
-        return {'items':[{k:x.get(k) for k in ('id','name','title','overview','poster_path','first_air_date','release_date')}|{'source':'tmdb','canonical':True} for x in data.get('results',[])[:20]]}
-
+        from . import catalog
+        return catalog.search(q,kind,source)
+    @app.get('/api/search/providers',dependencies=[Depends(admin)])
+    def search_providers():
+        from . import catalog
+        return {'items':catalog.available()}
+    class Auxiliary(BaseModel):
+        source:str
+        media_id:str
+        kind:str='tv'
+    @app.post('/api/search/resolve',dependencies=[Depends(admin)])
+    def resolve_metadata(body:Auxiliary):
+        from . import catalog
+        return catalog.resolve_aux(body.source,body.media_id,body.kind)
     @app.get('/api/metadata/providers',dependencies=[Depends(admin)])
     def metadata_providers():
         from .providers import CATALOG
@@ -256,12 +257,20 @@ def install(app,admin):
         selected_quality=media.quality(data['candidate']['title'])['resolution']
         chosen_policy=storage_policy(body.policy)|{'quality':selected_quality if selected_quality!='unknown' else data['quality'],'upgrade':body.upgrade}
         if body.subscribe and (data['identity'].get('media_type')!='tv' or not data['identity'].get('season')):raise HTTPException(400,'追新需指定剧集季数')
-        job=workflow.create_job(data['title'],data['identity'],chosen_policy)
+        identity=dict(data['identity'])
+        if body.collection_only:
+            scope=media.release_scope(data['candidate']['title'])
+            if identity.get('media_type')!='tv' or not scope.get('pack') or not scope.get('start') or not scope.get('season'):
+                raise HTTPException(400,'仅合集执行需明确季数和起止集；请先指定范围后重新检索')
+            identity.pop('episode',None);identity.update(season=scope['season'],episode_start=scope['start'],episode_end=scope['end'])
+            chosen_policy['collection_only']=True
+        job=workflow.create_job(data['title'],identity,chosen_policy)
         if body.subscribe:
-            ident=dict(data['identity']);start=ident.pop('episode',1);ident.pop('episode_start',None);ident.pop('episode_end',None)
+            ident=dict(identity);start=ident.pop('episode',ident.get('episode_start',1))
+            if not body.collection_only:ident.pop('episode_start',None);ident.pop('episode_end',None)
             sid=uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-subscription:'+media.asset_key(ident))
             with db.tx() as c:c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled) VALUES(%s,%s,%s,%s,true) ON CONFLICT(id) DO UPDATE SET policy=excluded.policy,enabled=true,next_run=now()',
-                (sid,data['title'],Jsonb(ident),Jsonb(chosen_policy|{'start_episode':start,'source_mode':'prefer','site_ids':[data['candidate']['source']]})))
+                (sid,data['title'],Jsonb(ident),Jsonb(chosen_policy|{'start_episode':start,'subscription_mode':'collection' if body.collection_only else 'episodes','source_mode':'prefer','site_ids':[data['candidate']['source']]})))
         if job['state']!='searching':return {'id':job['id'],'state':job['state'],'message':'已关联同媒体任务，未重复创建'}
         with db.tx() as c:
             candidate=data['candidate']
@@ -275,23 +284,8 @@ def install(app,admin):
 
     @app.post('/api/resources/{rid}/organize',dependencies=[Depends(admin)])
     def resource_organize(rid:uuid.UUID):
-        with db.tx() as c:resource=c.execute('SELECT * FROM resources WHERE id=%s',(rid,)).fetchone()
-        if not resource or not resource['identity'].get('media_id'):raise HTTPException(409,'请先确认资源的 TMDB / TVDB 编号')
-        if resource['emby_item_id'] and resource['verified_at']:
-            return {'ok':True,'skipped':True,'message':'资源已有刮削与入库记录，未重复处理'}
-        identity=media.normalize_identity(resource['identity'])
-        if identity!=resource['identity']:
-            with db.tx() as c:c.execute('UPDATE resources SET identity=%s,asset_key=%s WHERE id=%s',(Jsonb(identity),media.asset_key(identity),rid))
-        job=workflow.create_job(Path(resource['path']).stem,identity,{'upgrade':True,'mode':'cloud_direct'})
-        if not resource['connector_id']:raise HTTPException(400,'本地文件请使用导入本地资源')
-        if job['state'] not in ('searching','blocked','failed'):return {'ok':True,'id':str(job['id']),'message':'该资源已在处理队列中'}
-        entry=workflow.resource_entry(resource);entry['name']=media.entry_name(entry['name'],identity,Path(resource['path']).stem)
-        with db.tx() as c:
-            c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',cancel_requested=false,next_run=now() WHERE id=%s",(Jsonb({'files':[entry],'manual_attached':True,'manual_run':True}),job['id']))
-            for feed_entry in c.execute("SELECT id,secret FROM feed_entries WHERE state IN ('transferred','review') LIMIT 1000").fetchall():
-                saved=unseal(feed_entry['secret'])
-                if saved.get('remote_path')==resource['path'] and saved.get('account')==str(resource['connector_id']):c.execute("UPDATE feed_entries SET job_id=%s,state='importing',identity=%s WHERE id=%s",(job['id'],Jsonb(identity),feed_entry['id']))
-        return {'ok':True,'id':str(job['id']),'message':'已加入校验、刮削与入库队列'}
+        from .recognition import queue_resource
+        return queue_resource(rid)
 
     @app.post('/api/jobs/{jid}/execute',dependencies=[Depends(admin)])
     def job_execute(jid:uuid.UUID):

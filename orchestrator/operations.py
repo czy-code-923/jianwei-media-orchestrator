@@ -75,21 +75,15 @@ def install(app,admin):
 
     @app.post('/api/resources/bulk-organize',dependencies=[Depends(admin)])
     def bulk(body:Bulk):
-        from .management import Attach,attach
+        from .recognition import submit,AutoOrganize
         with db.tx() as c:
-            rows=c.execute("SELECT * FROM resources WHERE retired_at IS NULL AND available AND (%s OR id=ANY(%s)) AND (%s='' OR labels->>'category'=%s) AND identity ? 'media_id' AND emby_item_id='' ORDER BY updated_at LIMIT 500",(body.all_confirmed,body.ids,body.category,body.category)).fetchall()
-        submitted=0;skipped=0
-        for resource in rows:
-            if not resource['connector_id']:skipped+=1;continue
-            identity=media.normalize_identity(resource['identity'])
-            job=workflow.create_job(Path(resource['path']).stem,identity,{'mode':'cloud_direct','upgrade':True})
-            if job['state'] not in ('searching','blocked') or job.get('lease_until') and job['lease_until'].timestamp()>__import__('time').time():skipped+=1;continue
-            entry=workflow.resource_entry(resource)
-            entry['name']=media.entry_name(entry['name'],identity,Path(resource['path']).stem)
-            with db.tx() as c:c.execute("UPDATE jobs SET state='verifying',context=context||%s,next_run=now(),last_error='' WHERE id=%s",(Jsonb({'files':[entry],'manual_attached':True,'manual_run':True}),job['id']))
-            submitted+=1
-        db.audit('bulk_organize','已提交批量待刮削资源',details={'submitted':submitted,'skipped':skipped})
-        return {'ok':True,'submitted':submitted,'skipped':skipped}
+            rows=c.execute("SELECT id FROM resources WHERE retired_at IS NULL AND available AND (%s OR id=ANY(%s)) AND (%s='' OR coalesce(identity->>'category',labels->>'category')=%s) AND identity ? 'media_id' AND emby_item_id='' ORDER BY updated_at LIMIT 1000",(body.all_confirmed,body.ids,body.category,body.category)).fetchall()
+        if not rows:return {'ok':True,'submitted':0,'skipped':len(body.ids)}
+        # Split into bounded durable batches; network requests never run in HTTP.
+        batches=[]
+        for offset in range(0,len(rows),100):batches.append(submit(AutoOrganize(ids=[r['id'] for r in rows[offset:offset+100]])))
+        submitted=sum(r.get('count',0) for r in batches if not r.get('skipped'))
+        return {'ok':True,'submitted':submitted,'skipped':len(rows)-submitted,'batches':[r.get('id') for r in batches]}
 
     @app.get('/api/downloads',dependencies=[Depends(admin)])
     def downloads():

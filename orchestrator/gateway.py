@@ -173,7 +173,7 @@ def source(rid:uuid.UUID,request:Request,sig:str=''):
     if len(secret)<32 or not hmac.compare_digest(expected,sig):
         raise HTTPException(403,'无效源引用')
     with db.tx() as c:
-        row=c.execute('SELECT emby_item_id,emby_source_id FROM resources WHERE id=%s AND available',(rid,)).fetchone()
+        row=c.execute("SELECT emby_item_id,emby_source_id FROM resources WHERE available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) AND (id=%s OR labels->>'strm_anchor'=%s OR labels->>'replica_of'=%s) ORDER BY (id=%s) DESC LIMIT 1",(rid,str(rid),str(rid),rid)).fetchone()
     if not row or not row['emby_item_id']:
         raise HTTPException(503,'资源尚未映射')
     return RedirectResponse(choose(row['emby_item_id'],request.headers.get('user-agent',''),request.client.host,enforce=False,media_source_id=row['emby_source_id']),302,

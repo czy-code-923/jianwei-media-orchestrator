@@ -17,8 +17,18 @@ def jpeg(raw):
 
 def fetch(url,path,replace=False):
     from .media import atomic_write
-    if path.is_file() and not replace:return True
-    failure=path.with_suffix('.retry.json')
+    if path.is_file() and not replace:
+        try:
+            with Image.open(path) as image:image.verify()
+            return True
+        except Exception:pass
+    cache=local_path(config.ROOT/'metadata'/'_images'/(digest(url)+'.jpg'),[config.ROOT/'metadata'],exists=False)
+    if cache.is_file():
+        try:
+            with Image.open(cache) as image:image.verify()
+            atomic_write(path,cache.read_bytes());return True
+        except Exception:pass
+    failure=cache.with_suffix('.retry.json')
     if failure.is_file() and json.loads(failure.read_text()).get('after',0)>time.time():return False
     try:
         for hop in range(4):
@@ -32,7 +42,7 @@ def fetch(url,path,replace=False):
                     for part in response.iter_bytes():
                         raw.extend(part)
                         if len(raw)>8*1024**2:raise ValueError('image exceeds budget')
-                    atomic_write(path,jpeg(raw));failure.unlink(missing_ok=True);return True
+                    content=jpeg(raw);atomic_write(cache,content);atomic_write(path,content);failure.unlink(missing_ok=True);return True
     except Exception as error:
         atomic_write(failure,json.dumps({'after':int(time.time())+21600,'error':type(error).__name__}).encode())
     return False
@@ -143,18 +153,24 @@ def prepare(meta,identity,entry=None):
     for role,key in [('poster','poster_path'),('backdrop','backdrop_path')]:
         path=directory/(role+'.jpg');url=tmdb_image(meta.get(key)) or meta.get('_'+role+'_url','')
         if url and fetch(url,path,replace=saved.get(role,{}).get('url')!=url):roles[role]={'source':meta.get('_provider',identity.get('source','tmdb')),'url':url}
+    poster=directory/'poster.jpg'
+    if poster.is_file():
+        with Image.open(poster) as image:
+            if image.width>=image.height:
+                image=ImageOps.pad(image.convert('RGB'),(720,1080),color='#e7edf7');out=io.BytesIO();image.save(out,'JPEG',quality=87);atomic_write(poster,out.getvalue())
+                roles.setdefault('poster',saved.get('poster',{}))['aspect_adjusted']=True
     season=int(identity.get('season') or 0);episode=int(identity.get('episode') or 0)
     season_meta=meta.get('_season') or next((s for s in meta.get('_seasons',[]) if int(s.get('season_number',0))==season),{})
     season_path=directory/('season%02d-poster.jpg'%season)
     if season:
-        url=tmdb_image(season_meta.get('poster_path'),'w780')
-        if url and fetch(url,season_path,replace=saved.get('season',{}).get('url')!=url):roles['season']={'source':'tmdb','url':url}
+        url=tmdb_image(season_meta.get('poster_path'),'w780') or season_meta.get('_poster_url','')
+        if url and fetch(url,season_path,replace=saved.get('season',{}).get('url')!=url):roles['season']={'source':meta.get('_provider',identity.get('source','tmdb')),'url':url}
         elif not season_path.exists() and (directory/'poster.jpg').exists():shutil.copyfile(directory/'poster.jpg',season_path);roles['season']={'source':'series_poster_fallback'}
     still=directory/('S%02dE%04d.jpg'%(season,episode))
     if episode:
         data=next((x for x in season_meta.get('episodes',[]) if int(x.get('episode_number',0))==episode),{})
-        url=tmdb_image(data.get('still_path'))
-        if url and fetch(url,still,replace=saved.get('episode',{}).get('url')!=url):roles['episode']={'source':'tmdb_episode','url':url}
+        url=tmdb_image(data.get('still_path')) or data.get('_still_url','')
+        if url and fetch(url,still,replace=saved.get('episode',{}).get('url')!=url):roles['episode']={'source':meta.get('_provider',identity.get('source','tmdb'))+'_episode','url':url}
         elif not still.exists() or (entry and saved.get('episode',{}).get('source') in ('placeholder','series_art_fallback') and time.time()-saved.get('episode',{}).get('frame_attempt_at',0)>86400):
             if entry and db.setting('artwork_policy',{}).get('frame_fallback',True) and first_frame(entry,still):roles['episode']={'source':'first_frame','budget_bytes':24*1024**2}
             else:
@@ -214,6 +230,19 @@ def sync_item(emby,item_id,roles,force=False):
             db.save_setting('artwork_sync:'+str(item_id),known)
     return changed
 
+def sync_missing_overview(emby,item_id,overview):
+    """Fill empty season text without replacing existing or manually locked text."""
+    if not str(overview or '').strip():return False
+    fields='Overview,ProviderIds,Genres,Tags,Taglines,People,Studios,ProductionLocations,DateCreated,SortName,OriginalTitle'
+    items=emby.api('GET','/Items',params={'Ids':str(item_id),'Fields':fields,'Limit':1}).json().get('Items',[])
+    if len(items)!=1:return False
+    current=items[0]
+    if str(current.get('Id'))!=str(item_id) or not current.get('Name') or current.get('Overview') or current.get('LockData') or 'Overview' in current.get('LockedFields',[]):return False
+    updated=dict(current);updated['Overview']=str(overview).strip()[:50000]
+    emby.api('POST','/Items/'+str(item_id),json=updated)
+    db.save_setting('metadata_text_sync:'+str(item_id),{'field':'Overview','source':'season_or_series_fallback','sha256':digest(updated['Overview'])})
+    return True
+
 def sync(emby,series_id,identity,files,meta,force=False):
     from .media import asset_key
     directory=prepare(meta,identity,files[0] if len(files)==1 else None)
@@ -224,6 +253,8 @@ def sync(emby,series_id,identity,files,meta,force=False):
             n=int(season.get('IndexNumber',0))
             if identity.get('season') and n!=int(identity['season']):continue
             sync_item(emby,season['Id'],{'Primary':directory/('season%02d-poster.jpg'%n),'Backdrop':directory/'backdrop.jpg','Thumb':directory/'backdrop.jpg'},force)
+            season_meta=meta.get('_season') or next((s for s in meta.get('_seasons',[]) if int(s.get('season_number',0))==n),{})
+            sync_missing_overview(emby,season['Id'],season_meta.get('overview') or meta.get('overview',''))
         for entry in files:
             with db.tx() as c:resource=c.execute('SELECT * FROM resources WHERE id=%s',(entry['id'],)).fetchone()
             if not resource or not resource['emby_item_id']:continue

@@ -44,6 +44,19 @@ def episode_number(name):
     if not match:match=re.search(r'第\s*(\d{1,3})\s*季[^\d]*第?\s*(\d{1,4})\s*集',name)
     return (int(match[1]),int(match[2])) if match else None
 
+
+def release_scope(name):
+    """Only explicit season/range syntax; resolution/year numbers are not episodes."""
+    season=re.search(r'(?i)(?:\bS|Season[ ._-]*)(\d{1,3})\b|第\s*(\d{1,3})\s*季',name)
+    ep=re.search(r'(?i)S(\d{1,3})[ ._-]*E(\d{1,4})(?:\s*[-~至到]\s*(?:S\1[ ._-]*)?E?(\d{1,4}))?',name)
+    if ep:
+        start=int(ep[2]);end=int(ep[3] or start)
+        return {'season':int(ep[1]),'start':start,'end':end,'pack':bool(ep[3])} if 1<=start<=end<=10000 else {}
+    season_number=int(season[1] or season[2]) if season else None
+    numbered=re.search(r'(?i)(?:第\s*)?(\d{1,4})\s*[-~至到]\s*(\d{1,4})\s*(?:集|话|話|eps?\b)',name)
+    if numbered and 1<=int(numbered[1])<=int(numbered[2])<=10000:return {'season':season_number,'start':int(numbered[1]),'end':int(numbered[2]),'pack':True}
+    return {'season':season_number,'pack':True} if season_number is not None and re.search(r'(?i)complete|全集|合集|全\s*\d+\s*集|pack',name) else {}
+
 def entry_name(name,identity,title):
     if identity.get('media_type')=='tv' and identity.get('episode') and not episode_number(name):
         return safe_name(title)+'.S'+str(int(identity.get('season') or 1)).zfill(2)+'E'+str(int(identity['episode'])).zfill(2)+Path(name).suffix.lower()
@@ -59,11 +72,18 @@ def matches(candidate, identity, titles):
         return False
     if identity.get('media_type') in ('tv','series'):
         season=int(identity.get('season') or 0)
-        m=re.search(r'(?i)S(\d{1,3})(?:\D|$)',name)
-        if season and (not m or int(m[1])!=season):
+        scope=release_scope(name)
+        m=re.search(r'(?i)S(\d{1,3})(?:\D|$)|第\s*(\d{1,3})\s*季',name)
+        candidate_season=scope.get('season') if scope else int(m[1] or m[2]) if m else None
+        if season and candidate_season!=season:
             return False
         if identity.get('episode'):
-            return episode_number(name)==(season,int(identity['episode']))
+            return scope.get('start',0)<=int(identity['episode'])<=scope.get('end',0) if scope.get('start') else episode_number(name)==(season,int(identity['episode']))
+        if identity.get('episode_start') or identity.get('episode_end'):
+            low=int(identity.get('episode_start') or 1);high=int(identity.get('episode_end') or low)
+            if scope.get('pack'):return not scope.get('start') or scope['start']<=low and scope['end']>=high
+            ep=episode_number(name)
+            return bool(ep and low<=ep[1]<=high)
     return True
 
 def quality(name):
@@ -94,6 +114,7 @@ def native_labels(labels,item):
     return result
 
 def atomic_write(path, data):
+    if not path.is_symlink() and path.is_file() and path.stat().st_size==len(data) and len(data)<=8*1024**2 and path.read_bytes()==data:return
     path.parent.mkdir(parents=True,exist_ok=True)
     temp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     with temp.open('wb') as f:
@@ -104,12 +125,18 @@ def atomic_write(path, data):
 
 class TMDB(Adapter):
     def get(self,path,language='zh-CN',**query):
+        key=digest('tmdb-data:'+str(self.row['id'])+':'+path+':'+language+':'+json.dumps(query,sort_keys=True))
+        from .security import unseal,seal
+        with db.tx() as c:cached=c.execute('SELECT value FROM source_search_cache WHERE key=%s AND expires_at>now()',(key,)).fetchone()
+        if cached and not getattr(self,'refresh',False):return unseal(cached['value'])
         token=self.secret.get('token','')
         headers={'Authorization':'Bearer '+token} if len(token)>45 else {}
         params={'language':language,**query}
         if not headers:
             params['api_key']=token
-        return self.json('GET','/3/'+path,headers=headers,params=params)
+        value=self.json('GET','/3/'+path,headers=headers,params=params)
+        with db.tx() as c:c.execute("INSERT INTO source_search_cache(key,value,expires_at) VALUES(%s,%s,now()+interval '15 minutes') ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",(key,seal(value)))
+        return value
 
     def test(self):
         self.get('configuration')
@@ -128,20 +155,7 @@ class TMDB(Adapter):
                 data['_seasons']=[self.get('tv/'+str(identity['media_id'])+'/season/'+str(s['season_number'])) for s in data.get('seasons',[]) if int(s.get('season_number',0))>0 and s.get('air_date','9999')<=date.today().isoformat()][:100]
         return data
 
-class TVDB(Adapter):
-    def metadata(self,identity):
-        login=self.json('POST','/v4/login',json={'apikey':self.secret.get('token',''),'pin':self.secret.get('pin','')})
-        token=(login.get('data') or {}).get('token')
-        if not token:
-            raise UpstreamError('TVDB 授权失败',permanent=True)
-        kind='movies' if identity['media_type']=='movie' else 'series'
-        data=self.json('GET','/v4/'+kind+'/'+str(identity['media_id'])+'/extended',headers={'Authorization':'Bearer '+token}).get('data',{})
-        return {'title':data.get('name'),'overview':data.get('overview'),'id':identity['media_id'],'_provider':'tvdb','_poster_url':data.get('image',''),'_raw':data}
-
-    def test(self):
-        result=self.json('POST','/v4/login',json={'apikey':self.secret.get('token',''),'pin':self.secret.get('pin','')})
-        if not (result.get('data') or {}).get('token'):raise UpstreamError('TVDB 未返回有效授权，请检查项目密钥与 PIN',permanent=True)
-        return {'ok':True,'language':'zho'}
+from .tvdb import TVDB
 
 @contextmanager
 def metadata_guard(identity):
@@ -200,6 +214,7 @@ def _metadata(identity, title, force=False):
         raise UpstreamError('该资料源尚不支持自动匹配，请指定 TMDB/TVDB ID',permanent=True)
     if source!='musicbrainz':
         provider=TMDB(rows[0]) if source=='tmdb' else TVDB(rows[0])
+        provider.refresh=force
         data=provider.metadata(identity)
     if not data.get('id'):
         raise UpstreamError('资料源未核实媒体身份',permanent=True)
@@ -220,6 +235,8 @@ def expected_episodes(meta, identity):
         return set()
     if identity.get('episode'):
         return {int(identity['episode'])}
+    if identity.get('season') and identity.get('episode_start') and identity.get('episode_end'):
+        return set(range(int(identity['episode_start']),int(identity['episode_end'])+1))
     from datetime import datetime
     from zoneinfo import ZoneInfo
     today=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
@@ -255,7 +272,7 @@ def nfo(meta, identity, filename=None,size=0):
     episode=episode_number(filename) if filename else None
     season_meta=meta.get('_season') or next((s for s in meta.get('_seasons',[]) if episode and s.get('season_number')==episode[0]),{})
     episode_meta=next((x for x in season_meta.get('episodes',[]) if episode and int(x.get('episode_number',0))==episode[1]),{})
-    ET.SubElement(root,'title').text=episode_meta.get('name') or meta['_title']
+    ET.SubElement(root,'title').text=episode_meta.get('name') or (meta['_title']+' 第'+str(episode[1])+'集' if episode else meta['_title'])
     ET.SubElement(root,'plot').text=episode_meta.get('overview') or meta.get('overview','')
     original=meta.get('original_title') or meta.get('original_name')
     if original:ET.SubElement(root,'originaltitle').text=original
@@ -273,6 +290,9 @@ def nfo(meta, identity, filename=None,size=0):
     for country in meta.get('production_countries',[]):
         if country.get('name'):ET.SubElement(root,'country').text=country['name']
     if size>0:ET.SubElement(root,'filesize').text=str(int(size))
+    if not filename:
+        ET.SubElement(root,'thumb',aspect='poster').text='poster.jpg'
+        art=ET.SubElement(root,'fanart');ET.SubElement(art,'thumb').text='backdrop.jpg'
     provider_id=episode_meta.get('id') if filename else identity['media_id']
     if provider_id:
         ET.SubElement(root,'uniqueid',type='MusicBrainzReleaseGroup' if identity.get('source')=='musicbrainz' else identity.get('source','tmdb'),default='true').text=str(provider_id)
@@ -299,14 +319,15 @@ def organize(job, files, meta):
                 raise UpstreamError('剧集文件没有明确的季集标记，需人工整理',permanent=True)
         season_dir=base/('Season %02d'%ep[0]) if identity['media_type']=='tv' else base
         target=base/filename if (base/filename).exists() or (base/filename).with_suffix('.strm').exists() else season_dir/filename
-        with db.tx() as c:saved=c.execute('SELECT labels FROM resources WHERE id=%s',(entry['id'],)).fetchone()
+        with db.tx() as c:saved=c.execute('SELECT labels,emby_item_id,verified_at FROM resources WHERE id=%s',(entry['id'],)).fetchone()
         existing=(saved or {}).get('labels',{}).get('library_path')
         if existing and Path(existing).is_relative_to(base):
             existing=local_path(existing,[config.ROOT/'library'],exists=False)
             target=existing
         if entry.get('connector_id'):
             target=target.with_suffix('.strm')
-            if target.is_file() and entry['id'] not in target.read_text(encoding='utf-8'):
+            reuse=bool(existing and saved['emby_item_id'] and saved['verified_at'] and saved['labels'].get('replica_of') and target.is_file())
+            if target.is_file() and not reuse and entry['id'] not in target.read_text(encoding='utf-8'):
                 target=target.with_name(target.stem+'.'+entry['id'][:8]+target.suffix)
                 entry['name']=target.stem+Path(entry['name']).suffix
             # 网关内部源入口不会发布到管理域名。原始客户端仍先走旧后台鉴权。
@@ -317,7 +338,7 @@ def organize(job, files, meta):
                 raise UpstreamError('内部网关尚未绑定',permanent=True)
             sig=hmac.new(secret.encode(),entry['id'].encode(),hashlib.sha256).hexdigest()
             from urllib.parse import quote
-            atomic_write(target,('http://jianwei-scheduler:8090/internal/source/'+entry['id']+'/'+quote(filename,safe='')+'?sig='+sig+'\n').encode())
+            if not reuse:atomic_write(target,('http://jianwei-scheduler:8090/internal/source/'+entry['id']+'/'+quote(filename,safe='')+'?sig='+sig+'\n').encode())
         else:
             source=local_path(entry['path'],[config.ROOT/'downloads',config.ROOT/'library'])
             target.parent.mkdir(parents=True,exist_ok=True)
@@ -347,7 +368,10 @@ def organize(job, files, meta):
         if saved.is_file():
             atomic_write(base/('season%02d-poster.jpg'%number),saved.read_bytes())
             season_folder=base/('Season %02d'%number)
-            if season_folder.is_dir():atomic_write(season_folder/'poster.jpg',saved.read_bytes())
+            if season_folder.is_dir():
+                atomic_write(season_folder/'poster.jpg',saved.read_bytes())
+                detail=ET.Element('season');ET.SubElement(detail,'title').text=season.get('name') or '第'+str(number)+'季';ET.SubElement(detail,'seasonnumber').text=str(number);ET.SubElement(detail,'plot').text=season.get('overview') or meta.get('overview','');ET.SubElement(detail,'thumb',aspect='poster').text='poster.jpg'
+                atomic_write(season_folder/'season.nfo',ET.tostring(detail,encoding='utf-8',xml_declaration=True))
     manifest=base/'resource-manifest.json';previous=json.loads(manifest.read_text(encoding='utf-8')).get('files',[]) if manifest.is_file() else []
     merged={f.get('id') or f['name']:f for f in previous}
     merged.update({f['id']:{'id':f['id'],'name':f['name'],'size':int(f['size']),'labels':quality(f['name'])} for f in files})

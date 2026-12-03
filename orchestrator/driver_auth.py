@@ -4,6 +4,7 @@ from typing import Literal
 from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
 from . import db,cloud
+from .adapters import UpstreamError
 
 class Start(BaseModel):
     name:str=Field(min_length=1,max_length=100)
@@ -36,7 +37,12 @@ def install(app,admin):
                 addition.update(query_token='',refresh_token='')
                 data={k:v for k,v in row.items() if k not in ('status','modified','disabled')}
                 data['addition']=json.dumps(addition)
-                ctl.call('POST','storage/update',json=data)
+                try:ctl.call('POST','storage/update',json=data)
+                except UpstreamError:
+                    # Init deliberately reports the QR as its status error.
+                    # Confirm persisted QR state before treating it as failure.
+                    persisted=next((x for x in ctl.storages() if x['mount_path']==body.mount_path),None)
+                    if not persisted or not image(persisted.get('status','')):raise
                 current=ctl.storages();cloud.snapshot(current)
                 row=next((x for x in current if x['mount_path']==body.mount_path),None)
         qr=image(row.get('status','') if row else '')

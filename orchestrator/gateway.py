@@ -12,7 +12,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from . import config, db
-from .adapters import OpenList, UpstreamError, Deferred
+from .adapters import OpenList, UpstreamError, Deferred,DirectFileDenied
 from .security import digest, endpoint, seal, unseal
 from . import stream_proxy,drive_capabilities
 
@@ -75,6 +75,7 @@ def verified_direct_url(target,ua):
                 if response.status_code in (301,302,303,307,308):
                     if not response.headers.get('location'):raise UpstreamError('直链缺少跳转地址')
                     target=urljoin(target,response.headers['location']);continue
+                if response.status_code in (401,403):raise DirectFileDenied(response.status_code)
                 if response.status_code not in (200,206):raise UpstreamError('候选直链探测失败',response.status_code,120)
                 kind=response.headers.get('content-type','').lower()
                 if any(t in kind for t in ('text/html','application/json','mpegurl')) or not next(response.iter_bytes(chunk_size=1),b''):
@@ -84,6 +85,7 @@ def verified_direct_url(target,ua):
 
 def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False):
     from .tv_playback import only_proxy
+    redirect_only=bool(db.setting('gateway_policy',{}).get('redirect_only'))
     viewer=viewer or digest(ip+'\0'+ua)
     with db.tx() as c:
         rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND r.available AND r.retired_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(item_id,media_source_id,media_source_id)).fetchall()
@@ -95,7 +97,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
         if row['config'].get('playback_helper_for'):continue
         policy=drive_capabilities.mode(row['config'])
         direct=policy in ('direct','auto') and row['config'].get('redirect_compatible',False) and not only_proxy(row['config']) and row['health'].get('direct_backoff_until',0)<=time.time()
-        proxy=delivery and policy in ('proxy','auto') and row['config'].get('stream_proxy_enabled',False)
+        proxy=delivery and not redirect_only and policy in ('proxy','auto') and row['config'].get('stream_proxy_enabled',False)
         if not direct and not proxy:continue
         with db.tx() as c:
             count=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['connector_id'],)).fetchone()['n']
@@ -106,7 +108,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
             # over a healthy direct replica on another account.
             candidates.append(((mode=='redirect',bool(sticky and sticky['connector_id']==row['connector_id']),weight),row,mode))
     candidates.sort(key=lambda x:x[0],reverse=True)
-    capacity=False
+    capacity=False;denied=False
     viewer=viewer or digest(ip+'\0'+ua)
     for _,r,mode in candidates:
         if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id'],r['id']):
@@ -124,7 +126,12 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,1))',(key,))
             cached=c.execute('SELECT ciphertext FROM link_cache WHERE cache_key=%s AND expires_at>now()',(key,)).fetchone()
             if cached:
-                return result(unseal(cached['ciphertext']))
+                cached_value=unseal(cached['ciphertext'])
+                if cached_value.get('direct_denied'):
+                    denied=True
+                    if enforce:release(r['connector_id'],item_id,viewer)
+                    continue
+                return result(cached_value)
             connector={'id':r['connector_id'],'kind':'openlist','config':r['config'],'secret':r['secret']}
             try:
                 if mode=='proxy':value=OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
@@ -143,6 +150,11 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
                 if isinstance(e,Deferred):
                     capacity=True
                     continue
+                if isinstance(e,DirectFileDenied):
+                    denied=True
+                    c.execute("INSERT INTO link_cache(cache_key,connector_id,ciphertext,expires_at,mapping_version) VALUES(%s,%s,%s,now()+interval '60 seconds',%s) ON CONFLICT(cache_key) DO UPDATE SET ciphertext=excluded.ciphertext,expires_at=excluded.expires_at",(key,r['connector_id'],seal({'direct_denied':True}),r['mapping_version']))
+                    db.audit('gateway_file_denied',e.safe_message+'；仅此资源与客户端缓存短暂退避，继续选择等价副本',r['id'],conn=c)
+                    continue
                 if auto_fallback:
                     c.execute('UPDATE connectors SET health=health||%s WHERE id=%s',(Jsonb({'direct_backoff_until':int(time.time())+120}),r['connector_id']))
                     db.audit('gateway_proxy_fallback','该账号直链暂不可用，按已开启策略尝试VPS代理；不发送网盘授权头到客户端',r['id'],conn=c)
@@ -150,10 +162,11 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
                 c.execute("UPDATE connectors SET failures=failures+1,circuit_until=now()+interval '120 seconds' WHERE id=%s",(r['connector_id'],))
                 c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
                 db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],conn=c)
+    if denied:raise HTTPException(424,'网盘拒绝此文件的原文件直链权限，请检查会员、授权或切换已验证副本；未使用VPS视频代理')
     if capacity:
         raise HTTPException(429,'健康账号的播放槽位已满，请稍后重试',headers={'Retry-After':'10'})
     if rows and not candidates:
-        raise HTTPException(409,'当前副本没有已验证302能力，且未开启流式代理；请配置代理或使用兼容副本/本地留存')
+        raise HTTPException(409,'当前没有可用302副本；全局仅302策略已关闭VPS视频代理' if redirect_only else '当前副本没有已验证302能力，且未开启流式代理；请配置代理或使用兼容副本/本地留存')
     raise HTTPException(404,'没有已验证可用于 302 的健康副本')
 
 @app.get('/health')

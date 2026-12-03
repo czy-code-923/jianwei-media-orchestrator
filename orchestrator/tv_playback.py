@@ -1,5 +1,5 @@
 """One logical account: Cookie for storage, a paired TV mount for playback."""
-import uuid
+import time,uuid
 from pathlib import Path
 from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
@@ -50,7 +50,8 @@ def bind(cid,body):
         if next(r for r in locked if r['id']==target['id'])['config'].get('playback_helper_for') not in (None,'',str(cid)):raise HTTPException(409,'TV挂载已被其他账号绑定')
         patch={k:v for k,v in updated.items() if k.startswith('tv_playback_')}
         patch|={'redirect_compatible':True,'delivery_mode':'direct','stream_proxy_enabled':False}
-        c.execute('UPDATE connectors SET config=config||%s,health=health-\'direct_backoff_until\' WHERE id=%s',(Jsonb(patch),cid))
+        proof=check|{'kind':'playback','state':'passed','tested_at':int(time.time()),'resolved_path':path,'tv_playback':True,'requires_proxy':False}
+        c.execute("UPDATE connectors SET config=config||%s,health=(health-'direct_backoff_until')||jsonb_build_object('playback_probe',%s::jsonb,'playback_probes',coalesce(health->'playback_probes','{}'::jsonb)||jsonb_build_object('playback',%s::jsonb)) WHERE id=%s",(Jsonb(patch),Jsonb(proof),Jsonb(proof),cid))
         c.execute("UPDATE connectors SET enabled=false,config=config||%s WHERE id=%s",(Jsonb({'playback_helper_for':str(cid),'delivery_mode':'off','redirect_compatible':False,'stream_proxy_enabled':False}),target['id']))
         c.execute('DELETE FROM link_cache WHERE connector_id=ANY(%s)',([cid,target['id']],))
         db.audit('tv_playback_pair','Cookie继续负责读写，TV通道负责原文件302；共用原账号播放槽位和接口预算，未生成第二份STRM',cid,{'playback_account':str(target['id']),'size':check['size']},conn=c)

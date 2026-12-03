@@ -21,10 +21,13 @@ class Control:
     def __enter__(self):
         self.creds=credentials()
         self.http=httpx.Client(base_url='http://openlist:5244',timeout=45,trust_env=False,follow_redirects=False)
-        r=self.http.post('/api/auth/login',json={'username':'admin','password':self.creds['password']})
-        data=self.unwrap(r)
-        self.http.headers['Authorization']=data['token']
+        if self.creds.get('token'):self.http.headers['Authorization']=self.creds['token']
+        else:self.login()
         return self
+
+    def login(self):
+        data=self.unwrap(self.http.post('/api/auth/login',json={'username':'admin','password':self.creds['password']}))
+        self.http.headers['Authorization']=data['token']
 
     def __exit__(self,*args):
         self.http.close()
@@ -37,7 +40,10 @@ class Control:
         return data.get('data')
 
     def call(self,method,path,**kwargs):
-        return self.unwrap(self.http.request(method,'/api/admin/'+path,**kwargs))
+        response=self.http.request(method,'/api/admin/'+path,**kwargs)
+        if response.status_code==401 or response.status_code==200 and response.json().get('code')==401:
+            self.login();response=self.http.request(method,'/api/admin/'+path,**kwargs)
+        return self.unwrap(response)
 
     def storages(self):
         data=self.call('GET','storage/list',params={'page':1,'per_page':1000})

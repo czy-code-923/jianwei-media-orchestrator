@@ -69,6 +69,7 @@ def pull():
     upstream=adapter(rows[0])
     import time
     info=upstream.api('GET','/api/v2/integrations/media-worker')
+    db.save_setting('sync_worker_stages',info.get('request_stages',[]))
     if info.get('request_limits'):
         db.save_setting('sync_limits',info['request_limits']|{'source':'user-management','synced_at':int(time.time())})
     for page in range(1,101):

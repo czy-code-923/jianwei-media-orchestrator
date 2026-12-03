@@ -36,6 +36,8 @@ def test_tv_pair_keeps_cookie_for_writes_and_one_logical_slot_pool(monkeypatch):
         assert not child['enabled'] and child['config']['playback_helper_for']==str(parent['id'])
         assert c.execute('SELECT count(*) AS n FROM resources').fetchone()['n']==0
     assert not parent['config']['stream_proxy_enabled']
+    assert parent['health']['playback_probes']['playback']['state']=='passed'
+    assert drive_capabilities.present(child,native={'status':'work'})['state']=='helper'
     assert adapters.OpenList(parent).path('/cookie/video.mkv')=='/cookie/video.mkv'
     assert tv_playback.playback_path(parent['config'],'/cookie/video.mkv')=='/tv/video.mkv'
     assert drive_capabilities.present(parent,native={'status':'work'})['state']=='direct'

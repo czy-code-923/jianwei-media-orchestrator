@@ -63,7 +63,10 @@ def emit(c, job, state, progress, note):
         return
     for request in c.execute("SELECT * FROM requests WHERE job_id=%s AND status IN ('accepted','downloading') FOR UPDATE",(job['id'],)).fetchall():
         seq=request['sequence']+1
-        payload={'job_id':str(job['id']),'event_id':str(uuid.uuid4()),'sequence':seq,'stage':STAGE[state],
+        stage=STAGE[state]
+        if state=='searching' and job['context'].get('dispatch_hold') and 'waiting' in db.setting('sync_worker_stages',[]):stage='waiting'
+        if state=='failed' and job.get('cancel_requested') and 'cancelled' in db.setting('sync_worker_stages',[]):stage='cancelled'
+        payload={'job_id':str(job['id']),'event_id':str(uuid.uuid4()),'sequence':seq,'stage':stage,
                  'progress':progress,'note':note[:1500],'media_item_id':job['context'].get('emby_id','')}
         c.execute('INSERT INTO outbox(id,require_key,job_id,sequence,payload) VALUES(%s,%s,%s,%s,%s)',
                    (uuid.UUID(payload['event_id']),request['require_key'],job['id'],seq,Jsonb(payload)))

@@ -13,6 +13,8 @@ def test_expired_tv_ticket_is_replaced_without_immediately_consuming_new_qr(monk
         def call(self,*args,**kw):
             addition=json.loads(kw['json']['addition']);assert addition['query_token']==addition['refresh_token']=='' and addition['device_id']=='keep-device'
             calls.append(args);state['row']=state['row']|{'status':'data:image/jpeg;base64,'+'A'*64,'addition':json.dumps(addition|{'query_token':'fresh-ticket'})}
+            from orchestrator.adapters import UpstreamError
+            raise UpstreamError('driver init deliberately returns QR',500)
     monkeypatch.setattr(cloud,'Control',Control)
     monkeypatch.setattr(cloud,'save',lambda *args:{'connector_id':cid,'stage':'authorization_required','message':'old ticket expired'})
     monkeypatch.setattr(cloud,'snapshot',lambda rows:None)

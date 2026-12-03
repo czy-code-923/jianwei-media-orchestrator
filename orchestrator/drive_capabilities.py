@@ -30,10 +30,11 @@ def present(row,definition=None,native=None):
     connection='authorization_required' if needs_auth else 'paused' if not row['enabled'] else 'ready' if row.get('health',{}).get('ok') or native is not None and native.get('status')=='work' else 'unchecked'
     state='both' if direct and proxy else 'direct' if direct else 'proxy' if proxy else 'off'
     if connection not in ('ready','unchecked'):state='off'
+    if cfg.get('playback_helper_for') and not needs_auth:connection='paired';state='helper'
     health=row.get('health',{});probes=health.get('playback_probes',{})
     legacy=health.get('playback_probe',{})
     if not probes and legacy:probes={'proxy' if legacy.get('proxy_verified') else 'playback':legacy}
-    return {'policy':policy,'policy_label':MODES[policy],'state':state,'label':{'both':'直链 + 代理','direct':'302直链','proxy':'VPS代理','off':'不参与播放'}[state],'connection':connection,'direct_enabled':direct,'proxy_enabled':proxy,'declaration':decl,'probes':probes,'direct_backoff':health.get('direct_backoff_until',0)>time.time()}
+    return {'policy':policy,'policy_label':'与主账号共用' if state=='helper' else MODES[policy],'state':state,'label':{'both':'直链 + 代理','direct':'302直链','proxy':'VPS代理','off':'不参与播放','helper':'已配对读取通道'}[state],'connection':connection,'direct_enabled':direct,'proxy_enabled':proxy,'declaration':decl,'probes':probes,'direct_backoff':health.get('direct_backoff_until',0)>time.time()}
 
 def snapshot():
     with cloud.Control() as ctl:definitions=ctl.drivers();storages=ctl.storages()

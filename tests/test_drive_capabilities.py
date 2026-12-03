@@ -49,7 +49,7 @@ def test_raw_provider_authorization_never_becomes_naked_redirect(monkeypatch,ven
     calls=[]
     def reply(method,path,**kwargs):calls.append(path);return {'code':200,'data':{'url':'https://cdn.example/file','header':vendor_headers}}
     monkeypatch.setattr(obj,'json',reply)
-    with pytest.raises(adapters.NeedsProxy) as e:obj.link('/drive/a.mkv','Player')
+    with pytest.raises(adapters.DirectFileDenied) as e:obj.link('/drive/a.mkv','Player')
     assert calls==['/api/fs/link'] and 'private' not in e.value.safe_message
 
 def test_get_page_header_html_is_not_vendor_http_header_and_internal_proxy_is_rejected(monkeypatch):

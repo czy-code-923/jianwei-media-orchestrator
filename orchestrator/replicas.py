@@ -189,6 +189,7 @@ def plan_hot():
             break
 
 class Policy(BaseModel):
+    redirect_only:bool=False
     auto_replicate:bool=False
     hot_threshold:int=Field(default=2,ge=2,le=100)
     max_replicas:int=Field(default=3,ge=1,le=10)

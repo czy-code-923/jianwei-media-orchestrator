@@ -26,6 +26,10 @@ class NeedsProxy(UpstreamError):
     requires_proxy=True
     def __init__(self,message):super().__init__(message,status=409)
 
+class DirectFileDenied(UpstreamError):
+    """A CDN denial for one file must not disable the whole cloud account."""
+    def __init__(self,status=403):super().__init__('网盘拒绝此文件的原文件直链权限；请检查会员、文件权限或选择已验证副本',status=status,retry_after=60)
+
 class ConfirmationRejected(RuntimeError):
     safe_message='管理员当前密码验证未通过或尝试过于频繁；同步密钥未被更改'
 
@@ -273,6 +277,7 @@ class OpenList(Adapter):
                 try:return anonymous_media_link(url,ua)
                 except Exception as e:
                     if isinstance(e,UpstreamError) and e.status==429:raise
+                    if isinstance(e,UpstreamError) and e.status in (401,403):raise DirectFileDenied(e.status) from None
                     raise NeedsProxy('该文件免Cookie直链验证未通过，驱动附带'+', '.join(required[:5])+'请求头；可使用已验证的VPS代理') from None
         endpoint(url)
         return url

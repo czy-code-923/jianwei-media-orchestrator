@@ -76,5 +76,5 @@ def title_matches(text,expected):
     text=normalize(text).casefold();expected=normalize(expected).casefold().strip()
     words=re.findall(r'[^\W_]+',expected)
     if not words:return False
-    pattern=r'[\W_]*'.join(re.escape(x) for x in words)
+    pattern=r'[\W_]+'.join(re.escape(x) for x in words)
     return bool(re.search(r'(?<![^\W_])'+pattern+r'(?![^\W_])',text))

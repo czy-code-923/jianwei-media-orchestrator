@@ -31,6 +31,7 @@ def test_keyword_boundaries_accept(title,expected):
  ('FakeShow.S01E01','Show'),('2001.A.Space.Odyssey.1968.2160p','200')])
 def test_keyword_boundaries_reject(title,expected):
     assert not media.matches({'title':title},{'media_type':'movie'},[expected])
+    assert not media.matches({'title':'Blackbird.2020.1080p'},{'media_type':'movie'},['Black Bird'])
 
 @pytest.mark.parametrize('filename,title',[
  ('1917.2019.2160p.BluRay.mkv','1917'),('2001.A.Space.Odyssey.1968.1080p.mkv','2001 A Space Odyssey'),
@@ -72,6 +73,7 @@ def test_real_mteam_release_aliases_and_numeric_quality(monkeypatch):
     assert not media.matches(pt,TV|{'episode':168},['仙逆'])
     assert media.quality('Movie.720.2020.WEB-DL')['resolution']=='unknown'
     assert media.quality('Movie.2020.8K.WEB-DL')['resolution']=='4320p'
+    assert media.quality('Movie_1080P_WEB-DL')['resolution']=='1080p'
     assert not media.matches({'title':'Other.Show.S01E01','alt_title':'其他剧 | 主演: Alien'}, {'media_type':'movie'},['Alien'])
 
 def test_persistent_scan_spacing_budget_and_next_hour(monkeypatch):

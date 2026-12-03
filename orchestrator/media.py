@@ -84,7 +84,7 @@ def matches(candidate, identity, titles):
 
 def quality(name):
     n=name.lower()
-    resolution=next((str(x)+'p' for x in (4320,2160,1440,1080,720,576,480,360,240,180) if re.search(r'(?<!\d)'+str(x)+r'[pi](?!\w)',n)),'4320p' if re.search(r'\b8k\b',n) else '2160p' if re.search(r'\b(?:4k|uhd)\b',n) else 'unknown')
+    resolution=next((str(x)+'p' for x in (4320,2160,1440,1080,720,576,480,360,240,180) if re.search(r'(?<!\d)'+str(x)+r'[pi](?![a-z0-9])',n)),'4320p' if re.search(r'(?<![a-z0-9])8k(?![a-z0-9])',n) else '2160p' if re.search(r'(?<![a-z0-9])(?:4k|uhd)(?![a-z0-9])',n) else 'unknown')
     return {'resolution': resolution,
             'hdr':bool(re.search('hdr|dolby.vision|dovi',n)), 'codec':'hevc' if re.search(r'hevc|x265|h[ ._-]?265',n) else 'h264' if re.search(r'avc|x264|h[ ._-]?264',n) else 'unknown', 'bitrate':None}
 

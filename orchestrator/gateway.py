@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from . import config, db
 from .adapters import OpenList, UpstreamError, Deferred
 from .security import digest, endpoint, seal, unseal
+from . import stream_proxy
 
 def shared_secret():
     return unseal(db.setting('gateway_secret','')).get('token','')
@@ -63,7 +64,7 @@ def release(connector,item_id,viewer):
         # events. Existing transfers are released by stop events or expiry.
         c.execute("DELETE FROM playback_leases WHERE connector_id=%s AND item_id=%s AND viewer=%s AND state='reserved'",(connector,item_id,viewer))
 
-def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
+def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False):
     viewer=viewer or digest(ip+'\0'+ua)
     with db.tx() as c:
         rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND r.available AND r.retired_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(item_id,media_source_id,media_source_id)).fetchall()
@@ -72,43 +73,51 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
     candidates=[]
     with db.tx() as c:sticky=c.execute('SELECT connector_id FROM playback_leases WHERE item_id=%s AND viewer=%s AND expires_at>now()',(item_id,viewer)).fetchone()
     for row in rows:
-        if not row['config'].get('redirect_compatible',False) or row['config'].get('provider_capabilities',{}).get('only_proxy'):
+        direct=row['config'].get('redirect_compatible',False) and not row['config'].get('provider_capabilities',{}).get('only_proxy') and not row['config'].get('stream_proxy_enabled',False)
+        mode='redirect' if direct else 'proxy'
+        if not direct and not (delivery and row['config'].get('stream_proxy_enabled',False)):
             continue
         with db.tx() as c:
             count=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['connector_id'],)).fetchone()['n']
         capacity=max(1,int(row['config'].get('play_max_concurrent',2))-int(row['config'].get('play_reserved_slots',0)))
         weight=float(row['config'].get('weight',1))/(1+4*count/capacity+row['failures']*3+row['health'].get('latency_ms',0)/1000)
-        candidates.append(((bool(sticky and sticky['connector_id']==row['connector_id']),weight),row))
+        candidates.append(((bool(sticky and sticky['connector_id']==row['connector_id']),direct,weight),row,mode))
     candidates.sort(key=lambda x:x[0],reverse=True)
     capacity=False
     viewer=viewer or digest(ip+'\0'+ua)
-    for _,r in candidates:
+    for _,r,mode in candidates:
         if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id'],r['id']):
             capacity=True
             continue
         # 缓存隔离至账号、资源、UA、客户端 IP 和映射版本。
-        key=digest(str(r['id'])+'\0'+viewer+'\0'+ua+'\0'+ip+'\0'+str(r['mapping_version']))
+        key=digest(str(r['id'])+'\0'+viewer+'\0'+ua+'\0'+ip+'\0'+str(r['mapping_version'])+'\0'+mode)
+        def result(value):
+            if not delivery:return value['url']
+            if mode=='redirect':return {'mode':'redirect','url':value['url'],'ttl':30}
+            ticket=value|{'mode':'proxy','expires':int(time.time())+180,'viewer':viewer,'ua':ua,'ip':ip,'resource':str(r['id']),'connector':str(r['connector_id']),'mapping_version':r['mapping_version'],'item':item_id,'system_probe':not enforce}
+            return {'mode':'proxy','ticket':seal(ticket),'ttl':30}
         with db.tx() as c:
             # 数据库事务锁实现跨工作进程 singleflight；缓存前始终由旧后台鉴权。
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,1))',(key,))
             cached=c.execute('SELECT ciphertext FROM link_cache WHERE cache_key=%s AND expires_at>now()',(key,)).fetchone()
             if cached:
-                return unseal(cached['ciphertext'])['url']
+                return result(unseal(cached['ciphertext']))
             connector={'id':r['connector_id'],'kind':'openlist','config':r['config'],'secret':r['secret']}
             try:
-                target=OpenList(connector).link(r['path'],ua,priority=enforce)
-                endpoint(target)
-                # 仅探测一个字节；流式关闭避免不支持 Range 的服务把整片拉回 VPS。
-                with httpx.Client(timeout=12,follow_redirects=False,trust_env=False) as client:
-                    with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes=0-0'}) as response:
-                        if response.status_code not in (200,206):
-                            raise UpstreamError('候选直链探测失败',response.status_code,120)
-                        next(response.iter_bytes(chunk_size=1),b'')
+                if mode=='proxy':value=OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
+                else:
+                    target=OpenList(connector).link(r['path'],ua,priority=enforce)
+                    endpoint(target)
+                    with httpx.Client(timeout=12,follow_redirects=False,trust_env=False) as client:
+                        with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes=0-0'}) as response:
+                            if response.status_code not in (200,206):raise UpstreamError('候选直链探测失败',response.status_code,120)
+                            next(response.iter_bytes(chunk_size=1),b'')
+                    value={'url':target}
                 ttl=min(90,max(5,int(r['config'].get('link_ttl',30))))
-                c.execute("INSERT INTO link_cache(cache_key,connector_id,ciphertext,expires_at,mapping_version) VALUES(%s,%s,%s,now()+%s*interval '1 second',%s) ON CONFLICT(cache_key) DO UPDATE SET ciphertext=excluded.ciphertext,expires_at=excluded.expires_at,mapping_version=excluded.mapping_version",(key,r['connector_id'],seal({'url':target}),ttl,r['mapping_version']))
+                c.execute("INSERT INTO link_cache(cache_key,connector_id,ciphertext,expires_at,mapping_version) VALUES(%s,%s,%s,now()+%s*interval '1 second',%s) ON CONFLICT(cache_key) DO UPDATE SET ciphertext=excluded.ciphertext,expires_at=excluded.expires_at,mapping_version=excluded.mapping_version",(key,r['connector_id'],seal(value),ttl,r['mapping_version']))
                 c.execute('UPDATE resources SET verified_at=now() WHERE id=%s',(r['id'],))
-                db.audit('resolve','已签发直链；实际播放以 Emby 事件为准',r['id'],{'account':str(r['connector_id'])},conn=c)
-                return target
+                db.audit('resolve','已签发播放引用；实际播放以 Emby 事件为准',r['id'],{'account':str(r['connector_id']),'mode':mode},conn=c)
+                return result(value)
             except Exception as e:
                 if enforce:
                     release(r['connector_id'],item_id,viewer)
@@ -121,7 +130,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
     if capacity:
         raise HTTPException(429,'健康账号的播放槽位已满，请稍后重试',headers={'Retry-After':'10'})
     if rows and not candidates:
-        raise HTTPException(409,'当前副本不支持已验证的302直链；请转存至兼容账号或本地留存，系统没有启用VPS视频代理')
+        raise HTTPException(409,'当前副本没有已验证302能力，且未开启流式代理；请配置代理或使用兼容副本/本地留存')
     raise HTTPException(404,'没有已验证可用于 302 的健康副本')
 
 @app.get('/health')
@@ -135,7 +144,13 @@ def resolve(body:Resolve,x_jw_resolver:str=Header(default='')):
     secret=shared_secret()
     if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):
         raise HTTPException(403,'内部网关验证失败')
-    return {'url':choose(body.emby_item_id,body.ua,body.ip,body.viewer,True,body.media_source_id),'ttl':30}
+    return choose(body.emby_item_id,body.ua,body.ip,body.viewer,True,body.media_source_id,delivery=True)
+
+@app.post('/internal/proxy')
+def proxy(body:stream_proxy.Request,x_jw_resolver:str=Header(default='')):
+    secret=shared_secret()
+    if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):raise HTTPException(403,'内部网关验证失败')
+    return stream_proxy.response(body)
 
 class PlaybackEvent(BaseModel):
     viewer:str=Field(min_length=32,max_length=64,pattern=r'^[a-f0-9]+$')
@@ -182,7 +197,11 @@ def source(rid:uuid.UUID,request:Request,sig:str=''):
         row=c.execute("SELECT emby_item_id,emby_source_id FROM resources WHERE available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) AND (id=%s OR labels->>'strm_anchor'=%s OR labels->>'replica_of'=%s) ORDER BY (id=%s) DESC LIMIT 1",(rid,str(rid),str(rid),rid)).fetchone()
     if not row or not row['emby_item_id']:
         raise HTTPException(503,'资源尚未映射')
-    return RedirectResponse(choose(row['emby_item_id'],request.headers.get('user-agent',''),request.client.host,enforce=False,media_source_id=row['emby_source_id']),302,
+    ua=request.headers.get('user-agent','');ip=request.client.host
+    result=choose(row['emby_item_id'],ua,ip,enforce=False,media_source_id=row['emby_source_id'],delivery=True)
+    if result['mode']=='proxy':
+        return stream_proxy.response(stream_proxy.Request(ticket=result['ticket'],method=request.method,range=request.headers.get('range',''),if_range=request.headers.get('if-range',''),viewer=digest(ip+'\0'+ua),ua=ua,ip=ip))
+    return RedirectResponse(result['url'],302,
                             headers={'Cache-Control':'no-store'})
 
 @app.api_route('/internal/source/{rid}/{filename}',methods=['GET','HEAD'])

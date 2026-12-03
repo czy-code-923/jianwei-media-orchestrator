@@ -148,3 +148,5 @@ CREATE INDEX IF NOT EXISTS account_waiters_live ON account_waiters(connector_id,
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS username text;
 ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_interval_seconds_check;
 ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_interval_seconds_check CHECK(interval_seconds BETWEEN 600 AND 604800);
+CREATE TABLE IF NOT EXISTS proxy_transfers(id uuid PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,viewer text NOT NULL,bytes bigint NOT NULL DEFAULT 0,expires_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS proxy_transfers_live ON proxy_transfers(expires_at);

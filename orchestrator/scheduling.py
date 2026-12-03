@@ -23,4 +23,5 @@ def defaults(config):
     for key,value in profile(result.get('driver','')).items():
         if key not in ('provider','name','redirect_candidate','note'):result.setdefault(key,value)
     result.setdefault('redirect_compatible',False)
+    result.setdefault('stream_proxy_enabled',False)
     return result

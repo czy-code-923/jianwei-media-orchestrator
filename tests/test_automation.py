@@ -97,7 +97,7 @@ def test_shared_strm_survives_replica_rescrape_and_removed_primary_anchor(monkey
     assert paths==[str(stream)] and stream.read_bytes()==original
     assert len(list((tmp_path/'library').rglob('*.strm')))==1
     with db.tx() as c:c.execute('DELETE FROM resources WHERE id=%s',(primary,))
-    monkeypatch.setattr(gateway,'choose',lambda *a,**k:'https://cdn.example/video.mp4')
+    monkeypatch.setattr(gateway,'choose',lambda *a,**k:{'mode':'redirect','url':'https://cdn.example/video.mp4'})
     sig=hmac.new(b'x'*40,str(primary).encode(),hashlib.sha256).hexdigest()
     with TestClient(gateway.app) as client:
         response=client.get('/internal/source/'+str(primary)+'?sig='+sig,follow_redirects=False)

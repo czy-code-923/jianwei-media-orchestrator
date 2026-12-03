@@ -101,8 +101,8 @@ def save(body):
             if not set(incoming)<=allowed:
                 raise ValueError('包含驱动未声明的字段')
             addition.update({k:v for k,v in incoming.items() if v!=''})
-            if incoming.get('cookie'):addition['qrcode_token']=''
-            elif incoming.get('qrcode_token'):addition['cookie']=''
+            if incoming.get('cookie') and 'qrcode_token' in allowed:addition['qrcode_token']=''
+            elif incoming.get('qrcode_token') and 'cookie' in allowed:addition['cookie']=''
             for f in drivers[driver].get('additional',[]):
                 if f['name'] not in addition and f.get('default')!='':addition[f['name']]=f['default']
                 if f['name'] in addition and f['type'] in ('number','float'):

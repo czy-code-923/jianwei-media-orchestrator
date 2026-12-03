@@ -78,6 +78,7 @@ class Attach(BaseModel):
     identity:dict=Field(default_factory=dict)
 
 class GatewaySettings(BaseModel):
+    stream_proxy_enabled:bool|None=None
     max_concurrent:int=Field(default=2,ge=1,le=100)
     reserved_slots:int=Field(default=0,ge=0,le=99)
     window_seconds:int=Field(default=60,ge=10,le=3600)
@@ -388,6 +389,7 @@ def install(app,admin):
         cfg={'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
         for key in ('interval_seconds','concurrency'):
             if getattr(body,key) is not None:cfg[key]=getattr(body,key)
+        if body.stream_proxy_enabled is not None:cfg['stream_proxy_enabled']=body.stream_proxy_enabled
         with db.tx() as c:
             if not c.execute("UPDATE connectors SET config=config||%s WHERE id=%s AND kind='openlist' RETURNING id",(Jsonb(cfg),cid)).fetchone():raise HTTPException(404,'网盘账号不存在')
             c.execute('DELETE FROM link_cache WHERE connector_id=%s',(cid,))

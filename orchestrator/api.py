@@ -553,3 +553,6 @@ def index():
 
 from . import automation
 automation.install(app,admin)
+from . import cloud_login,playback_settings
+cloud_login.install(app,admin)
+playback_settings.install(app,admin)

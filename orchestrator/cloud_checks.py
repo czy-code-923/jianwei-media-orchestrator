@@ -11,7 +11,7 @@ from .security import cloud_path,redacted_error
 
 class Probe(BaseModel):
     path:str=Field(default='',max_length=2048)
-    kind:Literal['directory','playback']='playback'
+    kind:Literal['directory','playback','proxy']='playback'
     enable_redirect:bool=False
 
 def install(app,admin):
@@ -27,7 +27,15 @@ def install(app,admin):
                 path=r['path'] if r else ''
             if body.kind=='directory':
                 cloud.list(row['config'].get('root','/'));result['directory']=True;result['message']='目录授权与读取已验证；可单独运行播放链路测试。'
-            elif result['proxy_only']:result['message']='驱动仅支持代理。当前未启用VPS视频代理，请复制至兼容302账号或本地留存。'
+            elif body.kind=='proxy' and path:
+                cloud_path(path,row['config'].get('root','/'));ref=cloud.proxy_link(path,'JianweiMedia/diagnostics')
+                with httpx.Client(timeout=15,follow_redirects=False,trust_env=False) as client:
+                    with client.stream('GET',ref['url'],headers=ref['headers']|{'User-Agent':'JianweiMedia/diagnostics','Range':'bytes=0-0','Accept-Encoding':'identity'}) as response:
+                        byte=next(response.iter_bytes(chunk_size=1),b'');result['http_status']=response.status_code
+                        result['range']=response.status_code==206 and response.headers.get('content-range','').lower().startswith('bytes 0-0/') and bool(byte)
+                    result['head']=client.head(ref['url'],headers=ref['headers']).status_code in (200,206)
+                result['proxy_verified']=result['range'] and result['head'];result['message']='流式代理Range和HEAD通过；账号开关仍需单独开启，代理消耗VPS流量且不执行转码。' if result['proxy_verified'] else '代理能力未全部通过，请检查授权、会员和驱动。'
+            elif result['proxy_only']:result['message']='驱动仅支持代理。可在账号卡片单独开启流式代理；默认关闭，消耗VPS流量，不自动开启转码。'
             elif not path:result['message']='请选择账号内一个媒体文件做直链与Range测试；目录授权可单独测试，不递归扫盘找样本。'
             else:
                 cloud_path(path,row['config'].get('root','/'));url=cloud.link(path,'JianweiMedia/diagnostics')

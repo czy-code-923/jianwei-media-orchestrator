@@ -73,3 +73,18 @@ def test_cookie_guide_never_reads_existing_credentials_and_preserves_driver(monk
             assert saved[0]['driver']=='Quark' and saved[0]['mount_path']=='/quark' and saved[0]['addition']['cookie']=='test-secret'
             assert client.post('/api/cloud/accounts/'+cid+'/credentials',json={'addition':{'root_folder_id':'0'}},headers=h).status_code==400
     finally:api.app.dependency_overrides.clear()
+
+def test_proxy_switch_updates_native_storage_and_keeps_credentials(monkeypatch):
+    cid=source('openlist');calls=[]
+    with db.tx() as c:c.execute('UPDATE connectors SET config=%s WHERE id=%s',(Jsonb({'managed_cloud':True,'root':'/quark','provider_capabilities':{}}),cid))
+    storage={'id':1,'mount_path':'/quark','driver':'Quark','addition':'{"cookie":"private"}','web_proxy':False,'proxy_range':True,'status':'work'}
+    class Control:
+        def __enter__(self):return self
+        def __exit__(self,*a):pass
+        def storages(self):return [storage]
+        def call(self,*a,**k):calls.append(k['json']);storage.update(k['json'])
+    monkeypatch.setattr(cloud,'Control',Control)
+    cloud.sync_stream_proxy(cid,True)
+    assert storage['web_proxy'] and storage['addition']=='{"cookie":"private"}' and storage['proxy_range']
+    cloud.sync_stream_proxy(cid,False)
+    assert not storage['web_proxy'] and 'status' not in calls[0]

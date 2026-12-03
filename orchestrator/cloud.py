@@ -114,7 +114,9 @@ def save(body):
             if driver=='115 Cloud' and not (addition.get('cookie') or addition.get('qrcode_token')):
                 raise ValueError('115 账号需要扫码结果或登录 Cookie；OpenList 管理令牌不是 115 登录凭据')
             proxy_only=bool(drivers[driver]['config'].get('only_proxy'))
-            data={'mount_path':mount,'driver':driver,'addition':json.dumps(addition),'cache_expiration':360,'web_proxy':proxy_only,'webdav_policy':'native_proxy' if proxy_only else '302_redirect','disable_index':True,'remark':body.get('name','')[:100]}
+            existing_connector=c.execute("SELECT id,config,enabled FROM connectors WHERE kind='openlist' AND config->>'root'=%s",(mount,)).fetchone()
+            use_proxy=proxy_only or bool(existing_connector and existing_connector['config'].get('stream_proxy_enabled'))
+            data=({k:v for k,v in old.items() if k not in ('status','modified','disabled')} if old else {})|{'mount_path':mount,'driver':driver,'addition':json.dumps(addition),'cache_expiration':360,'web_proxy':use_proxy,'webdav_policy':'native_proxy' if proxy_only else '302_redirect','disable_index':True,'remark':body.get('name','')[:100]}
             if old:data['id']=old['id']
             # Persist intent before driver mutation so a crash cannot lose secrets.
             saved=[x for x in rows if x['mount_path']!=mount]+[data]
@@ -149,3 +151,23 @@ def save(body):
         with db.tx() as c:
             c.execute("UPDATE connectors SET enabled=false,health=%s,last_test=now(),config=config||%s WHERE id=%s",(Jsonb({'ok':False,'message':redacted_error(error)}),Jsonb({'setup_stage':'authorization_required'}),cid))
         return {'ok':True,'connector_id':str(cid),'stage':'authorization_required','message':'挂载已保存，目录验证未通过；请在该账号卡片更新授权，不必重新添加账号'}
+
+def sync_stream_proxy(cid,enabled):
+    """A /p URL only works when the mounted driver permits native proxying."""
+    with db.tx() as c:
+        c.execute('SELECT pg_advisory_xact_lock(67922102)')
+        row=c.execute("SELECT config FROM connectors WHERE id=%s AND kind='openlist' FOR UPDATE",(cid,)).fetchone()
+        if not row:raise ValueError('网盘账号不存在')
+        cfg=row['config']
+        if cfg.get('deleting') or cfg.get('deleted'):raise ValueError('网盘账号正在移除')
+        if not cfg.get('managed_cloud'):return {'external':True,'message':'外部OpenList需在原管理页允许此挂载的Web代理，再执行代理验证。'}
+        with Control() as ctl:
+            old=next((r for r in ctl.storages() if r['mount_path']==cfg['root']),None)
+            if not old:raise ValueError('托管挂载不存在，请先修复授权')
+            data={k:v for k,v in old.items() if k not in ('status','modified','disabled')}
+            data['web_proxy']=bool(enabled or cfg.get('provider_capabilities',{}).get('only_proxy'))
+            ctl.call('POST','storage/update',json=data)
+            snapshot(ctl.storages())
+        c.execute('UPDATE connectors SET config=config||%s WHERE id=%s',(Jsonb({'stream_proxy_enabled':enabled}),cid))
+        c.execute('DELETE FROM link_cache WHERE connector_id=%s',(cid,))
+    return {'external':False,'message':'挂载原生代理能力已同步；媒体管家仍按账号开关鉴权和限额。'}

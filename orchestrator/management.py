@@ -386,6 +386,11 @@ def install(app,admin):
     @app.put('/api/gateway/accounts/{cid}',dependencies=[Depends(admin)])
     def gateway_account(cid:uuid.UUID,body:GatewaySettings):
         if body.reserved_slots>=body.max_concurrent:raise HTTPException(400,'预留槽位必须小于总播放槽位')
+        proxy_result={}
+        if body.stream_proxy_enabled is not None:
+            from . import cloud
+            try:proxy_result=cloud.sync_stream_proxy(cid,body.stream_proxy_enabled)
+            except Exception:raise HTTPException(409,'未能同步挂载的原生代理能力，账号开关未保存；请检查授权和挂载') from None
         cfg={'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
         for key in ('interval_seconds','concurrency'):
             if getattr(body,key) is not None:cfg[key]=getattr(body,key)
@@ -394,4 +399,4 @@ def install(app,admin):
             if not c.execute("UPDATE connectors SET config=config||%s WHERE id=%s AND kind='openlist' RETURNING id",(Jsonb(cfg),cid)).fetchone():raise HTTPException(404,'网盘账号不存在')
             c.execute('DELETE FROM link_cache WHERE connector_id=%s',(cid,))
             db.audit('gateway_config','已更新账号播放槽位、时间窗口与权重；不改变驱动接口并发',cid,conn=c)
-        return {'ok':True}
+        return {'ok':True,**proxy_result}

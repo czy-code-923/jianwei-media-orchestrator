@@ -2,9 +2,11 @@
 
 求片追新与多网盘调度工作空间。独立管理界面与播放解析服务，通过限定权限的 API 与 [见微用户后台](https://github.com/czy-code-923/emby-cloud-runtime) 同步，不共享业务数据库。
 
-## 当前版本 v0.10.3
+## 当前版本 v0.12.5
 
-网盘能力、全局302优先与代理兜底、多PT接入说明见 [使用指南](docs/网盘能力与302优先策略.md)。已配置账号与未授权驱动的验收结果分别记录。
+[当前双后台操作手册](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/当前部署与操作手册.md) · [网盘与PT配置](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/网盘与PT配置手册.md) · [主机运维](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/生产安全与运维手册.md)
+
+支持全局仅302、前后台共享账号下载预算、待授权挂载恢复隔离及手动等待分派。网盘能力、多PT接入说明见 [使用指南](docs/网盘能力与302优先策略.md)。已配置账号与未授权驱动的验收结果分别记录。
 
 ## v0.5.3
 

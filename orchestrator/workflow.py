@@ -289,7 +289,7 @@ def step(job):
         ctx['seeding']=True
         transition(job,'uploading' if job['policy']['mode']=='upload_then_delete' else 'verifying',60,ctx)
     elif job['state']=='uploading':
-        accounts=[x for x in db.connectors('openlist') if str(x['id']) in job['policy'].get('account_ids',[])]
+        accounts=[x for x in db.connectors('openlist') if str(x['id']) in job['policy'].get('account_ids',[]) and not x['config'].get('read_only') and not x['config'].get('provider_capabilities',{}).get('no_upload')]
         if not accounts:
             raise UpstreamError('存储策略未选择可写网盘账号',permanent=True)
         uploaded=ctx.setdefault('uploaded',[])

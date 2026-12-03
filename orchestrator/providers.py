@@ -65,14 +65,16 @@ def public_defaults():
 def supplement(meta,identity):
     """Only explicit source IDs or verified external-ID lookup; never fuzzy auto bind."""
     result=dict(meta);links=identity.get('metadata_links',{});notes=[]
-    for source,mid in links.items():
+    from .metadata_policy import order
+    priority=order()
+    for source,mid in sorted(links.items(),key=lambda x:priority.index(x[0]) if x[0] in priority else 999):
         if source not in REGISTRY:continue
         rows=db.connectors(source)
         if not rows:continue
         try:
             data=REGISTRY[source](rows[0]).metadata({'media_id':mid})
             for key in ('_poster_url','_backdrop_url'):
-                if data.get(key):result[key]=data[key]
+                if data.get(key):result.setdefault(key,data[key])
             if not result.get('overview'):result['overview']=data.get('overview','')
             notes.append({'source':source,'id':str(mid),'license':CATALOG[source]['license']})
         except Exception as error:notes.append({'source':source,'error':type(error).__name__})

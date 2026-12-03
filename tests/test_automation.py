@@ -60,6 +60,7 @@ def test_collection_search_creates_one_parent_and_per_episode_resource_keys(monk
     assert row(a)['asset_key']!=row(b)['asset_key']
 
 def test_identify_exact_unique_title_and_reject_ambiguity(monkeypatch):
+    source('tmdb')
     rid=resource('/cloud/仙逆/Season 01/166 4K.mkv')
     monkeypatch.setattr(catalog,'search',lambda *a,**k:{'items':[{'id':223911,'name':'仙逆'}]})
     monkeypatch.setattr(media,'metadata',lambda *a,**k:META)

@@ -1,0 +1,58 @@
+"""Ordered registry discovery; auxiliary IDs must resolve a canonical identity."""
+from fastapi import Depends,HTTPException
+from pydantic import BaseModel,Field
+from . import db,providers,catalog,media
+from .adapters import UpstreamError,Deferred
+
+def order():
+    saved=db.setting('metadata_policy',{}).get('priority',[])
+    return list(dict.fromkeys([x for x in saved if x in providers.CATALOG]+list(providers.CATALOG)))
+
+def supports(kind,source):
+    types=providers.CATALOG[source]['types']
+    return kind in types or kind=='tv' and 'animation' in types
+
+def exact(values,parsed,source):
+    matches=[]
+    for value in values:
+        names=[value.get(k,'') for k in ('title','name','original_title','original_name')]
+        hit=any(catalog.normalized(x)==catalog.normalized(parsed['title']) for x in names if x)
+        if not hit and source in ('tmdb','tvdb') and len(values)<=3:
+            metadata=media.metadata({'source':source,'media_id':int(value['id']),'media_type':parsed['media_type'],**({'season':parsed['season']} if parsed.get('season') is not None else {})},parsed['title'])
+            names+=[metadata.get('_title',''),*metadata.get('_aliases',[])]
+            hit=any(catalog.normalized(x)==catalog.normalized(parsed['title']) for x in names if x)
+        date=str(value.get('first_air_date') or value.get('release_date') or '')
+        if hit and (not parsed.get('year') or date.startswith(str(parsed['year']))):matches.append(value)
+    return matches
+
+def match(parsed):
+    available={x['id']:x for x in catalog.available()};errors=[]
+    for source in order():
+        if not available[source]['configured'] or not supports(parsed['media_type'],source):continue
+        try:
+            found=exact(catalog.search(parsed['title'],parsed['media_type'],source)['items'],parsed,source)
+            if len(found)>1:return None,'资料源 '+source+' 返回同名多部，请手动指定，未使用后续资料源猜测'
+            if not found:continue
+            if source in ('tmdb','tvdb'):return {'source':source,'media_id':int(found[0]['id'])},''
+            resolved=catalog.resolve_aux(source,found[0]['id'],parsed['media_type'])['items']
+            found_canonical=exact(resolved,parsed,'tmdb')
+            if len(found_canonical)==1:return {'source':'tmdb','media_id':int(found_canonical[0]['id']),'metadata_links':{source:str(found[0]['id'])}},''
+            if len(found_canonical)>1:return None,'辅助资料对应多个影视身份，请手动指定'
+        except (UpstreamError,Deferred,HTTPException) as error:
+            errors.append(source)
+            db.audit('metadata_source_fallback','资料源暂不可用，尝试下一个已配置且适用的资料源',source)
+    if errors:raise UpstreamError('已配置资料源暂未完成匹配：'+', '.join(errors),retry_after=600)
+    return None,'已按资料源优先级检索，未唯一确认片名；请手动指定资料'
+
+class Policy(BaseModel):
+    priority:list[str]=Field(default_factory=list,max_length=100)
+
+def install(app,admin):
+    @app.get('/api/metadata/policy',dependencies=[Depends(admin)])
+    def view():return {'priority':order(),'sources':catalog.available(),'note':'只使用已配置且适用此媒体类型的资料源；辅助资料必须核实 TMDB/TVDB 身份，不能冒充影视编号。新增已支持的资料源自动加入队尾。'}
+    @app.put('/api/metadata/policy',dependencies=[Depends(admin)])
+    def save(body:Policy):
+        if len(set(body.priority))!=len(body.priority) or any(x not in providers.CATALOG for x in body.priority):raise HTTPException(400,'资料源重复或尚无对应适配器')
+        db.save_setting('metadata_policy',body.model_dump());db.audit('metadata_priority','已更新自动识别和补充资料源的优先级')
+        with db.tx() as c:c.execute("UPDATE resources SET labels=labels-'automation_snapshot' WHERE emby_item_id='' AND retired_at IS NULL AND NOT(identity ? 'media_id')")
+        return {'ok':True}

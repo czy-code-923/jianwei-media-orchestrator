@@ -6,6 +6,11 @@ from . import db,automation
 def claim():
     cfg=automation.settings()
     if not cfg['scan_enabled']:return None
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    hour=datetime.now(ZoneInfo(db.system().get('timezone','Asia/Shanghai'))).hour
+    start,end=cfg['scan_window_start'],cfg['scan_window_end']
+    if start!=end and not (start<=hour<end if start<end else hour>=start or hour<end):return None
     accounts=db.connectors('openlist')
     if not accounts:return None
     by_id={r['id']:r for r in accounts};now=int(time.time())

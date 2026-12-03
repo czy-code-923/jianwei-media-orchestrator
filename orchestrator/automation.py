@@ -5,13 +5,15 @@ from pydantic import BaseModel,Field
 from psycopg.types.json import Jsonb
 from . import db,recognition
 
-DEFAULTS={'auto_import':False,'scan_enabled':True,'scan_spacing_seconds':30,'scan_pages_per_hour':120,'scan_seconds':21600,'rss_seconds':900,'api_seconds':21600,'max_downloads':2,'alert_enabled':False,'admin_chat_id':''}
+DEFAULTS={'auto_import':False,'scan_enabled':True,'scan_window_start':0,'scan_window_end':24,'scan_spacing_seconds':30,'scan_pages_per_hour':120,'scan_seconds':21600,'rss_seconds':900,'api_seconds':21600,'max_downloads':2,'alert_enabled':False,'admin_chat_id':''}
 
 def settings():return DEFAULTS|{'max_downloads':int(db.setting('policy',{}).get('max_active',2))}|db.setting('automation',{})
 
 class Settings(BaseModel):
     auto_import:bool=False
     scan_enabled:bool=True
+    scan_window_start:int=Field(default=0,ge=0,le=23)
+    scan_window_end:int=Field(default=24,ge=0,le=24)
     scan_spacing_seconds:int=Field(default=30,ge=15,le=3600)
     scan_pages_per_hour:int=Field(default=120,ge=1,le=120)
     scan_seconds:int=Field(default=21600,ge=3600,le=604800)

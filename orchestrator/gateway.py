@@ -44,13 +44,14 @@ def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
         if resource_id and not c.execute('SELECT 1 FROM resources WHERE id=%s AND connector_id=%s AND available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE',(resource_id,connector)).fetchone():return False
         cfg=account['config']
         own=c.execute('SELECT * FROM playback_leases WHERE viewer=%s AND item_id=%s FOR UPDATE',(viewer,item_id)).fetchone()
-        live=own and own['connector_id']==connector and own['media_source_id']==media_source_id and own['expires_at']>c.execute('SELECT now() AS n').fetchone()['n']
+        live=own and str(own['connector_id'])==str(connector) and own['media_source_id']==media_source_id and own['expires_at']>c.execute('SELECT now() AS n').fetchone()['n']
         if live:
             c.execute("UPDATE playback_leases SET expires_at=greatest(expires_at,now()+interval '90 seconds'),updated_at=now() WHERE viewer=%s AND item_id=%s",(viewer,item_id))
             return True
         active=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(connector,)).fetchone()['n']
         starts=c.execute("SELECT count(*) AS n FROM playback_starts WHERE connector_id=%s AND created_at>now()-%s*interval '1 second'",(connector,int(cfg.get('play_window_seconds',60)))).fetchone()['n']
-        if active>=int(cfg.get('play_max_concurrent',2)) or starts>=int(cfg.get('play_max_starts',10)):
+        capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
+        if active>=capacity or starts>=int(cfg.get('play_max_starts',10)):
             return False
         c.execute("INSERT INTO playback_leases(viewer,item_id,connector_id,media_source_id,expires_at) VALUES(%s,%s,%s,%s,now()+interval '90 seconds') ON CONFLICT(viewer,item_id) DO UPDATE SET connector_id=excluded.connector_id,media_source_id=excluded.media_source_id,state='reserved',created_at=now(),updated_at=now(),expires_at=excluded.expires_at",(viewer,item_id,connector,media_source_id))
         c.execute('INSERT INTO playback_starts(connector_id,item_id) VALUES(%s,%s)',(connector,item_id))
@@ -61,18 +62,21 @@ def release(connector,item_id,viewer):
         c.execute('DELETE FROM playback_leases WHERE connector_id=%s AND item_id=%s AND viewer=%s',(connector,item_id,viewer))
 
 def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id=''):
+    viewer=viewer or digest(ip+'\0'+ua)
     with db.tx() as c:
         rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND r.available AND r.retired_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(item_id,media_source_id,media_source_id)).fetchall()
     if not media_source_id and any(r['labels'].get('primary_source') for r in rows):
         rows=[r for r in rows if r['labels'].get('primary_source')]
     candidates=[]
+    with db.tx() as c:sticky=c.execute('SELECT connector_id FROM playback_leases WHERE item_id=%s AND viewer=%s AND expires_at>now()',(item_id,viewer)).fetchone()
     for row in rows:
         if not row['config'].get('redirect_compatible',False) or row['config'].get('provider_capabilities',{}).get('only_proxy'):
             continue
         with db.tx() as c:
             count=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['connector_id'],)).fetchone()['n']
-        weight=float(row['config'].get('weight',1))/(1+count+row['failures']*3+row['health'].get('latency_ms',0)/1000)
-        candidates.append((weight,row))
+        capacity=max(1,int(row['config'].get('play_max_concurrent',2))-int(row['config'].get('play_reserved_slots',0)))
+        weight=float(row['config'].get('weight',1))/(1+4*count/capacity+row['failures']*3+row['health'].get('latency_ms',0)/1000)
+        candidates.append(((bool(sticky and sticky['connector_id']==row['connector_id']),weight),row))
     candidates.sort(key=lambda x:x[0],reverse=True)
     capacity=False
     viewer=viewer or digest(ip+'\0'+ua)

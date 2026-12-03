@@ -52,6 +52,7 @@ def test_pt_collection_scope(title,start,end):
     assert naming.parse('/cloud/'+title+'.mkv').get('manual_reason')
 
 def test_exact_reported_filename_identifies_single_season(monkeypatch):
+    source('tmdb')
     rid=resource('/115-main/国产电影/测试/仙逆 167集.mp4')
     monkeypatch.setattr(catalog,'search',lambda *a,**k:{'items':[{'id':223911,'name':'仙逆'}]})
     monkeypatch.setattr(media,'metadata',lambda *a,**k:META|{'_seasons':[META['_season']]})
@@ -60,12 +61,14 @@ def test_exact_reported_filename_identifies_single_season(monkeypatch):
     assert 'category' not in result['identity'] and result['proposed_name']=='仙逆 - S01E167.mp4'
 
 def test_unspecified_season_stays_manual_with_multiple_seasons(monkeypatch):
+    source('tmdb')
     rid=resource('/cloud/仙逆 167集.mp4')
     monkeypatch.setattr(catalog,'search',lambda *a,**k:{'items':[{'id':223911,'name':'仙逆'}]})
     monkeypatch.setattr(media,'metadata',lambda *a,**k:META|{'_seasons':[{'season_number':1},{'season_number':2}]})
     assert recognition.identify(row(rid))['state']=='manual' and not row(rid)['identity']
 
 def test_real_mteam_release_aliases_and_numeric_quality(monkeypatch):
+    source('tmdb')
     rid=resource('/cloud/Renegade.Immortal.S01E169.1080p.TX.WEB-DL.AAC2.0.H.264-MWeb.mkv')
     monkeypatch.setattr(catalog,'search',lambda *a,**k:{'items':[{'id':223911,'name':'仙逆'}]})
     monkeypatch.setattr(media,'metadata',lambda *a,**k:META|{'_aliases':['Renegade Immortal']})

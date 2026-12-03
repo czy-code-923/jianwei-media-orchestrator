@@ -129,6 +129,7 @@ def save(body):
             existing_connector=c.execute("SELECT id,config,enabled FROM connectors WHERE kind='openlist' AND config->>'root'=%s",(mount,)).fetchone()
             cid=existing_connector['id'] if existing_connector else uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-openlist:'+mount)
             cfg=(existing_connector['config'] if existing_connector else {})|{'url':'http://openlist:5244','allow_private':True,'root':mount,'driver':driver,'provider_capabilities':drivers[driver]['config'],'managed_cloud':True,'setup_stage':'mounted','deleted':False}
+            cfg['read_only']=driver in ('QuarkTV','UCTV') or bool(drivers[driver]['config'].get('read_only'))
             from .scheduling import defaults
             cfg=defaults(cfg)
             if proxy_only:cfg['redirect_compatible']=False

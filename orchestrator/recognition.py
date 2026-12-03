@@ -26,26 +26,10 @@ def identify(resource):
     if parsed.get('category') and (parsed['media_type']=='movie' or parsed['category'] in {k for k,_,t in libraries.CATALOG if t=='tvshows'}):identity['category']=parsed['category']
     if parsed.get('year'):identity['year']=parsed['year']
     if not identity.get('media_id'):
-        values=catalog.search(parsed['title'],parsed['media_type'],identity['source'])['items']
-        matches=[]
-        for value in values:
-            names=[value.get(k,'') for k in ('title','name','original_title','original_name')]
-            date=str(value.get('first_air_date') or value.get('release_date') or '')
-            if not any(catalog.normalized(x)==catalog.normalized(parsed['title']) for x in names if x):continue
-            if parsed.get('year') and not date.startswith(str(parsed['year'])):continue
-            matches.append(value)
-        # TMDB's Chinese response may omit the English release title. Verify
-        # official English aliases for a small result set rather than fuzzy-
-        # accepting the first search hit. Cached metadata bounds repeated calls.
-        if not matches and 0<len(values)<=3:
-            for value in values:
-                candidate=media.metadata(identity|{'media_id':int(value['id'])},parsed['title'])
-                names=[candidate.get(k,'') for k in ('_title','title','name','original_title','original_name')]+candidate.get('_aliases',[])
-                if any(catalog.normalized(x)==catalog.normalized(parsed['title']) for x in names if x):
-                    date=str(candidate.get('first_air_date') or candidate.get('release_date') or '')
-                    if not parsed.get('year') or date.startswith(str(parsed['year'])):matches.append(value)
-        if len(matches)!=1:return mark(resource,'manual','片名未唯一匹配资料；请手动指定编号，不改动原文件名',candidates=len(matches),parsed=parsed)
-        identity['media_id']=int(matches[0]['id'])
+        from . import metadata_policy
+        matched,reason=metadata_policy.match(parsed)
+        if not matched:return mark(resource,'manual',reason,parsed=parsed)
+        identity.update(matched)
     meta=media.metadata(identity,parsed['title'])
     aliases={catalog.normalized(x) for x in [meta.get('_title',''),meta.get('title',''),meta.get('name',''),meta.get('original_name',''),meta.get('original_title',''),*meta.get('_aliases',[])] if x}
     if not parsed.get('media_id') and parsed.get('file_title') and parsed['file_title']!=parsed['title'] and catalog.normalized(parsed['file_title']) not in aliases:

@@ -79,6 +79,7 @@ class Attach(BaseModel):
 
 class GatewaySettings(BaseModel):
     max_concurrent:int=Field(default=2,ge=1,le=100)
+    reserved_slots:int=Field(default=0,ge=0,le=99)
     window_seconds:int=Field(default=60,ge=10,le=3600)
     max_starts:int=Field(default=10,ge=1,le=1000)
     weight:float=Field(default=1,ge=.1,le=100)
@@ -141,6 +142,11 @@ def install(app,admin):
     metadata_history.install(app,admin)
     libraries.install(app,admin)
     operations.install(app,admin)
+    from . import metadata_policy
+    metadata_policy.install(app,admin)
+    from . import cloud_checks,driver_auth
+    cloud_checks.install(app,admin)
+    driver_auth.install(app,admin)
     cloud_auth.install(app,admin)
     from . import cloud_oauth
     cloud_oauth.install(app,admin)
@@ -378,7 +384,8 @@ def install(app,admin):
 
     @app.put('/api/gateway/accounts/{cid}',dependencies=[Depends(admin)])
     def gateway_account(cid:uuid.UUID,body:GatewaySettings):
-        cfg={'play_max_concurrent':body.max_concurrent,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
+        if body.reserved_slots>=body.max_concurrent:raise HTTPException(400,'预留槽位必须小于总播放槽位')
+        cfg={'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
         for key in ('interval_seconds','concurrency'):
             if getattr(body,key) is not None:cfg[key]=getattr(body,key)
         with db.tx() as c:

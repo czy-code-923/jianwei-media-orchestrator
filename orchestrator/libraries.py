@@ -189,6 +189,7 @@ def sync_one():
         db.save_setting('library_catalog_checked',int(time.time()))
     libraries=db.setting('library_catalog_live',[])
     for account in db.connectors('openlist'):
+        if account['config'].get('read_only') or account['config'].get('driver') in ('QuarkTV','UCTV'):continue
         key='cloud_folders:'+str(account['id']);saved=db.setting(key,{})
         desired={x['id']:account['config']['root'].rstrip('/')+'/见微媒体库/'+safe_name(x['name']) for x in libraries}
         for lid,path in desired.items():

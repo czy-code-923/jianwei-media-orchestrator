@@ -4,7 +4,7 @@ import hmac
 import time
 import uuid
 from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,urljoin
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -65,6 +65,23 @@ def release(connector,item_id,viewer):
         # events. Existing transfers are released by stop events or expiry.
         c.execute("DELETE FROM playback_leases WHERE connector_id=%s AND item_id=%s AND viewer=%s AND state='reserved'",(connector,item_id,viewer))
 
+def verified_direct_url(target,ua):
+    """Resolve a bounded CDN chain without sending account credentials."""
+    with httpx.Client(timeout=12,follow_redirects=False,trust_env=False) as client:
+        for _ in range(4):
+            if urlsplit(target).scheme!='https':raise UpstreamError('直链跳转不是HTTPS')
+            endpoint(target)
+            with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes=0-0','Accept-Encoding':'identity'}) as response:
+                if response.status_code in (301,302,303,307,308):
+                    if not response.headers.get('location'):raise UpstreamError('直链缺少跳转地址')
+                    target=urljoin(target,response.headers['location']);continue
+                if response.status_code not in (200,206):raise UpstreamError('候选直链探测失败',response.status_code,120)
+                kind=response.headers.get('content-type','').lower()
+                if any(t in kind for t in ('text/html','application/json','mpegurl')) or not next(response.iter_bytes(chunk_size=1),b''):
+                    raise UpstreamError('候选链接不是有效的原文件字节流')
+                return target
+    raise UpstreamError('网盘直链跳转次数超过限制')
+
 def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False):
     viewer=viewer or digest(ip+'\0'+ua)
     with db.tx() as c:
@@ -111,12 +128,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
                 if mode=='proxy':value=OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
                 else:
                     target=OpenList(connector).link(r['path'],ua,priority=enforce)
-                    endpoint(target)
-                    with httpx.Client(timeout=12,follow_redirects=False,trust_env=False) as client:
-                        with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes=0-0'}) as response:
-                            if response.status_code not in (200,206):raise UpstreamError('候选直链探测失败',response.status_code,120)
-                            next(response.iter_bytes(chunk_size=1),b'')
-                    value={'url':target}
+                    value={'url':verified_direct_url(target,ua)}
                 ttl=min(90,max(5,int(r['config'].get('link_ttl',30))))
                 c.execute("INSERT INTO link_cache(cache_key,connector_id,ciphertext,expires_at,mapping_version) VALUES(%s,%s,%s,now()+%s*interval '1 second',%s) ON CONFLICT(cache_key) DO UPDATE SET ciphertext=excluded.ciphertext,expires_at=excluded.expires_at,mapping_version=excluded.mapping_version",(key,r['connector_id'],seal(value),ttl,r['mapping_version']))
                 c.execute('UPDATE resources SET verified_at=now() WHERE id=%s',(r['id'],))

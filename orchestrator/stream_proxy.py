@@ -43,6 +43,7 @@ def response(body):
         if not urlsplit(target).path.startswith('/p/'):raise HTTPException(403,'代理路径无效')
         headers=ticket['headers']|{'User-Agent':body.ua,'Accept-Encoding':'identity'}
         if body.range:headers['Range']=body.range
+        elif body.method=='HEAD':headers['Range']='bytes=0-0'
         if body.if_range:headers['If-Range']=body.if_range
         client=httpx.Client(timeout=httpx.Timeout(20,read=45),follow_redirects=False,trust_env=False)
         upstream=client.send(client.build_request(body.method,target,headers=headers),stream=True)
@@ -54,6 +55,11 @@ def response(body):
         status=upstream.status_code
         if body.method=='HEAD' or status==416:
             if 'content-length' in response_headers:response_headers['X-JW-Source-Length']=response_headers.pop('content-length')
+            if body.method=='HEAD' and not body.range and status==206:
+                total=re.fullmatch(r'bytes 0-0/(\d+)',response_headers.get('content-range',''))
+                if not total:raise HTTPException(503,'上游HEAD没有返回有效文件长度')
+                response_headers['X-JW-Source-Length']=total[1]
+                response_headers.pop('content-range',None);status=200
             cleanup();return Response(status_code=status,headers=response_headers)
         def chunks():
             sent=0;start=last=time.monotonic()

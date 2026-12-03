@@ -30,7 +30,9 @@ def http_probe(url,headers,proxy=False):
                 total=response.headers.get('content-range','').rsplit('/',1)[-1]
                 if total.isdigit():result['size']=int(total)
                 break
-        result['head']=client.head(url,headers=headers).status_code in (200,206)
+        # Some original-file endpoints stall on an unbounded HEAD. The relay
+        # uses a one-byte HEAD upstream and restores the full object length.
+        result['head']=client.head(url,headers=headers|({'Range':'bytes=0-0'} if proxy else {})).status_code in (200,206)
     return result
 
 def install(app,admin):

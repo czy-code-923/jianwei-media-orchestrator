@@ -216,6 +216,7 @@ def test_missing_directory_snapshot_backs_off_and_preserves_index(monkeypatch):
         assert row['last_success'] is None
         assert c.execute('SELECT available FROM resources').fetchone()['available']
         c.execute("UPDATE index_cursors SET next_run=now()-interval '1 second'")
+    db.save_setting('scan_account_budget',{})  # Simulate elapsed account spacing.
     assert indexer.one()
     with db.tx() as c:assert c.execute('SELECT failures FROM index_cursors').fetchone()['failures']==2
 

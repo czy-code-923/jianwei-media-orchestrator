@@ -5,12 +5,15 @@ from pydantic import BaseModel,Field
 from psycopg.types.json import Jsonb
 from . import db,recognition
 
-DEFAULTS={'auto_import':False,'scan_seconds':21600,'rss_seconds':900,'api_seconds':21600,'max_downloads':2,'alert_enabled':False,'admin_chat_id':''}
+DEFAULTS={'auto_import':False,'scan_enabled':True,'scan_spacing_seconds':30,'scan_pages_per_hour':120,'scan_seconds':21600,'rss_seconds':900,'api_seconds':21600,'max_downloads':2,'alert_enabled':False,'admin_chat_id':''}
 
 def settings():return DEFAULTS|{'max_downloads':int(db.setting('policy',{}).get('max_active',2))}|db.setting('automation',{})
 
 class Settings(BaseModel):
     auto_import:bool=False
+    scan_enabled:bool=True
+    scan_spacing_seconds:int=Field(default=30,ge=15,le=3600)
+    scan_pages_per_hour:int=Field(default=120,ge=1,le=120)
     scan_seconds:int=Field(default=21600,ge=3600,le=604800)
     rss_seconds:int=Field(default=900,ge=600,le=604800)
     api_seconds:int=Field(default=21600,ge=3600,le=604800)
@@ -28,7 +31,7 @@ def one():
         c.execute('SELECT pg_advisory_xact_lock(67922151)')
         if c.execute("SELECT 1 FROM resource_automation WHERE state IN ('queued','running')").fetchone():return False
         rows=c.execute("""SELECT * FROM resources WHERE available AND retired_at IS NULL AND emby_item_id=''
-          AND connector_id IS NOT NULL AND coalesce((labels->>'automation_retry_at')::bigint,0)<extract(epoch FROM now()) AND (labels->'automation_snapshot' IS DISTINCT FROM jsonb_build_array(path,size,provider_hash,identity))
+          AND connector_id IS NOT NULL AND coalesce((labels->>'automation_retry_at')::bigint,0)<extract(epoch FROM now()) AND (labels->'automation_snapshot' IS DISTINCT FROM jsonb_build_array(path,size,provider_hash,identity,2))
           ORDER BY updated_at LIMIT 100""").fetchall()
     db.save_setting('automation_last_submit',int(time.time()))
     if not rows:return False
@@ -41,9 +44,10 @@ def install(app,admin):
     @app.get('/api/automation',dependencies=[Depends(admin)])
     def view():
         with db.tx() as c:
-            cursors=c.execute('SELECT count(*) AS directories,min(last_success) AS oldest_success,max(last_success) AS newest_success,count(*) FILTER (WHERE failures>0) AS failed FROM index_cursors').fetchone()
+            cursors=c.execute('SELECT count(*) AS directories,min(last_success) AS oldest_success,max(last_success) AS newest_success,min(next_run) AS next_run,count(*) FILTER (WHERE failures>0) AS failed FROM index_cursors').fetchone()
+            accounts=c.execute("SELECT a.id,a.name,count(i.path) AS directories,min(i.next_run) AS next_run,max(i.last_success) AS last_success,count(*) FILTER (WHERE i.failures>0) AS failed FROM connectors a LEFT JOIN index_cursors i ON i.connector_id=a.id WHERE a.kind='openlist' AND a.enabled GROUP BY a.id,a.name ORDER BY a.name").fetchall()
         with db.tx() as c:alerts=c.execute("SELECT id,category,entity,message,created_at FROM audit WHERE category IN ('task_error','channel_notification_error','recognition_manual','recognition_error','worker_error','index_error','source_error','sync_error','gateway_failover','subscription_error') ORDER BY id DESC LIMIT 12").fetchall()
-        return {'settings':settings(),'index':cursors,'last_submit':db.setting('automation_last_submit',0),'alert':db.setting('automation_last_alert',{}),'alerts':alerts}
+        return {'settings':settings(),'index':cursors,'accounts':accounts,'paused':db.system()['paused'],'last_submit':db.setting('automation_last_submit',0),'alert':db.setting('automation_last_alert',{}),'alerts':alerts}
     @app.put('/api/automation',dependencies=[Depends(admin)])
     def save(body:Settings):
         db.save_setting('automation',body.model_dump())

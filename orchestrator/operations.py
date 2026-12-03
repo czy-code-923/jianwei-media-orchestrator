@@ -70,8 +70,12 @@ def install(app,admin):
 
     @app.post('/api/resources/scan',dependencies=[Depends(admin)])
     def scan():
-        with db.tx() as c:c.execute('UPDATE index_cursors SET next_run=now(),page=1 WHERE connector_id IN (SELECT id FROM connectors WHERE enabled)')
-        return {'ok':True}
+        from .automation import settings
+        if not settings()['scan_enabled'] or db.system()['paused']:raise HTTPException(409,'请先启用定时目录扫描并恢复系统调度')
+        with db.tx() as c:
+            c.execute("UPDATE index_cursors SET next_run=least(next_run,now()) WHERE failures=0 AND connector_id IN (SELECT id FROM connectors WHERE enabled AND kind='openlist')")
+            db.audit('scan_requested','已预约增量目录扫描，继续遵守账号请求间隔、小时预算和失败退避',conn=c)
+        return {'ok':True,'message':'已预约限速增量扫描；不会重置分页、风控退避或运行中的扫描'}
 
     @app.post('/api/resources/bulk-organize',dependencies=[Depends(admin)])
     def bulk(body:Bulk):

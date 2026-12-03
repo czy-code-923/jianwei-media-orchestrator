@@ -40,36 +40,15 @@ def asset_key(identity):
     return base
 
 def episode_number(name):
-    import unicodedata
-    name=unicodedata.normalize('NFKC',name)
-    match=re.search(r'(?i)S(\d{1,3})[ ._-]*E(\d{1,4})', name)
-    if not match:match=re.search(r'第\s*(\d{1,3})\s*季[^\d]*第?\s*(\d{1,4})\s*集',name)
-    if match:return int(match[1]),int(match[2])
-    from .naming import number
-    season=re.search(r'第([零一二三四五六七八九十百千\d]+)[季期]|시즌\s*(\d{1,3})',name)
-    episode=re.search(r'第([零一二三四五六七八九十百千\d]+)[集話话]|(?:제\s*)?(\d{1,4})\s*[화회](?:$|\W)',name)
-    if season and episode:return number(season[1]) if season[1] else int(season[2]),number(episode[1]) if episode[1] else int(episode[2])
+    from .release_names import scope
+    value=scope(name)
+    if value.get('season') is not None and value.get('start') and not value.get('pack'):
+        return value['season'],value['start']
     return None
 
-
 def release_scope(name):
-    """Only explicit season/range syntax; resolution/year numbers are not episodes."""
-    import unicodedata
-    name=unicodedata.normalize('NFKC',name)
-    season=re.search(r'(?i)(?:\bS|Season[ ._-]*)(\d{1,3})\b|第\s*(\d{1,3})\s*季',name)
-    ep=re.search(r'(?i)S(\d{1,3})[ ._-]*E(\d{1,4})(?:\s*[-~至到]\s*(?:S\1[ ._-]*)?E?(\d{1,4}))?',name)
-    if ep:
-        start=int(ep[2]);end=int(ep[3] or start)
-        return {'season':int(ep[1]),'start':start,'end':end,'pack':bool(ep[3])} if 1<=start<=end<=10000 else {}
-    season_number=int(season[1] or season[2]) if season else None
-    if season_number is None:
-        foreign=re.search(r'第(\d{1,3})期|시즌\s*(\d{1,3})',name)
-        if foreign:season_number=int(foreign[1] or foreign[2])
-    numbered=re.search(r'(?i)(?:第\s*)?(\d{1,4})\s*[-~至到]\s*(\d{1,4})\s*(?:集|话|話|eps?\b)',name)
-    if numbered and 1<=int(numbered[1])<=int(numbered[2])<=10000:return {'season':season_number,'start':int(numbered[1]),'end':int(numbered[2]),'pack':True}
-    single=episode_number(name)
-    if single:return {'season':single[0],'start':single[1],'end':single[1],'pack':False}
-    return {'season':season_number,'pack':True} if season_number is not None and re.search(r'(?i)complete|全集|合集|全\s*\d+\s*集|pack',name) else {}
+    from .release_names import scope
+    return scope(name)
 
 def entry_name(name,identity,title):
     if identity.get('media_type')=='tv' and identity.get('episode') and not episode_number(name):
@@ -78,21 +57,24 @@ def entry_name(name,identity,title):
 
 def matches(candidate, identity, titles):
     name=candidate['title']
-    normal=lambda s: re.sub(r'[^\w]', '', s).casefold()
-    title_text=normal(name+' '+candidate.get('alt_title',''))
-    if not any(normal(t) and normal(t) in title_text for t in titles):
+    from .release_names import title_matches
+    alt_title=re.split(r'(?i)导演\s*[:：]|主演\s*[:：]|演员\s*[:：]|类别\s*[:：]|类型\s*[:：]|\b(?:Cast|Director)\s*:',candidate.get('alt_title',''))[0][:500]
+    if not any(title_matches(name,t) or title_matches(alt_title,t) for t in titles if t):
         return False
     if identity.get('media_type')=='movie' and identity.get('year') and str(identity['year']) not in name:
         return False
     if identity.get('media_type') in ('tv','series'):
         season=int(identity.get('season') or 0)
         scope=release_scope(name)
+        if not scope or not scope.get('start') and not scope.get('pack'):
+            scope=release_scope(candidate.get('alt_title','')) or scope
+        if scope.get('conflict'):return False
         m=re.search(r'(?i)S(\d{1,3})(?:\D|$)|第\s*(\d{1,3})\s*季',name)
         candidate_season=scope.get('season') if scope else int(m[1] or m[2]) if m else None
         if season and candidate_season!=season:
             return False
         if identity.get('episode'):
-            return scope.get('start',0)<=int(identity['episode'])<=scope.get('end',0) if scope.get('start') else episode_number(name)==(season,int(identity['episode']))
+            return int(identity['episode']) in scope['episodes'] if scope.get('episodes') else scope.get('start',0)<=int(identity['episode'])<=scope.get('end',0) if scope.get('start') else bool(scope.get('pack') and scope.get('season')==season)
         if identity.get('episode_start') or identity.get('episode_end'):
             low=int(identity.get('episode_start') or 1);high=int(identity.get('episode_end') or low)
             if scope.get('pack'):return not scope.get('start') or scope['start']<=low and scope['end']>=high
@@ -102,7 +84,7 @@ def matches(candidate, identity, titles):
 
 def quality(name):
     n=name.lower()
-    resolution=next((str(x)+'p' for x in (4320,2160,1440,1080,720,576,480,360,240,180) if str(x) in n),'2160p' if '4k' in n else 'unknown')
+    resolution=next((str(x)+'p' for x in (4320,2160,1440,1080,720,576,480,360,240,180) if re.search(r'(?<!\d)'+str(x)+r'[pi](?!\w)',n)),'4320p' if re.search(r'\b8k\b',n) else '2160p' if re.search(r'\b(?:4k|uhd)\b',n) else 'unknown')
     return {'resolution': resolution,
             'hdr':bool(re.search('hdr|dolby.vision|dovi',n)), 'codec':'hevc' if re.search(r'hevc|x265|h[ ._-]?265',n) else 'h264' if re.search(r'avc|x264|h[ ._-]?264',n) else 'unknown', 'bitrate':None}
 

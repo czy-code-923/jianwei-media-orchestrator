@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
 from psycopg.types.json import Jsonb
-from . import db,media,workflow,naming,catalog
+from . import db,media,workflow,naming,catalog,libraries
 from .adapters import OpenList,Deferred,UpstreamError
 from .security import digest,redacted_error
 
@@ -22,7 +22,8 @@ def identify(resource):
     identity={k:parsed[k] for k in ('source','media_id','media_type') if parsed.get(k) is not None}
     identity.setdefault('source','tmdb')
     if parsed['season'] is not None:identity['season']=parsed['season']
-    if parsed.get('category'):identity['category']=parsed['category']
+    # A legacy movie folder cannot override an explicit episode in the name.
+    if parsed.get('category') and (parsed['media_type']=='movie' or parsed['category'] in {k for k,_,t in libraries.CATALOG if t=='tvshows'}):identity['category']=parsed['category']
     if parsed.get('year'):identity['year']=parsed['year']
     if not identity.get('media_id'):
         values=catalog.search(parsed['title'],parsed['media_type'],identity['source'])['items']
@@ -33,6 +34,16 @@ def identify(resource):
             if not any(catalog.normalized(x)==catalog.normalized(parsed['title']) for x in names if x):continue
             if parsed.get('year') and not date.startswith(str(parsed['year'])):continue
             matches.append(value)
+        # TMDB's Chinese response may omit the English release title. Verify
+        # official English aliases for a small result set rather than fuzzy-
+        # accepting the first search hit. Cached metadata bounds repeated calls.
+        if not matches and 0<len(values)<=3:
+            for value in values:
+                candidate=media.metadata(identity|{'media_id':int(value['id'])},parsed['title'])
+                names=[candidate.get(k,'') for k in ('_title','title','name','original_title','original_name')]+candidate.get('_aliases',[])
+                if any(catalog.normalized(x)==catalog.normalized(parsed['title']) for x in names if x):
+                    date=str(candidate.get('first_air_date') or candidate.get('release_date') or '')
+                    if not parsed.get('year') or date.startswith(str(parsed['year'])):matches.append(value)
         if len(matches)!=1:return mark(resource,'manual','片名未唯一匹配资料；请手动指定编号，不改动原文件名',candidates=len(matches),parsed=parsed)
         identity['media_id']=int(matches[0]['id'])
     meta=media.metadata(identity,parsed['title'])
@@ -196,7 +207,7 @@ def one():
         if result['state']=='manual':db.audit('recognition_manual',result['reason'],rid)
         result.update(id=str(rid),path=resource['path'] if resource else '')
         if resource:
-            with db.tx() as c:c.execute("UPDATE resources SET labels=labels||jsonb_build_object('automation_snapshot',jsonb_build_array(path,size,provider_hash,identity)) WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s",(rid,resource['path'],resource['size'],resource['provider_hash']))
+            with db.tx() as c:c.execute("UPDATE resources SET labels=labels||jsonb_build_object('automation_snapshot',jsonb_build_array(path,size,provider_hash,identity,2)) WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s",(rid,resource['path'],resource['size'],resource['provider_hash']))
         with db.tx() as c:
             next_cursor=batch['cursor']+1
             c.execute("UPDATE resource_automation SET cursor=%s,results=results||%s,state=%s,lease_until=NULL,attempts=0,last_error='',updated_at=now() WHERE id=%s AND cursor=%s",(next_cursor,Jsonb([result]),'completed' if next_cursor==len(batch['ids']) else 'running',batch['id'],batch['cursor']))

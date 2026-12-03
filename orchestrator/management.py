@@ -338,9 +338,18 @@ def install(app,admin):
         return {'items':rows,'total':total,'page':page,'page_size':30}
 
     @app.post('/api/operations/{oid}/{action}',dependencies=[Depends(admin)])
-    def operation_archive(oid:uuid.UUID,action:str):
-        if action not in ('archive','restore'):raise HTTPException(400,'未知操作')
-        with db.tx() as c:c.execute('UPDATE media_operations SET archived_at='+('now()' if action=='archive' else 'NULL')+" WHERE id=%s AND state IN ('completed','failed','skipped')",(oid,))
+    def operation_archive(oid:uuid.UUID,action:str,confirmation:str=''):
+        if action not in ('archive','restore','purge'):raise HTTPException(400,'未知操作')
+        if action=='purge' and confirmation!='清理记录':raise HTTPException(400,'请确认永久清理处理记录')
+        with db.tx() as c:
+            row=c.execute('SELECT state,archived_at FROM media_operations WHERE id=%s FOR UPDATE',(oid,)).fetchone()
+            if not row:raise HTTPException(404,'处理记录不存在')
+            if row['state'] not in ('completed','failed','skipped'):raise HTTPException(409,'运行中的处理记录不能清理')
+            if action=='purge':
+                if not row['archived_at']:raise HTTPException(409,'请先归档处理记录')
+                c.execute('DELETE FROM media_operations WHERE id=%s',(oid,))
+            else:c.execute('UPDATE media_operations SET archived_at='+('now()' if action=='archive' else 'NULL')+' WHERE id=%s',(oid,))
+            db.audit('operation_record',{'archive':'归档','restore':'恢复','purge':'永久清理'}[action]+'处理记录；不删除资源、元数据及映射',oid,conn=c)
         return {'ok':True}
 
     @app.delete('/api/jobs/{jid}',dependencies=[Depends(admin)])

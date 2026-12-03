@@ -20,59 +20,55 @@ def infer_identity(path):
     return identity
 
 def one():
-    rows=db.connectors('openlist')
-    for row in rows:
+    from .scan_schedule import claim
+    claimed=claim()
+    if not claimed:return False
+    row,cursor=claimed
+    cloud=OpenList(row)
+    try:
+        data=cloud.list(cursor['path'],cursor['page'])
+        content=data.get('content')
+        # OpenList 成功响应的空目录使用 content:null,total:0。
+        # 缺少总数、非零总数或上游失败均不能作为空目录处理。
+        if content is None and type(data.get('total')) is int and data['total']==0:
+            content=[]
+        if not isinstance(content,list):
+            from .adapters import UpstreamError
+            raise UpstreamError('网盘没有返回有效目录快照',retry_after=120)
+    except Exception as e:
+        from .security import redacted_error
+        attempt=cursor['failures']+1
+        delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,10)))+random.randint(0,30)
         with db.tx() as c:
-            c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],row['config'].get('root','/')))
-            cursor=c.execute('SELECT * FROM index_cursors WHERE connector_id=%s AND next_run<=now() ORDER BY next_run LIMIT 1',(row['id'],)).fetchone()
-        if not cursor:
-            continue
-        cloud=OpenList(row)
-        try:
-            data=cloud.list(cursor['path'],cursor['page'])
-            content=data.get('content')
-            # OpenList 成功响应的空目录使用 content:null,total:0。
-            # 缺少总数、非零总数或上游失败均不能作为空目录处理。
-            if content is None and type(data.get('total')) is int and data['total']==0:
-                content=[]
-            if not isinstance(content,list):
-                from .adapters import UpstreamError
-                raise UpstreamError('网盘没有返回有效目录快照',retry_after=120)
-        except Exception as e:
-            from .security import redacted_error
-            attempt=cursor['failures']+1
-            delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,10)))+random.randint(0,30)
-            with db.tx() as c:
-                c.execute("UPDATE index_cursors SET failures=%s,last_error=%s,next_run=now()+%s*interval '1 second' WHERE connector_id=%s AND path=%s",
-                          (attempt,redacted_error(e),delay,row['id'],cursor['path']))
-                if attempt in (1,3,8):
-                    db.audit('index_error','目录索引暂未成功，保留存量资源并退避重试',row['id'],{'attempts':attempt,'retry_seconds':delay},conn=c)
-            return True
-        with db.tx() as c:
-            from . import reconcile
-            started=cursor['scan_started_at']
-            if cursor['page']==1:
-                started=c.execute('UPDATE index_cursors SET scan_started_at=now() WHERE connector_id=%s AND path=%s RETURNING scan_started_at',(row['id'],cursor['path'])).fetchone()['scan_started_at']
-            for entry in content:
-                name=entry.get('name','')
-                if not name or '/' in name or '\\' in name or name in ('.','..'):
-                    continue
-                path=posixpath.join(cursor['path'],name)
-                if entry.get('is_dir'):
-                    count=c.execute('SELECT count(*) AS n FROM index_cursors WHERE connector_id=%s',(row['id'],)).fetchone()['n']
-                    if count<int(db.system()['index_max_dirs']):
-                        c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],path))
-                elif Path(name).suffix.lower() in media.VIDEO:
-                    reconcile.observed(c,row,path,entry)
-            total=int(data.get('total',len(content)))
-            more=cursor['page']*100<total and bool(content)
-            if not more:reconcile.missing(c,row['id'],cursor['path'],started)
-            c.execute("UPDATE index_cursors SET page=%s,next_run=now()+%s*interval '1 second',last_success=now(),fingerprint=%s,failures=0,last_error='' WHERE connector_id=%s AND path=%s",
-                      (cursor['page']+1 if more else 1,30 if more else max(3600,int(db.system()['index_interval'])),
-                       hashlib.sha256(json.dumps(content,sort_keys=True).encode()).hexdigest(),row['id'],cursor['path']))
-        # 不支持变化游标的驱动做有界低频分页对账；删除由单资源可用性复核处理。
+            c.execute("UPDATE index_cursors SET failures=%s,last_error=%s,next_run=now()+%s*interval '1 second',lease_until=NULL WHERE connector_id=%s AND path=%s",
+                      (attempt,redacted_error(e),delay,row['id'],cursor['path']))
+            if attempt in (1,3,8):
+                db.audit('index_error','目录索引暂未成功，保留存量资源并退避重试',row['id'],{'attempts':attempt,'retry_seconds':delay},conn=c)
         return True
-    return False
+    with db.tx() as c:
+        from . import reconcile
+        started=cursor['scan_started_at']
+        if cursor['page']==1:
+            started=c.execute('UPDATE index_cursors SET scan_started_at=now() WHERE connector_id=%s AND path=%s RETURNING scan_started_at',(row['id'],cursor['path'])).fetchone()['scan_started_at']
+        for entry in content:
+            name=entry.get('name','')
+            if not name or '/' in name or '\\' in name or name in ('.','..'):
+                continue
+            path=posixpath.join(cursor['path'],name)
+            if entry.get('is_dir'):
+                count=c.execute('SELECT count(*) AS n FROM index_cursors WHERE connector_id=%s',(row['id'],)).fetchone()['n']
+                if count<int(db.system()['index_max_dirs']):
+                    c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],path))
+            elif Path(name).suffix.lower() in media.VIDEO:
+                reconcile.observed(c,row,path,entry)
+        total=int(data.get('total',len(content)))
+        more=cursor['page']*100<total and bool(content)
+        if not more:reconcile.missing(c,row['id'],cursor['path'],started)
+        c.execute("UPDATE index_cursors SET page=%s,next_run=now()+%s*interval '1 second',last_success=now(),fingerprint=%s,failures=0,last_error='',lease_until=NULL WHERE connector_id=%s AND path=%s",
+                  (cursor['page']+1 if more else 1,30 if more else max(3600,int(db.system()['index_interval'])),
+                   hashlib.sha256(json.dumps(content,sort_keys=True).encode()).hexdigest(),row['id'],cursor['path']))
+    # 不支持变化游标的驱动做有界低频分页对账；删除由单资源可用性复核处理。
+    return True
 
 def subscriptions(manual_only=False):
     import time

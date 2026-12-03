@@ -15,6 +15,11 @@ class SubscriptionBatch(BaseModel):
     ids:list[uuid.UUID]=Field(min_length=1,max_length=100)
     action:Literal['check','pause','resume','archive','restore']
 
+class OperationBatch(BaseModel):
+    ids:list[uuid.UUID]=Field(min_length=1,max_length=100)
+    action:Literal['archive','restore','purge']
+    confirm:str=''
+
 def run(ids,action,handler):
     items=[]
     for ident in dict.fromkeys(ids):
@@ -44,3 +49,8 @@ def install(app,admin,subscription_action):
         return run(body.ids,body.action,job_action)
     @app.post('/api/batch/subscriptions',dependencies=[Depends(admin)])
     def subscriptions(body:SubscriptionBatch):return run(body.ids,body.action,subscription_action)
+    operation=next(r.endpoint for r in app.routes if getattr(r,'path','')=='/api/operations/{oid}/{action}' and 'POST' in getattr(r,'methods',set()))
+    @app.post('/api/batch/operations',dependencies=[Depends(admin)])
+    def operations(body:OperationBatch):
+        if body.action=='purge' and body.confirm!='清理记录':raise HTTPException(400,'请输入清理记录确认，仅清理归档处理记录')
+        return run(body.ids,body.action,lambda ident,action:operation(ident,action,body.confirm))

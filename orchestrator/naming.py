@@ -20,10 +20,14 @@ def number(text):
     return DIGITS.get(text)
 
 def clean_title(value):
+    from .release_names import titles
+    candidates=titles(value)
+    if candidates:
+        return next((x for x in candidates if re.search(r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]',x)),candidates[0])
     value=unicodedata.normalize('NFKC',value)
     value=re.split(r'(?i)시즌\s*\d+|제?\s*\d+\s*[화회기]|第[零一二三四五六七八九十百千\d]+(?:話|话|期)',value)[0]
     value=re.sub(r'[\[{](?:tmdb|tvdb)(?:id)?[=:-]\d+[\]}]','',value,flags=re.I)
-    value=re.split(r'(?i)S\d{1,3}[ ._-]*E\d|第[零一二三四五六七八九十百\d]+季|第\s*\d+\s*[集话話]',value)[0]
+    value=re.split(r'(?i)S\d{1,3}[ ._-]*E\d|第[零一二三四五六七八九十百\d]+季|(?:第\s*)?[零一二三四五六七八九十百千\d]+\s*[集话話](?=$|[ ._\-\[【(（])',value)[0]
     value=re.split(r'(?i)(?:\b|[ ._-])(?:\d{3,4}p|[48]K|WEB[- .]?DL|WEBRIP|BluRay|HEVC|AVC|H[ .]?26[45]|X26[45]|AAC|DDP|HDR|DOVI)(?:\b|[ ._-])',value)[0]
     value=re.sub(r'[\[【][^\]】]*[\]】]','',value)
     value=re.sub(r'[（(]?(?:19|20)\d{2}[)）]?','',value)
@@ -32,6 +36,7 @@ def clean_title(value):
 def parse(path):
     path=unicodedata.normalize('NFKC',path)
     parts=list(PurePosixPath(path.replace('\\','/')).parts);filename=parts[-1];stem=PurePosixPath(filename).stem
+    if re.search(r'\d{8,}|\d{4}-\d{2}-\d{2}',stem):return {'manual_reason':'文件名包含采集时间戳或随机编号，需手动指定资料'}
     season_values=[]
     for component in parts:
         match=re.search(r'(?i)(?:Season[ ._-]*|\bS)(\d{1,3})(?:\b|E)|第([零一二三四五六七八九十\d]+)季',component)
@@ -40,16 +45,21 @@ def parse(path):
         match=re.search(r'시즌\s*(\d{1,3})|(?:제\s*)?(\d{1,3})\s*기(?:$|\W)|第([零一二三四五六七八九十百千\d]+)期',component)
         if match:season_values.append(int(match[1] or match[2]) if match[1] or match[2] else number(match[3]))
     explicit=media.episode_number(stem)
+    scope=media.release_scope(stem)
+    if scope.get('conflict'):return {'manual_reason':'发布名的季集标记冲突，需人工核实'}
+    if scope.get('pack') and scope.get('start')!=scope.get('end'):return {'manual_reason':'单文件标注合集或多集范围，需人工确认实际季集，不按第一集入库'}
     if explicit:season_values.append(explicit[0])
-    seasons=set(x for x in season_values if x is not None)
     episode=explicit[1] if explicit else None
+    if episode is None and scope.get('start') and not scope.get('pack'):episode=scope['start']
+    if scope.get('season') is not None:season_values.append(scope['season'])
+    seasons=set(x for x in season_values if x is not None)
     if len(seasons)>1:return {'manual_reason':'文件夹与文件名的季数冲突，需手动指定'}
     season=next(iter(seasons),None)
     if episode is None:
-        match=re.search(r'(?i)(?:第\s*(\d{1,4})\s*[集话話]|(?:^|[ ._\[-])E(?:P)?[ ._-]*(\d{1,4})(?:\b|[ ._\]-]))',stem)
+        match=re.search(r'(?i)(?:(?:第\s*)?(?<!\d)(\d{1,4})\s*[集话話](?=$|[ ._\-\[【(（])|(?:^|[ ._\[-])E(?:P)?[ ._-]*(\d{1,4})(?:\b|[ ._\]-]))',stem)
         if match:episode=int(match[1] or match[2])
         if episode is None:
-            match=re.search(r'第([零一二三四五六七八九十百千\d]+)[話话集]|(?:제\s*)?(\d{1,4})\s*[화회](?:$|\W)',stem)
+            match=re.search(r'(?:第)?([零一二三四五六七八九十百千\d]+)[話话集](?=$|[ ._\-\[【(（])|(?:제\s*)?(\d{1,4})\s*[화회](?:$|\W)',stem)
             if match:episode=number(match[1]) if match[1] else int(match[2])
         if episode is None and season is not None:
             match=re.fullmatch(r'(?i)(\d{1,4})(?:[ ._-]*(?:4K|8K|\d{3,4}p|HEVC|H264|H265))*',stem)
@@ -67,12 +77,12 @@ def parse(path):
         title=clean_title(part)
         if len(title)>=2 and not title.isdigit():parents.append(title)
     file_title=clean_title(stem)
-    if re.fullmatch(r'[\d\W]+',file_title or '') or episode and re.fullmatch(r'\d{1,4}',file_title):file_title=''
+    if not re.search(r'\w',file_title or '') or episode and re.fullmatch(r'\d{1,4}',file_title):file_title=''
     title=parents[0] if parents else file_title
     if not title or len(title)>120 or re.search(r'\d{8,}|[0-9a-f]{16,}|\d{4}-\d{2}-\d{2}',title,re.I):
         return {'manual_reason':'命名无法可靠提取片名，保留原名并等待手动指定'}
     tv=episode is not None or season is not None or category in {k for k,_,t in libraries.CATALOG if t=='tvshows'}
-    years=re.findall(r'(?<![A-Za-z0-9])((?:19|20)\d{2})(?![A-Za-z0-9])',path)
+    years=re.findall(r'(?<![A-Za-z0-9])((?:19|20)\d{2})(?![A-Za-z0-9])',stem)
     result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(years[-1]) if years else None}
     if tagged:result.update(source=tagged[-1][0].lower(),media_id=int(tagged[-1][1]))
     return result

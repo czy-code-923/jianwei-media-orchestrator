@@ -1,0 +1,28 @@
+"""Persistent per-account page budgets; no force-refresh and no catch-up bursts."""
+import time
+from psycopg.types.json import Jsonb
+from . import db,automation
+
+def claim():
+    cfg=automation.settings()
+    if not cfg['scan_enabled']:return None
+    accounts=db.connectors('openlist')
+    if not accounts:return None
+    by_id={r['id']:r for r in accounts};now=int(time.time())
+    with db.tx() as c:
+        c.execute('SELECT pg_advisory_xact_lock(67922156)')
+        for row in accounts:
+            c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],row['config'].get('root','/')))
+        candidates=c.execute('SELECT * FROM index_cursors WHERE connector_id=ANY(%s) AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run,connector_id,path FOR UPDATE SKIP LOCKED', (list(by_id),)).fetchall()
+        gates=c.execute("SELECT value FROM settings WHERE key='scan_account_budget'").fetchone()
+        gates=dict(gates['value']) if gates else {}
+        for cursor in candidates:
+            key=str(cursor['connector_id']);gate=gates.get(key,{})
+            if now-int(gate.get('window',0))>=3600:gate={'window':now,'pages':0,'next':0}
+            if gate.get('next',0)>now or gate['pages']>=cfg['scan_pages_per_hour']:continue
+            gate.update(pages=gate['pages']+1,next=now+cfg['scan_spacing_seconds']);gates[key]=gate
+            c.execute("INSERT INTO settings(key,value) VALUES('scan_account_budget',%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",(Jsonb(gates),))
+            # Crash recovery retries after this lease; account budgets survive restarts.
+            c.execute("UPDATE index_cursors SET lease_until=now()+interval '5 minutes' WHERE connector_id=%s AND path=%s",(cursor['connector_id'],cursor['path']))
+            return by_id[cursor['connector_id']],cursor
+    return None

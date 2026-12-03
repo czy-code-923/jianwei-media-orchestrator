@@ -265,7 +265,14 @@ class OpenList(Adapter):
         headers=result.get('header') if raw_api else None
         if isinstance(headers,dict):
             required=[k for k,v in headers.items() if v and not (k.lower()=='user-agent' and (v==ua or v==[ua]))]
-            if required:raise NeedsProxy('该文件需要额外请求头（'+', '.join(required[:5])+'），普通播放器不能裸302；可验证并开启VPS代理')
+            if required:
+                # Driver headers can be optional hints (115 includes Cookie
+                # even when its signed CDN URL works anonymously). Prove that
+                # the URL works WITHOUT them; never forward them to a player.
+                try:return anonymous_media_link(url,ua)
+                except Exception as e:
+                    if isinstance(e,UpstreamError) and e.status==429:raise
+                    raise NeedsProxy('该文件免Cookie直链验证未通过，驱动附带'+', '.join(required[:5])+'请求头；可使用已验证的VPS代理') from None
         endpoint(url)
         return url
 
@@ -297,6 +304,22 @@ class OpenList(Adapter):
     def copy(self, source, destination):
         return self.call('copy', {'src_dir': posixpath.dirname(self.path(source)),
                                  'dst_dir': self.path(destination), 'names': [posixpath.basename(source)]})
+
+def anonymous_media_link(url,ua):
+    with httpx.Client(timeout=15,follow_redirects=False,trust_env=False) as client:
+        for _ in range(4):
+            if urlsplit(url).scheme!='https':raise UpstreamError('免Cookie直链跳转不是HTTPS')
+            endpoint(url)
+            with client.stream('GET',url,headers={'User-Agent':ua,'Range':'bytes=0-0','Accept-Encoding':'identity'}) as r:
+                if r.status_code in (301,302,303,307,308):
+                    if not r.headers.get('location'):raise UpstreamError('免Cookie直链缺少跳转地址')
+                    url=urljoin(url,r.headers['location']);continue
+                if r.status_code not in (200,206):raise UpstreamError('免Cookie直链暂不可用',r.status_code)
+                kind=r.headers.get('content-type','').lower()
+                if any(t in kind for t in ('text/html','application/json','mpegurl')) or not next(r.iter_bytes(chunk_size=1),b''):
+                    raise UpstreamError('免Cookie直链没有返回媒体字节')
+                return url
+    raise UpstreamError('免Cookie直链跳转次数超过限制')
 
 class MTeam(Adapter):
     def call(self, path, body=None, form=None):

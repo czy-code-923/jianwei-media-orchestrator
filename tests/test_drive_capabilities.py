@@ -44,6 +44,7 @@ def test_auth_methods_are_not_multiple_cookie_fields():
 @pytest.mark.parametrize('vendor_headers',[{'Cookie':['private']},{'Authorization':['Bearer private']},{'Referer':['https://example.com']}])
 def test_raw_provider_authorization_never_becomes_naked_redirect(monkeypatch,vendor_headers):
     monkeypatch.setattr(adapters,'endpoint',lambda x,*a:x)
+    Client=httpx.Client;monkeypatch.setattr(adapters.httpx,'Client',lambda **k:Client(transport=httpx.MockTransport(lambda r:httpx.Response(403,content=b'denied'))))
     obj=adapters.OpenList({'id':'fixture','kind':'openlist','config':{'url':'https://openlist.example','root':'/drive','managed_cloud':True},'secret':seal({'token':'private-admin'})})
     calls=[]
     def reply(method,path,**kwargs):calls.append(path);return {'code':200,'data':{'url':'https://cdn.example/file','header':vendor_headers}}

@@ -1,9 +1,19 @@
 import httpx,pytest
 from fastapi.testclient import TestClient
-from orchestrator import gateway,stream_proxy
+from orchestrator import gateway,stream_proxy,adapters
 from orchestrator.security import GuardError
 from test_workflow import isolated
 from test_stream_proxy_and_login import setup_proxy
+
+def test_optional_driver_cookie_is_omitted_and_anonymous_signed_url_is_allowed(monkeypatch):
+    calls=[];Client=httpx.Client
+    monkeypatch.setattr(adapters,'endpoint',lambda x,*a:x)
+    def server(r):calls.append(r);return httpx.Response(206,headers={'Content-Type':'video/mp4','Content-Range':'bytes 0-0/100'},content=b'x')
+    monkeypatch.setattr(adapters.httpx,'Client',lambda **k:Client(transport=httpx.MockTransport(server)))
+    obj=adapters.OpenList({'id':'fixture','kind':'openlist','config':{'url':'https://openlist.example','managed_cloud':True,'root':'/drive'},'secret':''})
+    monkeypatch.setattr(obj,'json',lambda *a,**k:{'code':200,'data':{'url':'https://cdn.example/file?signature=fixture','header':{'Cookie':['account-secret'],'Content-Type':['application/json']}}})
+    assert obj.link('/drive/file.mp4','Player')=='https://cdn.example/file?signature=fixture'
+    assert len(calls)==1 and 'cookie' not in calls[0].headers and 'authorization' not in calls[0].headers
 
 def test_cdn_chain_returns_final_url_without_authorization_headers(monkeypatch):
     requests=[];checked=[];Client=httpx.Client

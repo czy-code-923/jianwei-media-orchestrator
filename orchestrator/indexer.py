@@ -10,15 +10,13 @@ from . import config, db, media, workflow
 from .adapters import OpenList
 
 def infer_identity(path):
-    m=re.search(r'(?i)\[(tmdb|tvdb)(?:id)?[=:-](\d+)\]',path)
-    if not m:
-        return None
-    episode=media.episode_number(Path(path).name)
-    identity={'source':m[1].lower(),'media_id':int(m[2]),'media_type':'tv' if episode else 'movie'}
-    if episode:
-        identity['season']=episode[0]
-        identity['episode']=episode[1]
-        # 季的资源归并为一个 asset_key，保留单集标签供映射。
+    from . import naming
+    parsed=naming.parse(path)
+    if parsed.get('manual_reason') or not parsed.get('media_id'):return None
+    identity={k:parsed[k] for k in ('source','media_id','media_type')}
+    if parsed['media_type']=='tv':
+        if not parsed.get('season') or not parsed.get('episode'):return None
+        identity.update(season=parsed['season'],episode=parsed['episode'])
     return identity
 
 def one():
@@ -163,6 +161,7 @@ def main():
             background('mapping-check',mappings.one)
             from . import recognition
             background('resource-recognition',recognition.one)
+            if not paused:background('equivalent-copies',recognition.alias_one)
             tasks.append(notifications.one)
             if not paused and time.time()-last_hot>=60:
                 last_hot=time.time();tasks.append(replicas.plan_hot)

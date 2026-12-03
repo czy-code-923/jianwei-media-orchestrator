@@ -63,7 +63,32 @@ def equivalent(resource):
         rows=c.execute("SELECT * FROM resources WHERE id<>%s AND provider_hash=%s AND size=%s AND asset_key=%s AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND emby_item_id<>'' AND (expires_at IS NULL OR expires_at>now()) ORDER BY (labels ? 'owned_replica'),updated_at LIMIT 2",(resource['id'],resource['provider_hash'],resource['size'],resource['asset_key'])).fetchall()
     return rows[0] if rows and len({(x['emby_item_id'],x['emby_source_id']) for x in rows})==1 else None
 
-def queue_resource(rid):
+def alias_one():
+    """Automatically attach a later copy only when its content proves equivalence."""
+    with db.tx() as c:
+        row=c.execute("""SELECT r.* FROM resources r WHERE r.available AND r.retired_at IS NULL
+          AND r.emby_item_id='' AND r.provider_hash<>''
+          AND coalesce((r.labels->>'alias_retry_at')::bigint,0)<extract(epoch FROM now())
+          AND EXISTS (SELECT 1 FROM resources p WHERE p.id<>r.id AND p.provider_hash=r.provider_hash
+            AND p.size=r.size AND p.available AND p.retired_at IS NULL AND p.verified_at IS NOT NULL
+            AND p.emby_item_id<>'' AND (p.expires_at IS NULL OR p.expires_at>now()))
+          ORDER BY r.updated_at LIMIT 1""").fetchone()
+        if not row:return False
+        c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb({'alias_retry_at':int(time.time())+3600}),row['id']))
+        copies=c.execute("SELECT identity,asset_key,emby_item_id,emby_source_id FROM resources WHERE id<>%s AND provider_hash=%s AND size=%s AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND emby_item_id<>'' AND (expires_at IS NULL OR expires_at>now())",(row['id'],row['provider_hash'],row['size'])).fetchall()
+        identities={(x['asset_key'],x['emby_item_id'],x['emby_source_id']) for x in copies}
+        if len(identities)!=1:return True
+        canonical=copies[0]
+        if row['identity'].get('media_id') and media.asset_key(row['identity'])!=canonical['asset_key']:return True
+        changed=c.execute('UPDATE resources SET identity=%s,asset_key=%s WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s AND identity=%s AND emby_item_id=\'\' RETURNING id',(Jsonb(canonical['identity']),canonical['asset_key'],row['id'],row['path'],row['size'],row['provider_hash'],Jsonb(row['identity']))).fetchone()
+    if not changed:return True
+    try:queue_resource(row['id'],merge_only=True)
+    except Exception as error:
+        with db.tx() as c:c.execute("UPDATE resources SET identity=%s,asset_key=%s WHERE id=%s AND emby_item_id='' AND identity=%s AND path=%s AND provider_hash=%s",(Jsonb(row['identity']),row['asset_key'],row['id'],Jsonb(canonical['identity']),row['path'],row['provider_hash']))
+        db.audit('resource_alias_retry',redacted_error(error),row['id'])
+    return True
+
+def queue_resource(rid,merge_only=False):
     with db.tx() as c:resource=c.execute('SELECT * FROM resources WHERE id=%s AND available AND retired_at IS NULL',(rid,)).fetchone()
     if not resource:raise HTTPException(404,'资源不存在、不可用或已移除')
     if resource['emby_item_id'] and resource['verified_at']:return {'ok':True,'skipped':True,'message':'资源已入库，未重复刮削或生成STRM'}
@@ -89,6 +114,7 @@ def queue_resource(rid):
             c.execute('DELETE FROM link_cache WHERE connector_id=%s',(resource['connector_id'],))
             db.audit('resource_equivalent','按相同资料身份、强散列及容量归并多盘等价副本；复用原生媒体与STRM',rid,conn=c)
         return {'ok':True,'merged':True,'message':'等价副本已加入调度；复用现有STRM和观看记录'}
+    if merge_only:raise HTTPException(409,'等价源已变化，等待下一次低频核对，不创建下载任务')
     title=resource['labels'].get('title') or Path(resource['path']).stem
     meta=media.metadata(identity,title)
     entry=workflow.resource_entry(resource)

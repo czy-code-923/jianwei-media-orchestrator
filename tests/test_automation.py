@@ -228,3 +228,21 @@ def test_season_overview_fill_preserves_metadata_and_respects_existing_or_locked
     original['Overview']='手工简介';assert not artwork.sync_missing_overview(Emby(),'64','替代文字')
     original['Overview']='';original['LockedFields']=['Overview'];assert not artwork.sync_missing_overview(Emby(),'64','替代文字')
     assert len(calls)==1
+
+def test_scanner_infers_folder_season_for_tagged_bare_episode():
+    assert indexer.infer_identity('/cloud/国漫/仙逆 [tmdbid=223911]/Season 01/166 4K.mkv')==TV|{'episode':166}
+    assert indexer.infer_identity('/cloud/国漫/仙逆 [tmdbid=223911]/Season 01/杂乱文件.mkv') is None
+
+def test_later_copy_automatically_inherits_only_unambiguous_content_identity(monkeypatch):
+    from orchestrator import recognition
+    primary=uuid.uuid4();later=uuid.uuid4();account=uuid.uuid4();sha='a'*40
+    with db.tx() as c:
+        c.execute("INSERT INTO connectors(id,name,kind,config,secret) VALUES(%s,'drive','openlist','{}','')",(account,))
+        for rid,ident,item in [(primary,IDENT,'13'),(later,{},'')]:
+            c.execute("INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,provider_hash,emby_item_id,emby_source_id,verified_at) VALUES(%s,%s,%s,%s,10,%s,'{}',%s,%s,'source',CASE WHEN %s<>'' THEN now() ELSE NULL END)",(rid,media.asset_key(ident) if ident else 'unknown',account,'/'+str(rid),Jsonb(ident),sha,item,item))
+    calls=[];monkeypatch.setattr(recognition,'queue_resource',lambda rid,**kw:calls.append(rid))
+    assert recognition.alias_one() and calls==[later]
+    with db.tx() as c:
+        row=c.execute('SELECT identity FROM resources WHERE id=%s',(later,)).fetchone();assert row['identity']==IDENT
+        c.execute("UPDATE resources SET labels='{}',identity=%s WHERE id=%s",(Jsonb(IDENT|{'media_id':999}),later))
+    calls.clear();assert recognition.alias_one() and not calls

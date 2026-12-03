@@ -71,7 +71,12 @@ def reconcile():
             for row in saved:
                 if row['mount_path'] not in existing:
                     data={k:v for k,v in row.items() if k not in ('id','disabled')}
-                    ctl.call('POST','storage/create',json=data)
+                    try:ctl.call('POST','storage/create',json=data)
+                    except UpstreamError:
+                        # A pending QR or rate-limited login is persisted even
+                        # when Init returns an error. Do not prevent restoring
+                        # unrelated healthy accounts or discard their secrets.
+                        if not any(x['mount_path']==row['mount_path'] and x['driver']==row['driver'] for x in ctl.storages()):raise
             # A stable token is reinstalled after the ephemeral driver restarts.
             ctl.call('POST','setting/save',json=[{'key':'token','value':ctl.creds['token']}])
             rows=ctl.storages()

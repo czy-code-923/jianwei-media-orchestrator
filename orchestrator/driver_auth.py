@@ -1,5 +1,5 @@
 """Use the installed driver's QR flow; never render vendor status HTML."""
-import re,uuid
+import json,re,uuid
 from typing import Literal
 from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
@@ -28,6 +28,17 @@ def install(app,admin):
         result=cloud.save({'name':body.name,'mount_path':body.mount_path,'driver':body.driver,'addition':{} if existing else {'root_folder_id':'0','link_method':'download'}})
         with cloud.Control() as ctl:
             row=next((x for x in ctl.storages() if x['mount_path']==body.mount_path),None)
+            if existing and row and row.get('status')!='work':
+                # A stale query token makes Init retry the expired code forever.
+                # The user's explicit show-QR action starts a fresh login ticket;
+                # do not reinitialize it again before the user has scanned it.
+                addition=json.loads(row['addition']) if isinstance(row.get('addition'),str) else dict(row.get('addition') or {})
+                addition.update(query_token='',refresh_token='')
+                data={k:v for k,v in row.items() if k not in ('status','modified','disabled')}
+                data['addition']=json.dumps(addition)
+                ctl.call('POST','storage/update',json=data)
+                current=ctl.storages();cloud.snapshot(current)
+                row=next((x for x in current if x['mount_path']==body.mount_path),None)
         qr=image(row.get('status','') if row else '')
         return result|{'image':qr,'state':'ready' if result.get('stage')=='ready' else 'waiting' if qr else 'authorization_required','message':'请用对应网盘 App 扫码并确认，然后点击“已扫码，完成授权”。TV 驱动仅用于读取与播放，不支持上传或转存；驱动授权兑换可能使用其声明的第三方服务。' if qr else result['message']}
 

@@ -24,7 +24,8 @@ def present(row,definition=None,native=None):
     cfg=row['config'];decl=declaration(cfg.get('driver',''),definition or {'config':cfg.get('provider_capabilities',{})})
     policy=mode(cfg);direct=bool(cfg.get('redirect_compatible') and decl['direct_candidate'] and policy in ('direct','auto'))
     proxy=bool(cfg.get('stream_proxy_enabled') and policy in ('proxy','auto'))
-    connection='paused' if not row['enabled'] else 'authorization_required' if cfg.get('managed_cloud') and native is None or native is not None and native.get('status')!='work' else 'ready' if row.get('health',{}).get('ok') or native is not None and native.get('status')=='work' else 'unchecked'
+    needs_auth=bool(cfg.get('managed_cloud') and native is None or native is not None and native.get('status')!='work')
+    connection='authorization_required' if needs_auth else 'paused' if not row['enabled'] else 'ready' if row.get('health',{}).get('ok') or native is not None and native.get('status')=='work' else 'unchecked'
     state='both' if direct and proxy else 'direct' if direct else 'proxy' if proxy else 'off'
     if connection not in ('ready','unchecked'):state='off'
     health=row.get('health',{});probes=health.get('playback_probes',{})

@@ -95,6 +95,7 @@ def test_directory_and_playback_diagnostics_do_not_double_spend_account_calls(mo
             r=client.post('/api/cloud/accounts/'+cid+'/probe',json={'path':'/drive/file.mkv','enable_redirect':True},headers=h).json()
             assert r['direct_link'] and r['range'] and r['head'] and calls==['list','link']
             assert client.post('/api/cloud/auth/driver/'+cid+'/finish',json={},headers=h).status_code==400
+            assert client.post('/api/cloud/auth/driver/'+cid,json={},headers=h).status_code==400
             assert client.put('/api/gateway/accounts/'+cid,json={'max_concurrent':2,'reserved_slots':2},headers=h).status_code==400
             assert client.put('/api/metadata/policy',json={'priority':['tmdb','tmdb']},headers=h).status_code==400
     finally:api.app.dependency_overrides.clear()

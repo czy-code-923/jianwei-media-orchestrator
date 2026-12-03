@@ -31,6 +31,7 @@ def install(app,admin):
         qr=image(row.get('status','') if row else '')
         return result|{'image':qr,'state':'ready' if result.get('stage')=='ready' else 'waiting' if qr else 'authorization_required','message':'请用对应网盘 App 扫码并确认，然后点击“已扫码，完成授权”。TV 驱动仅用于读取与播放，不支持上传或转存；驱动授权兑换可能使用其声明的第三方服务。' if qr else result['message']}
 
+    @app.post('/api/cloud/auth/driver/{cid}',dependencies=[Depends(admin)])
     @app.post('/api/cloud/auth/driver/{cid}/finish',dependencies=[Depends(admin)])
     def finish(cid:uuid.UUID,body:Finish):
         if not body.accept_driver_exchange:raise HTTPException(400,'请确认接受已安装 OpenList 驱动的授权兑换服务，再完成授权')

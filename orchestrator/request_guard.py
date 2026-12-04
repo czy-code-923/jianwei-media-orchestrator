@@ -17,11 +17,12 @@ def admit(request,principal):
         row=c.execute("INSERT INTO rate_limits(key,count,reset_at) VALUES(%s,1,now()+interval '1 minute') ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.reset_at<now() THEN 1 ELSE rate_limits.count+1 END,reset_at=CASE WHEN rate_limits.reset_at<now() THEN excluded.reset_at ELSE rate_limits.reset_at END RETURNING count",(key,)).fetchone()
     if row['count']>(240 if write else 600):raise HTTPException(429,'操作频率过高，请稍后重试',headers={'Retry-After':'60'})
     path=request.url.path
-    expensive=write and (path.startswith('/api/cloud/') or path.endswith(('/test','/probe','/check','/refresh','/scan','/search','/cleanup')) or path=='/api/sync/now')
+    expensive=write and (path.startswith(('/api/cloud/','/api/downloads/')) or path.endswith(('/test','/probe','/check','/refresh','/scan','/search','/cleanup')) or path=='/api/sync/now')
     if not expensive:return
     # A different request body, new session or Mini App entry cannot create a
     # second concurrent operation against the same resource and action.
     operation='action:'+request.method+':'+path
+    if path.startswith('/api/downloads/') and path.count('/')>=5:operation='action:download:'+path.rsplit('/',1)[0]
     owner=str(uuid.uuid4())
     with db.tx() as c:
         c.execute('DELETE FROM operation_leases WHERE expires_at<now()')

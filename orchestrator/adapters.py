@@ -118,6 +118,8 @@ def _account_slot(row, scope='api'):
             flags = c.execute('SELECT extract(epoch FROM (%s-now())) AS delay, now()<%s AS open', (live['next_allowed'], live['circuit_until'])).fetchone()
             if flags['open']:
                 raise Deferred('账号正在熔断，等待恢复或重新测试', retry_after=120)
+            if scope!='link' and c.execute('SELECT 1 FROM playback_demands WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
+                raise Deferred('前台播放正在申请槽位，后台请求稍后继续',retry_after=10)
             if scope!='link' and c.execute('SELECT 1 FROM account_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
                 raise Deferred('播放直链正在排队，后台扫描与传输稍后继续',retry_after=10)
             wait=max(0,float(flags['delay']))
@@ -130,7 +132,9 @@ def _account_slot(row, scope='api'):
                 if active >= limit:
                     raise Deferred('账号并发已满', retry_after=20)
                 c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,%s,now()+interval '3 minutes')", (lease, row['id'], scope))
-                c.execute("UPDATE connectors SET next_allowed=now()+%s*interval '1 second' WHERE id=%s", (max(1, int(cfg.get('interval_seconds', 5))), row['id']))
+                local=row.get('kind') in ('emby','qbittorrent') and cfg.get('allow_private') and urlsplit(cfg.get('url','')).hostname in ('emby','emby-cloud-emby-1','downloader','jianwei-media-downloader-1','127.0.0.1','localhost')
+                spacing=.05 if local else max(1,int(cfg.get('interval_seconds',5)))
+                c.execute("UPDATE connectors SET next_allowed=now()+%s*interval '1 second' WHERE id=%s", (spacing,row['id']))
                 break
         time.sleep(wait+0.05)
     else:

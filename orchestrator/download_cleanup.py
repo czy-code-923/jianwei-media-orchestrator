@@ -11,7 +11,10 @@ def one_file(job,entry):
     if not source or not Path(source).exists():return 'absent'
     # PT payloads stay separate from upload staging. Turning seeding off does
     # not implicitly waive tracker rules or the retain-seeding policy.
-    if job['context'].get('seeding') or job['policy'].get('retain_seeding',True):return 'retained_seeding_source'
+    if job['context'].get('seeding'):
+        from .seed_sources import effective
+        return 'retained_seeding_source' if any(effective(job).values()) else 'pending_torrent_cleanup'
+    if job['policy'].get('retain_seeding',True):return 'retained_seeding_source'
     path=local_path(source,[config.ROOT/'downloads'])
     owned=config.ROOT/'downloads'/str(job['id'])
     if not path.is_relative_to(owned):return 'retained_external_source'

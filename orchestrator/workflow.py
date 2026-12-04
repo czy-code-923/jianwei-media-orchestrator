@@ -102,6 +102,8 @@ def heartbeat(job, stop):
             pass  # 租约失效后 transition 会再次验证所有权。
 
 def step(job):
+    with db.tx() as c:
+        if c.execute("SELECT 1 FROM download_deletions WHERE job_id=%s AND state IN ('queued','detached')",(job['id'],)).fetchone():raise Deferred('本地源处理正在执行，任务等待安全完成',retry_after=30)
     if job['cancel_requested']:
         stop_owned_download(job)
         with db.tx() as c:
@@ -262,7 +264,8 @@ def step(job):
             if billed and billed['config'].get('download_cost_mode')=='free_only' and pt_accounting.estimate(billed,ctx['candidate'])['factor']:
                 qb.stop(tor['hash'])
                 raise Deferred('免费优惠即将结束或失效，已暂停未完成下载；源文件和保种数据保留，请调整预算后手动继续',retry_after=3600)
-        if float(tor.get('progress',0))>=1 and not (config.DEFAULT_POLICY | db.setting('policy',{})).get('seed_enabled',True) and tor.get('state') not in ('stoppedUP','pausedUP'):
+        from .seed_sources import effective
+        if float(tor.get('progress',0))>=1 and not effective(job)['seed_enabled'] and tor.get('state') not in ('stoppedUP','pausedUP'):
             qb.stop(tor['hash'])
         if tor.get('state') in ('error','missingFiles'):
             raise UpstreamError('下载器报告文件丢失或磁盘错误')
@@ -445,20 +448,18 @@ def select_files(files,identity,expected,quality):
     return list(picked.values())
 
 def stop_seeding_if_disabled():
-    if (config.DEFAULT_POLICY | db.setting('policy',{})).get('seed_enabled',True):
-        return
+    from .seed_sources import effective,job_for
     for row in db.connectors('qbittorrent'):
         qb=adapter(row)
-        items=qb.api('GET','torrents/info',params={'filter':'completed'}).json()
-        for item in items:
-            tags={x.strip() for x in item.get('tags','').split(',')}
-            if not any(x.startswith('jw-') for x in tags) or item.get('state') in ('stoppedUP','pausedUP'):
-                continue
-            with db.tx() as c:
-                manual=c.execute("SELECT 1 FROM jobs WHERE 'jw-'||id::text=ANY(%s) AND policy->>'manual_seed'='true' LIMIT 1",(list(tags),)).fetchone()
-            if manual:continue
+        for item in qb.api('GET','torrents/info',params={'filter':'completed'}).json():
+            if item.get('state') in ('stoppedUP','pausedUP'):continue
+            if not any(t.strip().startswith('jw-') for t in str(item.get('tags','')).split(',')):continue
+            try:job=job_for(item)
+            except Exception:job=None
+            if effective(job)['seed_enabled'] if job else (config.DEFAULT_POLICY|db.setting('policy',{}))['seed_enabled']:continue
             qb.stop(item['hash'])
-            db.audit('seeding','已按后台开关停止本系统已完成任务的保种；文件保留',row['id'])
+            db.audit('seeding','已按全局及单种子策略停止保种，是否清理由独立保留源策略决定',row['id'])
+
 
 def stop_owned_download(job):
     if not job['context'].get('candidate'):return

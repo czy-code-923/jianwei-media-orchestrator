@@ -78,7 +78,9 @@ class Attach(BaseModel):
     identity:dict=Field(default_factory=dict)
 
 class GatewaySettings(BaseModel):
-    background_reserved_slots:int=Field(default=1,ge=1,le=100)
+    background_reserved_slots:int=Field(default=1,ge=0,le=100)
+    playback_limit:int|None=Field(default=None,ge=1,le=100)
+    background_limit:int|None=Field(default=None,ge=1,le=100)
     delivery_mode:str|None=Field(default=None,pattern='^(direct|proxy|auto|off)$')
     stream_proxy_enabled:bool|None=None
     max_concurrent:int=Field(default=2,ge=1,le=100)
@@ -86,7 +88,7 @@ class GatewaySettings(BaseModel):
     window_seconds:int=Field(default=60,ge=10,le=3600)
     max_starts:int=Field(default=10,ge=1,le=1000)
     weight:float=Field(default=1,ge=.1,le=100)
-    link_ttl:int=Field(default=30,ge=5,le=90)
+    link_ttl:int=Field(default=60,ge=5,le=90)
     interval_seconds:int|None=Field(default=None,ge=1,le=3600)
     concurrency:int|None=Field(default=None,ge=1,le=8)
 
@@ -398,6 +400,8 @@ def install(app,admin):
     @app.put('/api/gateway/accounts/{cid}',dependencies=[Depends(admin)])
     def gateway_account(cid:uuid.UUID,body:GatewaySettings):
         if body.reserved_slots>=body.max_concurrent:raise HTTPException(400,'预留槽位必须小于总播放槽位')
+        total=body.max_concurrent-body.reserved_slots
+        if total<1 or body.playback_limit is not None and body.playback_limit>total or body.background_limit is not None and body.background_limit>total:raise HTTPException(400,'可用总槽位至少1，播放/后台各自上限不能超过可用总槽位')
         with db.tx() as c:current=c.execute("SELECT * FROM connectors WHERE id=%s AND kind='openlist'",(cid,)).fetchone()
         if not current:raise HTTPException(404,'网盘账号不存在')
         from .tv_playback import only_proxy
@@ -410,6 +414,7 @@ def install(app,admin):
             try:proxy_result=cloud.sync_stream_proxy(cid,body.stream_proxy_enabled)
             except Exception:raise HTTPException(409,'未能同步挂载的原生代理能力，账号开关未保存；请检查授权和挂载') from None
         cfg={'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'background_reserved_slots':body.background_reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
+        cfg|={'playback_limit':body.playback_limit or min(total,int(current['config'].get('playback_limit',total))),'background_limit':body.background_limit or min(total,int(current['config'].get('background_limit',1)))}
         for key in ('interval_seconds','concurrency'):
             if getattr(body,key) is not None:cfg[key]=getattr(body,key)
         if body.stream_proxy_enabled is not None:cfg['stream_proxy_enabled']=body.stream_proxy_enabled

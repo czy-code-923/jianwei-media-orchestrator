@@ -274,6 +274,7 @@ def cancel(jid:uuid.UUID):
 def retry(jid:uuid.UUID):
     with db.tx() as c:
         job=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(jid,)).fetchone()
+        if c.execute("SELECT 1 FROM download_deletions WHERE job_id=%s AND state IN ('queued','detached')",(jid,)).fetchone():raise HTTPException(409,'本地源处理正在执行，请等待完成后重试任务')
         linked=c.execute('SELECT 1 FROM requests WHERE job_id=%s',(jid,)).fetchone()
         if not job or job['state'] not in ('blocked','failed') or (job['state']=='failed' and linked):
             raise HTTPException(409,'待配置与独立失败任务可恢复；已失败求片请在用户管理系统审核重试')
@@ -497,11 +498,12 @@ def settings_save(body:Settings):
             raise HTTPException(400,'轮询或配额超出范围')
         db.save_setting('system',db.system() | body.system)
     if body.policy is not None:
-        policy=config.DEFAULT_POLICY | body.policy
+        policy=config.DEFAULT_POLICY | db.setting('policy',{}) | body.policy
         if policy['mode'] not in ('local','cloud_direct','upload_then_delete'):
             raise HTTPException(400,'未知存储策略')
-        if not isinstance(policy.get('seed_enabled'),bool):
-            raise HTTPException(400,'保种开关必须为布尔值')
+        if not all(isinstance(policy.get(k),bool) for k in ['seed_enabled','retain_seeding','delete_after_upload']):
+            raise HTTPException(400,'保种、保留源与清理开关必须为布尔值')
+        if policy['mode']=='upload_then_delete':policy['delete_after_upload']=True
         if not 1<=float(policy['max_size_gb'])<=10000 or not 5<=float(policy['min_free_gb'])<=100000:
             raise HTTPException(400,'容量设置超出范围')
         if not 1<=int(policy.get('max_active',1))<=4 or not 1<=float(policy.get('local_max_file_gb',100))<=10000:

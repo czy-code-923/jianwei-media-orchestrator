@@ -54,11 +54,8 @@ def download_slot(row):
     with db.tx() as c:
         live=c.execute('SELECT config,enabled FROM connectors WHERE id=%s FOR UPDATE',(row['id'],)).fetchone()
         if not live or not live['enabled']:raise Deferred('源账号已停用，保留副本断点',retry_after=300)
-        cfg=live['config'];capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
-        keep=max(1,int(cfg.get('background_reserved_slots',1)))
-        playing=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['id'],)).fetchone()['n']
-        copying=c.execute("SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()",(row['id'],)).fetchone()['n']
-        if playing+copying>=capacity-keep:raise Deferred('保留前台观看槽位，后台跨盘下载等待；单槽位账号不并行拉取',retry_after=120)
+        from . import play_capacity
+        if not play_capacity.background_allowed(live['config'],play_capacity.usage(c,row['id'])):raise Deferred('播放优先，后台下载等待共享槽位；断点已保留',retry_after=15)
         c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'download',now()+interval '3 minutes')",(lease,row['id']))
     def pulse():
         while not stop.wait(25):
@@ -67,9 +64,8 @@ def download_slot(row):
     def check():
         with db.tx() as c:
             live=c.execute('SELECT config,enabled FROM connectors WHERE id=%s',(row['id'],)).fetchone()
-            count=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS n",(row['id'],row['id'])).fetchone()['n']
-        cfg=live['config'] if live else {};capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
-        if not live or not live['enabled'] or count>capacity-max(1,int(cfg.get('background_reserved_slots',1))):raise Deferred('前台播放优先或槽位已调整，后台下载暂停并保留断点',retry_after=120)
+            allowed=live and live['enabled'] and play_capacity.background_allowed(live['config'],play_capacity.usage(c,row['id']),own=True)
+        if not allowed:raise Deferred('前台请求或限额变更，后台已让出共享槽位并保留断点',retry_after=15)
     try:yield check
     finally:
         stop.set();thread.join(timeout=1)
@@ -89,7 +85,7 @@ def download(source,row,path,limit,check=None):
     target=OpenList(row).link(source['path'],ua)
     for redirect in range(4):
         endpoint(target)
-        with httpx.Client(timeout=45,trust_env=False,follow_redirects=False) as client:
+        with httpx.Client(timeout=httpx.Timeout(45,read=3),trust_env=False,follow_redirects=False) as client:
             with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes='+str(offset)+'-'}) as response:
                 if response.status_code in (301,302,303,307,308):
                     target=urljoin(target,response.headers.get('location',''));continue
@@ -101,7 +97,7 @@ def download(source,row,path,limit,check=None):
                 started=time.monotonic();written=0;last_check=started
                 with path.open('ab' if offset else 'wb') as f:
                     for chunk in response.iter_bytes(chunk_size=65536):
-                        if check and time.monotonic()-last_check>=5:check();last_check=time.monotonic()
+                        if check and time.monotonic()-last_check>=.5:check();last_check=time.monotonic()
                         if time.monotonic()-started>900:raise Deferred('单轮跨盘传输达到15分钟，保存断点后继续调度其他任务',retry_after=60)
                         if offset+written+len(chunk)>expected:raise UpstreamError('副本下载超出原文件大小',permanent=True)
                         f.write(chunk);written+=len(chunk)

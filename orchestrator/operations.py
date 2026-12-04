@@ -39,6 +39,11 @@ class Resolve(BaseModel):
 
 class Confirm(BaseModel):confirm:bool=False
 
+class TorrentAction(Confirm):
+    confirm_name:str=Field(default='',max_length=500)
+    seed_enabled:bool|None=None
+    retain_source:bool|None=None
+
 class Relocate(BaseModel):
     path:str=Field(min_length=1,max_length=2048)
     confirm_same_version:bool=False
@@ -91,31 +96,54 @@ def install(app,admin):
 
     @app.get('/api/downloads',dependencies=[Depends(admin)])
     def downloads():
+        from . import seed_sources
         items=[];prefs=[]
         for row in db.connectors('qbittorrent'):
             qb=adapter(row)
             for torrent in qb.api('GET','torrents/info').json():
                 owned=any(t.startswith('jw-') for t in str(torrent.get('tags','')).split(', '))
-                items.append({k:torrent.get(k) for k in ['hash','name','state','size','progress','ratio','seeding_time','dlspeed','upspeed','save_path','tags']}|{'connector_id':str(row['id']),'owned':owned})
+                try:job=seed_sources.job_for(torrent) if owned else None
+                except HTTPException:job=None
+                items.append({k:torrent.get(k) for k in ['hash','name','state','size','progress','ratio','seeding_time','dlspeed','upspeed','save_path','tags']}|{'connector_id':str(row['id']),'owned':owned,'job_id':str(job['id']) if job else None,'job_state':job['state'] if job else None,'source_policy':seed_sources.effective(job) if job else None,'seed_override':job['policy'].get('seed_override') if job else None,'retain_override':job['policy'].get('retain_source_override') if job else None})
             p=qb.api('GET','app/preferences').json();prefs.append({'id':str(row['id']),'dht':p.get('dht'),'pex':p.get('pex'),'lsd':p.get('lsd'),'max_ratio':p.get('max_ratio'),'max_seeding_time':p.get('max_seeding_time')})
-        return {'items':items,'preferences':prefs,'seed_enabled':db.setting('policy',{}).get('seed_enabled',True)}
+        with db.tx() as c:cleanups=c.execute('SELECT id,name,mode,state,error,updated_at FROM download_deletions ORDER BY updated_at DESC LIMIT 20').fetchall()
+        return {'items':items,'preferences':prefs,'seed_enabled':db.setting('policy',{}).get('seed_enabled',True),'retain_source':db.setting('policy',{}).get('retain_seeding',True),'cleanups':cleanups}
 
     @app.post('/api/downloads/{cid}/{torrent_hash}/{action}',dependencies=[Depends(admin)])
-    def torrent_action(cid:uuid.UUID,torrent_hash:str,action:str,body:Confirm):
+    def torrent_action(cid:uuid.UUID,torrent_hash:str,action:str,body:TorrentAction):
+        from . import seed_sources
         import re
         if not re.fullmatch(r'[a-fA-F0-9]{40,64}',torrent_hash):raise HTTPException(400,'无效种子编号')
         row=next((r for r in db.connectors('qbittorrent') if r['id']==cid),None)
         if not row:raise HTTPException(404,'下载器不存在')
         qb=adapter(row);items=qb.api('GET','torrents/info',params={'hashes':torrent_hash}).json()
         if not items or not any(t.startswith('jw-') for t in str(items[0].get('tags','')).split(', ')):raise HTTPException(403,'只管理媒体管家创建的任务')
-        if action=='stop':qb.stop(torrent_hash)
+        if action in ('start','stop','policy'):
+            jid=seed_sources.identity(items[0])
+            with db.tx() as c:
+                c.execute('SELECT id FROM jobs WHERE id=%s FOR UPDATE',(jid,))
+                seed_sources.no_pending(c,jid)
+        if action=='policy':
+            seed_sources.set_policy(items[0],body.seed_enabled,body.retain_source)
+            if body.seed_enabled is True and float(items[0].get('progress',0))>=1:qb.start(torrent_hash)
+            elif body.seed_enabled is False:qb.stop(torrent_hash)
+            return {'ok':True,'message':'单种子策略已保存，空值继承全局'}
+        if action=='stop':
+            qb.stop(torrent_hash)
+            job=seed_sources.job_for(items[0])
+            if job:seed_sources.set_policy(items[0],False,job['policy'].get('retain_source_override'))
         elif action=='start':
-            qb.start(torrent_hash)
             tags=[t.strip() for t in items[0]['tags'].split(',')]
-            with db.tx() as c:c.execute("UPDATE jobs SET policy=policy||'{\"manual_seed\":true}'::jsonb WHERE 'jw-'||id::text=ANY(%s)",(tags,))
-        elif action=='delete':
+            with db.tx() as c:
+                c.execute('SELECT id FROM jobs WHERE id=%s FOR UPDATE',(jid,))
+                seed_sources.no_pending(c,jid)
+                c.execute("UPDATE jobs SET policy=policy||'{\"manual_seed\":true,\"seed_override\":true}'::jsonb WHERE 'jw-'||id::text=ANY(%s)",(tags,))
+            qb.start(torrent_hash)
+        elif action in ('delete','delete-all','cleanup'):
             if not body.confirm:raise HTTPException(400,'请确认只删除种子任务，保留下载文件')
-            qb.api('POST','torrents/delete',data={'hashes':torrent_hash,'deleteFiles':'false'})
+            if action=='delete-all' and body.confirm_name!=items[0]['name']:raise HTTPException(400,'请输入完整种子名称确认全删本地源')
+            task=seed_sources.request(row,items[0],{'delete':'keep','delete-all':'all','cleanup':'auto'}[action],force=action=='cleanup')
+            return {'ok':True,'id':task,'message':'已提交安全处理，可在下载器与保种的清理记录查看结果' if task else '当前保种、保留源或存储策略不允许自动清理'}
         else:raise HTTPException(400,'未知操作')
         db.audit('downloader','下载器操作：'+action+'；未删除媒体文件',torrent_hash)
         return {'ok':True}
@@ -126,6 +154,18 @@ def install(app,admin):
             adapter(row).api('POST','app/setPreferences',data={'json':json.dumps({'dht':False,'pex':False,'lsd':False,'max_ratio_enabled':False,'max_seeding_time_enabled':False})})
         db.audit('downloader','已关闭 DHT/PeX/LSD；不自动删种，不擅自宣称满足每个 PT 的保种要求')
         return {'ok':True}
+
+    @app.post('/api/download-cleanup/{tid}/retry',dependencies=[Depends(admin)])
+    def retry_source_cleanup(tid:uuid.UUID,body:Confirm):
+        if not body.confirm:raise HTTPException(400,'请确认按原清理凭证重试；不扩大删除范围')
+        with db.tx() as c:
+            old=c.execute('SELECT * FROM download_deletions WHERE id=%s',(tid,)).fetchone()
+            if not old:raise HTTPException(404,'处理记录不存在')
+            job=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(old['job_id'],)).fetchone()
+            if job and job['state'] not in seed_sources.TERMINAL:raise HTTPException(409,'任务仍在执行，保留下载源')
+            if old['mode']=='auto' and (not job or any(seed_sources.effective(job).values())):raise HTTPException(409,'当前策略要求保种或保留源，不允许自动清理')
+            if not c.execute("UPDATE download_deletions SET state='queued',error='',lease_until=NULL,updated_at=now() WHERE id=%s AND state='failed' RETURNING id",(tid,)).fetchone():raise HTTPException(409,'仅失败记录可重试，执行中请等待')
+        return {'ok':True,'message':'已保留原文件凭证并预约重试'}
 
     @app.get('/api/jobs/{jid}/attention',dependencies=[Depends(admin)])
     def attention(jid:uuid.UUID):

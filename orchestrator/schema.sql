@@ -79,6 +79,9 @@ CREATE INDEX IF NOT EXISTS audit_time ON audit(created_at DESC);
 CREATE TABLE IF NOT EXISTS sessions(token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS rate_limits(key text PRIMARY KEY, count integer NOT NULL, reset_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS operation_leases(key text PRIMARY KEY, owner text NOT NULL, expires_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS playback_demands(id uuid PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,expires_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS playback_demand_account ON playback_demands(connector_id,expires_at);
+CREATE TABLE IF NOT EXISTS download_deletions(id uuid PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id),torrent_hash text NOT NULL,owner text NOT NULL DEFAULT '',job_id uuid NOT NULL,mode text NOT NULL,name text NOT NULL,state text NOT NULL DEFAULT 'queued',proof jsonb NOT NULL DEFAULT '{}',error text NOT NULL DEFAULT '',lease_until timestamptz,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),UNIQUE(connector_id,torrent_hash));
 INSERT INTO schema_version(version) VALUES(1) ON CONFLICT DO NOTHING;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS archived_at timestamptz;
 CREATE TABLE IF NOT EXISTS playback_leases(

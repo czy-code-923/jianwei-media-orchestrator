@@ -23,6 +23,7 @@ def require_permission(resource):
         if not c.execute('SELECT 1 FROM operation_leases WHERE key=%s AND expires_at>now()',(scope,)).fetchone():raise HTTPException(429,'自动回源探测已阻止，请通过媒体管家执行受控资料探测',headers={'Retry-After':'30'})
         row=c.execute('SELECT config,enabled FROM connectors WHERE id=%s FOR UPDATE',(cid,)).fetchone()
         if not row or not row['enabled']:raise HTTPException(503,'探测账号不可用')
+        if c.execute('SELECT 1 FROM playback_demands WHERE connector_id=%s AND expires_at>now()',(cid,)).fetchone():raise HTTPException(429,'前台请求优先，资料探测稍后重试',headers={'Retry-After':'10'})
         if c.execute('SELECT 1 FROM account_leases WHERE connector_id=%s AND scope=%s AND expires_at>now()',(cid,scope)).fetchone():return
         cfg=row['config'];capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
         used=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS n",(cid,cid)).fetchone()['n']

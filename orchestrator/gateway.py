@@ -16,6 +16,7 @@ from . import config, db
 from .adapters import OpenList, UpstreamError, Deferred,DirectFileDenied
 from .security import digest, endpoint, seal, unseal
 from . import stream_proxy,drive_capabilities
+from .network_pool import range_client
 
 def shared_secret():
     return unseal(db.setting('gateway_secret','')).get('token','')
@@ -35,8 +36,9 @@ class Resolve(BaseModel):
     viewer: str=Field(default='',max_length=64,pattern=r'^[a-f0-9]*$')
     media_source_id:str=Field(default='',max_length=100,pattern=r'^[A-Za-z0-9_-]*$')
 
-def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
+def _reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
     """同账号事务串行分配；API 并发和实际播放槽位分别计算。"""
+    from . import play_capacity
     with db.tx() as c:
         account=c.execute('SELECT config,enabled,circuit_until FROM connectors WHERE id=%s FOR UPDATE',(connector,)).fetchone()
         # choose() may hold a snapshot taken just before an administrator starts
@@ -57,12 +59,29 @@ def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
         c.execute("DELETE FROM playback_leases WHERE connector_id=%s AND viewer=%s AND item_id<>%s AND state='reserved'",(connector,viewer,item_id))
         active=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS n",(connector,connector)).fetchone()['n']
         starts=c.execute("SELECT count(*) AS n FROM playback_starts WHERE connector_id=%s AND created_at>now()-%s*interval '1 second'",(connector,int(cfg.get('play_window_seconds',60)))).fetchone()['n']
-        capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
-        if active>=capacity or starts>=int(cfg.get('play_max_starts',10)):
+        capacity,play_limit,_=play_capacity.limits(cfg)
+        used=play_capacity.usage(c,connector)
+        if starts>=int(cfg.get('play_max_starts',30)) or used['playing']>=play_limit:return False
+        if active>=capacity:
+            if used['background'] and used['playing']<capacity:
+                play_capacity.demand(c,connector,viewer,item_id)
+                return None
             return False
+        play_capacity.clear(c,connector,viewer,item_id)
         c.execute("INSERT INTO playback_leases(viewer,item_id,connector_id,media_source_id,expires_at) VALUES(%s,%s,%s,%s,now()+interval '90 seconds') ON CONFLICT(viewer,item_id) DO UPDATE SET connector_id=excluded.connector_id,media_source_id=excluded.media_source_id,state='reserved',created_at=now(),updated_at=now(),expires_at=excluded.expires_at",(viewer,item_id,connector,media_source_id))
         c.execute('INSERT INTO playback_starts(connector_id,item_id) VALUES(%s,%s)',(connector,item_id))
         return True
+
+def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
+    # A background reader must close before its capacity is handed to playback.
+    # Never delete its lease speculatively or overbook a single-channel account.
+    deadline=time.monotonic()+1.8
+    while True:
+        result=_reserve(connector,item_id,viewer,media_source_id,resource_id)
+        if result is not None:return result
+        if time.monotonic()>=deadline:return False
+        time.sleep(.15)
+
 
 def release(connector,item_id,viewer):
     with db.tx() as c:
@@ -72,8 +91,9 @@ def release(connector,item_id,viewer):
 
 def verified_direct_url(target,ua):
     """Resolve a bounded CDN chain without sending account credentials."""
-    with httpx.Client(timeout=12,follow_redirects=False,trust_env=False) as client:
+    with range_client() as client:
         for _ in range(4):
+            if hasattr(client,'cookies'):client.cookies.clear()
             if urlsplit(target).scheme!='https':raise UpstreamError('直链跳转不是HTTPS')
             endpoint(target)
             with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes=0-0','Accept-Encoding':'identity'}) as response:
@@ -83,8 +103,14 @@ def verified_direct_url(target,ua):
                 if response.status_code in (401,403):raise DirectFileDenied(response.status_code)
                 if response.status_code not in (200,206):raise UpstreamError('候选直链探测失败',response.status_code,120)
                 kind=response.headers.get('content-type','').lower()
-                if any(t in kind for t in ('text/html','application/json','mpegurl')) or not next(response.iter_bytes(chunk_size=1),b''):
+                stream=response.iter_bytes(chunk_size=1)
+                first=next(stream,b'')
+                if any(t in kind for t in ('text/html','application/json','mpegurl')) or not first:
                     raise UpstreamError('候选链接不是有效的原文件字节流')
+                # Complete an honest one-byte Range response so its TCP/TLS
+                # connection can be reused. Never drain a server's full video.
+                if response.status_code==206 and response.headers.get('content-length')=='1':
+                    if next(stream,b''):raise UpstreamError('上游单字节范围响应长度不符')
                 return target
     raise UpstreamError('网盘直链跳转次数超过限制')
 
@@ -117,7 +143,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
     capacity=False;denied=False
     viewer=viewer or digest(ip+'\0'+ua)
     for _,r,mode in candidates:
-        if method=='HEAD' and mode=='redirect' and r['config'].get('head_compat') and r['size']>0:
+        if method=='HEAD' and mode=='redirect' and r['size']>0:
             return {'mode':'metadata','size':r['size'],'content_type':mimetypes.guess_type(r['path'])[0] or 'application/octet-stream'}
         if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id'],r['id']):
             capacity=True
@@ -129,50 +155,44 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
             if mode=='redirect':return {'mode':'redirect','url':value['url'],'ttl':30}
             ticket=value|{'mode':'proxy','expires':int(time.time())+180,'viewer':viewer,'ua':ua,'ip':ip,'resource':str(r['id']),'connector':str(r['connector_id']),'mapping_version':r['mapping_version'],'item':item_id,'system_probe':not enforce}
             return {'mode':'proxy','ticket':seal(ticket),'ttl':30}
-        with db.tx() as c:
-            # 数据库事务锁实现跨工作进程 singleflight；缓存前始终由旧后台鉴权。
-            c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,1))',(key,))
-            cached=c.execute('SELECT ciphertext FROM link_cache WHERE cache_key=%s AND expires_at>now()',(key,)).fetchone()
-            if cached:
-                cached_value=unseal(cached['ciphertext'])
-                if cached_value.get('direct_denied'):
-                    denied=True
-                    if enforce:release(r['connector_id'],item_id,viewer)
-                    continue
-                return result(cached_value)
-            connector={'id':r['connector_id'],'kind':'openlist','config':r['config'],'secret':r['secret']}
+        from . import link_flight
+        connector={'id':r['connector_id'],'kind':'openlist','config':r['config'],'secret':r['secret']}
+        def build():
+            if mode=='proxy':return OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
             try:
-                if mode=='proxy':value=OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
-                else:
-                    target=OpenList(connector).link(r['path'],ua,priority=enforce)
-                    value={'url':verified_direct_url(target,ua)}
-                ttl=min(90,max(5,int(r['config'].get('link_ttl',30))))
-                c.execute("INSERT INTO link_cache(cache_key,connector_id,ciphertext,expires_at,mapping_version) VALUES(%s,%s,%s,now()+%s*interval '1 second',%s) ON CONFLICT(cache_key) DO UPDATE SET ciphertext=excluded.ciphertext,expires_at=excluded.expires_at,mapping_version=excluded.mapping_version",(key,r['connector_id'],seal(value),ttl,r['mapping_version']))
-                c.execute('UPDATE resources SET verified_at=now() WHERE id=%s',(r['id'],))
-                db.audit('resolve','已签发播放引用；实际播放以 Emby 事件为准',r['id'],{'account':str(r['connector_id']),'mode':mode},conn=c)
-                return result(value)
-            except Exception as e:
-                auto_fallback=mode=='redirect' and delivery and drive_capabilities.mode(r['config'])=='auto' and r['config'].get('stream_proxy_enabled') and not isinstance(e,Deferred) and getattr(e,'status',0) not in (401,403,429)
-                if enforce and not auto_fallback:
-                    release(r['connector_id'],item_id,viewer)
-                if isinstance(e,Deferred):
-                    capacity=True
-                    continue
-                if isinstance(e,DirectFileDenied):
-                    denied=True
-                    c.execute("INSERT INTO link_cache(cache_key,connector_id,ciphertext,expires_at,mapping_version) VALUES(%s,%s,%s,now()+interval '60 seconds',%s) ON CONFLICT(cache_key) DO UPDATE SET ciphertext=excluded.ciphertext,expires_at=excluded.expires_at",(key,r['connector_id'],seal({'direct_denied':True}),r['mapping_version']))
-                    db.audit('gateway_file_denied',e.safe_message+'；仅此资源与客户端缓存短暂退避，继续选择等价副本',r['id'],conn=c)
-                    continue
+                target=OpenList(connector).link(r['path'],ua,priority=enforce)
+                return {'url':verified_direct_url(target,ua)}
+            except DirectFileDenied:return {'direct_denied':True}
+        try:
+            ttl=min(90,max(5,int(r['config'].get('link_ttl',60))))
+            value,hit=link_flight.get(key,r['connector_id'],r['mapping_version'],ttl,build)
+            if value.get('direct_denied'):
+                denied=True
+                if enforce:release(r['connector_id'],item_id,viewer)
+                if not hit:db.audit('gateway_file_denied','网盘拒绝此原文件；仅对当前资源和客户端短暂退避',r['id'])
+                continue
+            if not hit:
+                with db.tx() as c:
+                    c.execute('UPDATE resources SET verified_at=now() WHERE id=%s',(r['id'],))
+                    db.audit('resolve','已签发播放引用；实际播放以 Emby 事件为准',r['id'],{'account':str(r['connector_id']),'mode':mode},conn=c)
+            return result(value)
+        except Exception as e:
+            auto_fallback=mode=='redirect' and delivery and drive_capabilities.mode(r['config'])=='auto' and r['config'].get('stream_proxy_enabled') and not isinstance(e,Deferred) and getattr(e,'status',0) not in (401,403,429)
+            if enforce and not auto_fallback and not getattr(e,'shared_wait',False):release(r['connector_id'],item_id,viewer)
+            if isinstance(e,Deferred):
+                capacity=True
+                continue
+            with db.tx() as c:
                 if auto_fallback:
                     c.execute('UPDATE connectors SET health=health||%s WHERE id=%s',(Jsonb({'direct_backoff_until':int(time.time())+120}),r['connector_id']))
-                    db.audit('gateway_proxy_fallback','该账号直链暂不可用，按已开启策略尝试VPS代理；不发送网盘授权头到客户端',r['id'],conn=c)
-                    continue
-                c.execute("UPDATE connectors SET failures=failures+1,circuit_until=now()+interval '120 seconds' WHERE id=%s",(r['connector_id'],))
-                c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
-                db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],conn=c)
+                    db.audit('gateway_proxy_fallback','直链暂不可用，按已开启策略尝试VPS代理',r['id'],conn=c)
+                else:
+                    c.execute("UPDATE connectors SET failures=failures+1,circuit_until=now()+interval '120 seconds' WHERE id=%s",(r['connector_id'],))
+                    c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
+                    db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],conn=c)
     if denied:raise HTTPException(424,'网盘拒绝此文件的原文件直链权限，请检查会员、授权或切换已验证副本；未使用VPS视频代理')
     if capacity:
-        raise HTTPException(429,'健康账号的播放槽位已满，请稍后重试',headers={'Retry-After':'10'})
+        raise HTTPException(429,'共享槽位繁忙，后台已收到让出请求，请重试或选择健康副本',headers={'Retry-After':'2'})
     if rows and not candidates:
         raise HTTPException(409,'当前没有可用302副本；全局仅302策略已关闭VPS视频代理' if redirect_only else '当前副本没有已验证302能力，且未开启流式代理；请配置代理或使用兼容副本/本地留存')
     raise HTTPException(404,'没有已验证可用于 302 的健康副本')

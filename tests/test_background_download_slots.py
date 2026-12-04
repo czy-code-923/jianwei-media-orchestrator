@@ -19,13 +19,13 @@ def test_background_copy_leaves_a_foreground_slot_and_shares_total_capacity():
 
 def test_single_slot_and_dynamic_reduction_pause_background_without_losing_playback():
     cid=source('openlist',play_max_concurrent=1)
-    with pytest.raises(Deferred):
-        with replicas.download_slot(row(cid)):pass
+    with replicas.download_slot(row(cid)) as check:check()
     assert gateway.reserve(cid,'movie','a'*64)
     gateway.release(cid,'movie','a'*64)
     with db.tx() as c:c.execute('UPDATE connectors SET config=config||%s WHERE id=%s',(Jsonb({'play_max_concurrent':3}),cid))
     with replicas.download_slot(row(cid)) as check:
         check()
+        assert gateway.reserve(cid,'active','c'*64)
         with db.tx() as c:c.execute('UPDATE connectors SET config=config||%s WHERE id=%s',(Jsonb({'play_max_concurrent':1}),cid))
         with pytest.raises(Deferred):check()
 

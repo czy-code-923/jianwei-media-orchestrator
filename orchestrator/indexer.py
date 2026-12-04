@@ -127,6 +127,7 @@ def main():
     last_maintenance=0
     last_hot=0
     executor=ThreadPoolExecutor(max_workers=4,thread_name_prefix='media-task')
+    cleanup_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='source-cleanup')
     running={}
     def background(name,fn):
         future=running.get(name)
@@ -134,7 +135,7 @@ def main():
         if future:
             try:future.result()
             except Exception as e:db.audit('background_error',redacted_error(e))
-        running[name]=executor.submit(fn)
+        running[name]=(cleanup_executor if name=='download-source-cleanup' else executor).submit(fn)
     while True:
         try:
             if time.time()-last_pull>=max(30,db.system()['poll_seconds']):
@@ -158,6 +159,8 @@ def main():
                 background('library-folders',libraries.sync_one)
             from . import resource_delete
             background('resource-delete',resource_delete.one)
+            from . import seed_sources
+            background('download-source-cleanup',seed_sources.one)
             from . import mappings
             background('mapping-check',mappings.one)
             from . import recognition

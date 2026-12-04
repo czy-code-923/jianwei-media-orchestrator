@@ -88,7 +88,7 @@ class GatewaySettings(BaseModel):
     window_seconds:int=Field(default=60,ge=10,le=3600)
     max_starts:int=Field(default=10,ge=1,le=1000)
     weight:float=Field(default=1,ge=.1,le=100)
-    link_ttl:int=Field(default=60,ge=5,le=90)
+    link_ttl:int=Field(default=180,ge=5,le=600)
     interval_seconds:int|None=Field(default=None,ge=1,le=3600)
     concurrency:int|None=Field(default=None,ge=1,le=8)
 

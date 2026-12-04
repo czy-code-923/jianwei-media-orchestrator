@@ -25,9 +25,9 @@ def exact(values,parsed,source):
         if hit and (not parsed.get('year') or date.startswith(str(parsed['year']))):matches.append(value)
     return matches
 
-def match(parsed):
+def match(parsed,source=''):
     available={x['id']:x for x in catalog.available()};errors=[]
-    for source in order():
+    for source in ([source] if source else order()):
         if not available[source]['configured'] or not supports(parsed['media_type'],source):continue
         try:
             found=exact(catalog.search(parsed['title'],parsed['media_type'],source)['items'],parsed,source)

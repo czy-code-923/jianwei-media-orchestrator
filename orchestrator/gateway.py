@@ -161,10 +161,11 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
             if mode=='proxy':return OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
             try:
                 target=OpenList(connector).link(r['path'],ua,priority=enforce)
-                return {'url':verified_direct_url(target,ua)}
+                from .adapters import VerifiedMediaURL
+                return {'url':str(target) if isinstance(target,VerifiedMediaURL) else verified_direct_url(target,ua)}
             except DirectFileDenied:return {'direct_denied':True}
         try:
-            ttl=min(90,max(5,int(r['config'].get('link_ttl',60))))
+            ttl=min(600,max(5,int(r['config'].get('link_ttl',180))))
             value,hit=link_flight.get(key,r['connector_id'],r['mapping_version'],ttl,build)
             if value.get('direct_denied'):
                 denied=True

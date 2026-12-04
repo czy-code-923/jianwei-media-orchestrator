@@ -4,6 +4,8 @@ from psycopg.types.json import Jsonb
 from . import db,automation
 
 def claim():
+    from .background_budget import busy
+    if busy():return None
     cfg=automation.settings()
     if not cfg['scan_enabled']:return None
     from datetime import datetime

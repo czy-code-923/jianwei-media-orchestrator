@@ -14,10 +14,13 @@ def mark(resource,state,reason,**details):
         c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s AND path=%s AND size=%s AND identity=%s AND retired_at IS NULL',(Jsonb({'recognition':result}),resource['id'],resource['path'],resource['size'],Jsonb(resource['identity'])))
     return result
 
-def identify(resource):
+def identify(resource,options=None):
+    options=options or {}
     if resource['emby_item_id'] and resource['verified_at']:return {'state':'skipped','reason':'已入库，未重复匹配或刮削'}
-    if resource['identity'].get('media_id'):return {'state':'matched','identity':media.normalize_identity(resource['identity']),'reason':'沿用已确认资料'}
+    if resource['identity'].get('media_id') and not options.get('identity'):return {'state':'matched','identity':media.normalize_identity(resource['identity']),'reason':'沿用已确认资料'}
     parsed=naming.parse(resource['path'])
+    if parsed.get('manual_reason') and options.get('identity') and options['identity'].get('season'):
+        parsed=naming.parse('/'+Path(resource['path']).name)
     if parsed.get('manual_reason'):return mark(resource,'manual',parsed['manual_reason'])
     identity={k:parsed[k] for k in ('source','media_id','media_type') if parsed.get(k) is not None}
     identity.setdefault('source','tmdb')
@@ -25,19 +28,26 @@ def identify(resource):
     # A legacy movie folder cannot override an explicit episode in the name.
     if parsed.get('category') and (parsed['media_type']=='movie' or parsed['category'] in {k for k,_,t in libraries.CATALOG if t=='tvshows'}):identity['category']=parsed['category']
     if parsed.get('year'):identity['year']=parsed['year']
+    if options.get('identity'):
+        identity.update(options['identity'])
+        # Episode is always per-file, never stamp an entire batch as episode 1.
+        identity.pop('episode',None)
     if not identity.get('media_id'):
         from . import metadata_policy
-        matched,reason=metadata_policy.match(parsed)
+        matched,reason=metadata_policy.match(parsed,options['source']) if options.get('source') else metadata_policy.match(parsed)
         if not matched:return mark(resource,'manual',reason,parsed=parsed)
         identity.update(matched)
-    meta=media.metadata(identity,parsed['title'])
+    try:meta=media.metadata(identity,parsed['title'])
+    except UpstreamError as error:
+        if error.status!=404 or identity.get('media_type')!='tv' or not identity.get('season'):raise
+        identity.pop('season');meta=media.metadata(identity,parsed['title'])
     aliases={catalog.normalized(x) for x in [meta.get('_title',''),meta.get('title',''),meta.get('name',''),meta.get('original_name',''),meta.get('original_title',''),*meta.get('_aliases',[])] if x}
-    if not parsed.get('media_id') and parsed.get('file_title') and parsed['file_title']!=parsed['title'] and catalog.normalized(parsed['file_title']) not in aliases:
+    if not options.get('identity') and not parsed.get('media_id') and parsed.get('file_title') and parsed['file_title']!=parsed['title'] and catalog.normalized(parsed['file_title']) not in aliases:
         return mark(resource,'manual','文件夹与文件名片名不一致，需人工选择，不自动格式化',parsed=parsed)
     if identity['media_type']=='tv':
         if parsed.get('episode') is None:return mark(resource,'manual','已识别剧名，但单个文件缺少明确集数；请手动指定季集',parsed=parsed)
         if not identity.get('season'):
-            seasons=[s for s in meta.get('_seasons',[]) if int(s.get('season_number',0))>0]
+            seasons=[s for s in meta.get('_seasons',[]) if int(s.get('season_number',0))>0 and any(int(e.get('episode_number',0))==int(parsed['episode']) for e in s.get('episodes',[]))]
             if len(seasons)!=1:return mark(resource,'manual','资料有多个季，原命名未标明季数，需人工指定',parsed=parsed)
             identity['season']=int(seasons[0]['season_number'])
         identity['episode']=int(parsed['episode'])
@@ -131,17 +141,25 @@ class AutoOrganize(BaseModel):
     organize:bool=True
     category:str=Field(default='',max_length=50)
     q:str=Field(default='',max_length=200)
+    source:str=Field(default='',max_length=30)
+    identity:dict=Field(default_factory=dict)
 
 def submit(body):
+    from . import providers
+    if body.source and body.source not in providers.CATALOG:raise HTTPException(400,'不支持的资料源')
+    if body.identity:
+        if not media.valid_identity(body.identity) or body.identity.get('media_type') not in ('tv','movie'):raise HTTPException(400,'批量绑定需有效TMDB/TVDB作品身份')
+        if any(k not in ('source','media_id','media_type','season','category','metadata_links') for k in body.identity):raise HTTPException(400,'批量仅绑定作品与季数；每个文件的集数独立识别')
+    options={'source':body.source,'identity':body.identity}
     with db.tx() as c:
         rows=c.execute("SELECT id FROM resources WHERE retired_at IS NULL AND available AND emby_item_id='' AND (%s OR id=ANY(%s)) AND (%s='' OR coalesce(identity->>'category',labels->>'category')=%s) AND path ILIKE %s ORDER BY updated_at LIMIT 1000",(body.all_pending,body.ids,body.category,body.category,'%'+body.q+'%')).fetchall()
         ids=[str(x['id']) for x in rows]
         if not ids:return {'ok':True,'skipped':True,'message':'没有待识别或待入库资源'}
-        key=digest(json.dumps([sorted(ids),body.organize]))
+        key=digest(json.dumps([sorted(ids),body.organize,options],sort_keys=True))
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,42))',(key,))
         existing=c.execute("SELECT id FROM resource_automation WHERE fingerprint=%s AND state IN ('queued','running')",(key,)).fetchone()
         if existing:return {'ok':True,'id':str(existing['id']),'skipped':True,'message':'相同资源批次已排队'}
-        bid=uuid.uuid4();c.execute('INSERT INTO resource_automation(id,fingerprint,ids,organize) VALUES(%s,%s,%s,%s)',(bid,key,Jsonb(ids),body.organize))
+        bid=uuid.uuid4();c.execute('INSERT INTO resource_automation(id,fingerprint,ids,organize,options) VALUES(%s,%s,%s,%s,%s)',(bid,key,Jsonb(ids),body.organize,Jsonb(options)))
     return {'ok':True,'id':str(bid),'count':len(ids),'message':'已排队自动识别；不确定条目保留手动确认'}
 
 def install(app,admin):
@@ -185,13 +203,14 @@ def one():
         with db.tx() as c:resource=c.execute('SELECT * FROM resources WHERE id=%s AND available AND retired_at IS NULL',(rid,)).fetchone()
         if not resource:result={'state':'skipped','reason':'资源已移除'}
         else:
-            result=identify(resource)
+            options=batch.get('options') or {}
+            result=identify(resource,options) if any(options.values()) else identify(resource)
             if result['state']=='matched' and batch['organize']:
                 queued=queue_resource(rid);result.update(state='merged' if queued.get('merged') else 'skipped' if queued.get('skipped') else 'queued',reason=queued['message'],job_id=queued.get('id'))
         if result['state']=='manual':db.audit('recognition_manual',result['reason'],rid)
         result.update(id=str(rid),path=resource['path'] if resource else '')
         if resource:
-            with db.tx() as c:c.execute("UPDATE resources SET labels=labels||jsonb_build_object('automation_snapshot',jsonb_build_array(path,size,provider_hash,identity,2)) WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s",(rid,resource['path'],resource['size'],resource['provider_hash']))
+            with db.tx() as c:c.execute("UPDATE resources SET labels=labels||jsonb_build_object('automation_snapshot',jsonb_build_array(path,size,provider_hash,identity,3)) WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s",(rid,resource['path'],resource['size'],resource['provider_hash']))
         with db.tx() as c:
             next_cursor=batch['cursor']+1
             c.execute("UPDATE resource_automation SET cursor=%s,results=results||%s,state=%s,lease_until=NULL,attempts=0,last_error='',updated_at=now() WHERE id=%s AND cursor=%s",(next_cursor,Jsonb([result]),'completed' if next_cursor==len(batch['ids']) else 'running',batch['id'],batch['cursor']))

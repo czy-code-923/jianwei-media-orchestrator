@@ -84,9 +84,12 @@ services:
     healthcheck: {test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"], interval: 20s, timeout: 5s, retries: 6}
   worker:
     <<: *app
+    cpus: 0.65
+    cpu_shares: 128
     command: [python, -m, orchestrator.indexer]
   scheduler:
     <<: *app
+    cpu_shares: 2048
     command: [uvicorn, 'orchestrator.gateway:app', --host, 0.0.0.0, --port, '8090', --no-access-log]
     networks:
       default: {}

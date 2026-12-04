@@ -18,7 +18,7 @@ def profile(driver=''):
     kind=next((k for k in PROFILES if k!='generic' and (k in name or k=='aliyun' and 'aliyu' in name)), 'generic')
     label,plays,starts,interval,redirect=PROFILES[kind]
     if 'quarktv' in name or driver.lower()=='uctv':redirect=True
-    return {'provider':kind,'name':label,'play_max_concurrent':plays,'play_reserved_slots':0,'play_window_seconds':60,'play_max_starts':starts,'interval_seconds':interval,'concurrency':1,'transfer_concurrency':1,'link_ttl':60,'playback_limit':plays,'background_limit':1,'weight':1,'redirect_candidate':redirect,'note':'均衡起始建议，非供应商保证；3槽及以下通常不需预留，4槽以上可留1槽。新观看按可用容量比例、权重、健康和延迟分配；健康的现有会话保持原账号。429退避优先，无健康等价副本时稍后重试。'}
+    return {'provider':kind,'name':label,'play_max_concurrent':plays,'play_reserved_slots':0,'play_window_seconds':60,'play_max_starts':starts,'interval_seconds':interval,'concurrency':1,'transfer_concurrency':1,'link_ttl':180,'playback_limit':plays,'background_limit':1,'weight':1,'redirect_candidate':redirect,'note':'均衡起始建议，非供应商保证；3槽及以下通常不需预留，4槽以上可留1槽。新观看按可用容量比例、权重、健康和延迟分配；健康的现有会话保持原账号。429退避优先，无健康等价副本时稍后重试。'}
 
 def defaults(config):
     result=dict(config)

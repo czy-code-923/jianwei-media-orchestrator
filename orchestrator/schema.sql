@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS resource_automation(
  last_error text NOT NULL DEFAULT '',next_run timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,
  created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now());
 ALTER TABLE resource_automation ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE resource_automation ADD COLUMN IF NOT EXISTS options jsonb NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS account_leases(
  id uuid PRIMARY KEY, connector_id uuid NOT NULL REFERENCES connectors(id), scope text NOT NULL,
  expires_at timestamptz NOT NULL DEFAULT now()+interval '90 seconds');

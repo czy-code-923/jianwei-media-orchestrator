@@ -48,3 +48,6 @@ button{line-height:1.25;font-weight:500;min-width:0;max-width:100%}button.primar
 
 .download-row .download-source-policy{display:block;margin-top:6px;color:#72819a}.download-row .actions{max-width:540px;justify-content:flex-start}.download-row small{line-height:1.7}
 @media(max-width:800px){.download-row .actions{width:100%;max-width:none}.download-row .actions button{flex:1 1 calc(33.333% - 10px);min-height:40px}}
+
+/* One scroll surface per editor; keep long batch forms usable on phones. */
+dialog{overflow:hidden}dialog form{max-height:calc(90dvh - 2px);overscroll-behavior:contain}body:has(dialog[open]){overflow:hidden}

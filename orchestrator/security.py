@@ -13,7 +13,12 @@ from cryptography.fernet import Fernet
 from .config import ROOT
 
 class GuardError(ValueError):
-    pass
+    @property
+    def safe_message(self):
+        return str(self) if str(self) in {'必须使用允许目录内的绝对路径','路径包含符号链接','路径不是普通文件','路径超出允许目录','必须是普通文件','网盘路径无效','网盘路径超出账号目录','请填写网盘内文件路径，不是分享链接','只允许无凭据的 HTTP(S) 地址','出站域名不在允许列表中','域名解析失败','出站地址被安全规则阻止'} else '路径或出站地址未通过安全检查'
+
+class EndpointUnavailable(GuardError):
+    safe_message='连接目标暂时无法解析，可能正在重启或更新；稍后自动重试'
 
 def key():
     p = ROOT / 'master.key'
@@ -85,7 +90,7 @@ def endpoint(value, allow_private=False, hosts=None):
     try:
         addresses = {ipaddress.ip_address(v[4][0]) for v in socket.getaddrinfo(u.hostname, u.port or 443)}
     except OSError as e:
-        raise GuardError('域名解析失败') from e
+        raise EndpointUnavailable('域名解析失败') from e
     for a in addresses:
         if a.is_link_local or a.is_multicast or a.is_unspecified or (not allow_private and not a.is_global):
             raise GuardError('出站地址被安全规则阻止')

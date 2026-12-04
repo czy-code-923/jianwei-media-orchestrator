@@ -26,6 +26,8 @@ class Settings(BaseModel):
 def snapshot(row):return [row['path'],row['size'],row['provider_hash'],row['identity']]
 
 def one():
+    from .background_budget import busy
+    if busy():return False
     cfg=settings()
     if not cfg['auto_import'] or db.system()['paused']:return False
     if time.time()-db.setting('automation_last_submit',0)<60:return False
@@ -33,7 +35,7 @@ def one():
         c.execute('SELECT pg_advisory_xact_lock(67922151)')
         if c.execute("SELECT 1 FROM resource_automation WHERE state IN ('queued','running')").fetchone():return False
         rows=c.execute("""SELECT * FROM resources WHERE available AND retired_at IS NULL AND emby_item_id=''
-          AND connector_id IS NOT NULL AND coalesce((labels->>'automation_retry_at')::bigint,0)<extract(epoch FROM now()) AND (labels->'automation_snapshot' IS DISTINCT FROM jsonb_build_array(path,size,provider_hash,identity,2))
+          AND connector_id IS NOT NULL AND coalesce((labels->>'automation_retry_at')::bigint,0)<extract(epoch FROM now()) AND (labels->'automation_snapshot' IS DISTINCT FROM jsonb_build_array(path,size,provider_hash,identity,3))
           ORDER BY updated_at LIMIT 100""").fetchall()
     db.save_setting('automation_last_submit',int(time.time()))
     if not rows:return False

@@ -12,7 +12,7 @@ from urllib.parse import quote, urlsplit, urljoin
 import httpx
 from psycopg.types.json import Jsonb
 from . import db
-from .security import cloud_path, endpoint, unseal
+from .security import cloud_path, endpoint, unseal,EndpointUnavailable
 
 class UpstreamError(RuntimeError):
     def __init__(self, message, status=0, retry_after=60, permanent=False):
@@ -150,6 +150,8 @@ def _account_slot(row, scope='api'):
     keeper=threading.Thread(target=heartbeat,daemon=True);keeper.start()
     try:
         yield
+    except Deferred:
+        raise
     except UpstreamError as e:
         with db.tx() as c:
             c.execute("UPDATE connectors SET failures=failures+1, circuit_until=CASE WHEN %s THEN now()+interval '365 days' WHEN failures>=2 OR %s=429 THEN now()+%s*interval '1 second' ELSE circuit_until END,health=health||%s WHERE id=%s",
@@ -169,14 +171,16 @@ def _account_slot(row, scope='api'):
 class Adapter:
     def __init__(self, row):
         self.row, self.cfg, self.secret = row, row['config'], unseal(row['secret'])
-        self.base = endpoint(self.cfg['url'], bool(self.cfg.get('allow_private')))
+        try:self.base = endpoint(self.cfg['url'], bool(self.cfg.get('allow_private')))
+        except EndpointUnavailable as error:raise Deferred(error.safe_message,retry_after=30) from None
         self.host = urlsplit(self.base).hostname
 
     def request(self, method, path, **kwargs):
         priority=kwargs.pop('playback_priority',False)
         confirmation=kwargs.pop('credential_confirmation',False)
         url = path if path.startswith(('https://', 'http://')) else self.base + path
-        endpoint(url, bool(self.cfg.get('allow_private')), {self.host})
+        try:endpoint(url, bool(self.cfg.get('allow_private')), {self.host})
+        except EndpointUnavailable as error:raise Deferred(error.safe_message,retry_after=30) from None
         uploading=method.upper()=='PUT' and '/api/fs/put' in url
         with account_slot(self.row,'upload' if uploading else 'link' if priority else 'api'), httpx.Client(timeout=httpx.Timeout(45, read=900 if uploading else 30,write=900 if uploading else 45), follow_redirects=False, trust_env=False) as client:
             try:
@@ -315,6 +319,9 @@ class OpenList(Adapter):
         return self.call('copy', {'src_dir': posixpath.dirname(self.path(source)),
                                  'dst_dir': self.path(destination), 'names': [posixpath.basename(source)]})
 
+class VerifiedMediaURL(str):
+    """Only constructed after the same-UA anonymous bounded media probe."""
+
 def anonymous_media_link(url,ua):
     with httpx.Client(timeout=15,follow_redirects=False,trust_env=False) as client:
         for _ in range(4):
@@ -328,7 +335,7 @@ def anonymous_media_link(url,ua):
                 kind=r.headers.get('content-type','').lower()
                 if any(t in kind for t in ('text/html','application/json','mpegurl')) or not next(r.iter_bytes(chunk_size=1),b''):
                     raise UpstreamError('免Cookie直链没有返回媒体字节')
-                return url
+                return VerifiedMediaURL(url)
     raise UpstreamError('免Cookie直链跳转次数超过限制')
 
 class MTeam(Adapter):
@@ -503,6 +510,8 @@ class Emby(Adapter):
         self.api('POST','/Library/Media/Updated',json={'Updates':[{'Path':p,'UpdateType':'Created'} for p in paths[:100]]})
 
     def probe(self,item_id):
+        from .background_budget import busy
+        if busy():raise Deferred('主机繁忙，媒体探测稍后继续，优先保障播放',retry_after=60)
         # STRM streams are probed by PlaybackInfo, not by a metadata refresh.
         # This call emits no Sessions/Playing events or watch-time updates.
         users=self.api('GET','/Users').json()

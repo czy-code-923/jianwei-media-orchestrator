@@ -12,7 +12,7 @@ def scope(text):
     from .naming import number
     text=normalize(text)
     # Standard season + explicit episodes, including e01-e20 and e01e02.
-    m=re.search(r'(?i)(?<![A-Za-z0-9])S(\d{1,3})[ ._-]*E(\d{1,4})(?:(?:[ ._]*E(\d{1,4}))|(?:\s*[-~至到]\s*(?:S\d{1,3}[ ._-]*)?E?(\d{1,4})))?(?!\d)',text)
+    m=re.search(r'(?i)(?<![A-Za-z0-9])S(\d{1,3})[ ._-]*E(\d{1,4})(?:(?:[ ._]*E(\d{1,4}))|(?:\s*[-~至到]\s*(?:S\d{1,3}[ ._-]*)?E?(\d{1,4})))?(?![A-Za-z0-9])',text)
     if m:
         s,a,b=int(m[1]),int(m[2]),int(m[3] or m[4] or m[2])
         if not 0<=s<=999 or not 1<=a<=b<=10000:return {'conflict':True}

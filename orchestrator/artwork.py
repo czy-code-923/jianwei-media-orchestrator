@@ -1,5 +1,5 @@
 """Role-specific SSD artwork with bounded downloads and optional frame fallback."""
-import base64,io,json,re,shutil,subprocess,sys,tempfile,time
+import base64,io,json,re,shutil,subprocess,sys,tempfile,time,uuid
 from pathlib import Path
 import httpx
 from PIL import Image,ImageDraw,ImageFont,ImageOps,ImageStat
@@ -70,6 +70,8 @@ def landscape(source,target,title='',placeholder=False):
     out=io.BytesIO();canvas.save(out,'JPEG',quality=87);atomic_write(target,out.getvalue())
 
 def first_frame(entry,target):
+    from .background_budget import busy
+    if busy():return False
     with db.tx() as conn:
         if not conn.execute('SELECT pg_try_advisory_xact_lock(67922123) AS ok').fetchone()['ok']:return False
         return _first_frame(entry,target)
@@ -243,10 +245,29 @@ def sync_missing_overview(emby,item_id,overview):
     db.save_setting('metadata_text_sync:'+str(item_id),{'field':'Overview','source':'season_or_series_fallback','sha256':digest(updated['Overview'])})
     return True
 
+def require_primary(emby,item_id,portrait=True):
+    """Image tags alone are insufficient: prove the exact native image exists."""
+    from .adapters import Deferred
+    infos=emby.api('GET','/Items/'+str(item_id)+'/Images').json()
+    image=next((r for r in infos if r.get('ImageType')=='Primary'),{})
+    if not image or (portrait and int(image.get('Width') or 0)>=int(image.get('Height') or 0)):
+        raise Deferred('封面尚未就绪，保留入库任务并等待图片同步',retry_after=60)
+    response=emby.api('GET','/Items/'+str(item_id)+'/Images/Primary',params={'MaxWidth':120,'Quality':70})
+    try:
+        with Image.open(io.BytesIO(response.content)) as actual:actual.verify()
+    except Exception:raise Deferred('封面读取尚未通过，保留入库任务并稍后重试',retry_after=60) from None
+
 def sync(emby,series_id,identity,files,meta,force=False):
     from .media import asset_key
     directory=prepare(meta,identity,files[0] if len(files)==1 else None)
     sync_item(emby,series_id,{'Primary':directory/'poster.jpg','Backdrop':directory/'backdrop.jpg','Thumb':directory/'backdrop.jpg'},force)
+    if identity.get('media_type')=='movie':
+        # Multiple versions can be separate native items in the same folder.
+        # Every mapped file needs its own Primary, not only find()[0].
+        with db.tx() as c:
+            ids=[row['emby_item_id'] for row in c.execute('SELECT DISTINCT emby_item_id FROM resources WHERE id=ANY(%s) AND emby_item_id<>\'\'',([uuid.UUID(str(f['id'])) for f in files],)).fetchall()]
+        for item_id in ids:
+            if str(item_id)!=str(series_id):sync_item(emby,item_id,{'Primary':directory/'poster.jpg','Backdrop':directory/'backdrop.jpg','Thumb':directory/'backdrop.jpg'},force)
     if identity.get('media_type')=='tv':
         seasons=emby.api('GET','/Shows/'+str(series_id)+'/Seasons').json().get('Items',[])
         for season in seasons:
@@ -261,4 +282,11 @@ def sync(emby,series_id,identity,files,meta,force=False):
             ident=resource['identity'];folder=prepare(meta,ident,entry)
             still=folder/('S%02dE%04d.jpg'%(int(ident.get('season') or 1),int(ident.get('episode') or 0)))
             sync_item(emby,resource['emby_item_id'],{'Primary':still,'Thumb':still,'Backdrop':still},force)
+    if identity.get('media_type') in ('movie','tv'):
+        require_primary(emby,series_id)
+        from . import people
+        people.enqueue(series_id,meta)
+        if identity.get('media_type')=='movie':
+            for item_id in ids:
+                if str(item_id)!=str(series_id):require_primary(emby,item_id)
     return {'ok':True,'directory':str(directory)}

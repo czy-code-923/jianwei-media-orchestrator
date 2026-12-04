@@ -388,6 +388,7 @@ def step(job):
                 match=next((x for x in mapped if Path(x.get('Path','')).stem==stem),None)
                 if not match:raise Deferred('等待 Emby 识别已整理文件的准确季集与路径',retry_after=60)
                 if match:
+                    if identity['media_type']=='movie' and index==0:parent=match
                     sources=match.get('MediaSources') or []
                     source=next((s for s in sources if f['id'] in s.get('Path','')),sources[0] if len(sources)==1 else {})
                     probe=match|{'MediaSources':[source],'MediaStreams':source.get('MediaStreams',[])} if source else match
@@ -417,10 +418,20 @@ def step(job):
                 with db.tx() as c:resource=c.execute('SELECT emby_item_id,emby_source_id,labels FROM resources WHERE id=%s',(f['id'],)).fetchone()
                 if not resource or not resource['emby_item_id']:raise Deferred('等待文件映射提交后再探测媒体',retry_after=60)
                 info=emby.probe(resource['emby_item_id'])
-                source=next((s for s in info['MediaSources'] if s.get('Id')==resource['emby_source_id']),None)
+                source=next((s for s in info['MediaSources'] if s.get('Id')==resource['emby_source_id'] and s.get('MediaStreams')),None)
+                if not source:
+                    # Emby can replace provisional STRM source IDs after probe.
+                    # Rebind only a unique exact owned path and verified size.
+                    exact=[s for s in info['MediaSources'] if f['id'] in s.get('Path','') and s.get('MediaStreams') and int(s.get('Size') or 0)==int(f['size'])]
+                    if len(exact)==1:source=exact[0]
                 if not source or not source.get('MediaStreams'):raise Deferred('原生媒体版本仍在更新，等待重新探测',retry_after=60)
                 labels=media.native_labels(resource['labels'],{'MediaSources':[source]})
-                with db.tx() as c:c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb(labels),f['id']))
+                new_source=str(source.get('Id') or resource['emby_source_id'])
+                with db.tx() as c:
+                    c.execute('UPDATE resources SET labels=labels||%s,emby_source_id=%s WHERE id=%s',(Jsonb(labels),new_source,f['id']))
+                    if new_source!=resource['emby_source_id']:
+                        c.execute("UPDATE resources SET emby_source_id=%s,mapping_version=mapping_version+1 WHERE labels->>'replica_of'=%s AND emby_item_id=%s AND emby_source_id=%s",(new_source,f['id'],resource['emby_item_id'],resource['emby_source_id']))
+                        c.execute('DELETE FROM link_cache')
                 ctx.setdefault('native_probed',[]).append(f['id'])
                 transition(job,'importing',97,ctx,5)
                 return
@@ -541,7 +552,8 @@ def work_once(owner,manual_only=False):
             c.execute("UPDATE jobs SET state=%s,last_error=%s,attempt=%s,next_run=now()+%s*interval '1 second',context=%s,updated_at=now() WHERE id=%s AND lease_owner=%s",(state,msg,attempt,delay,Jsonb(job['context']),job['id'],owner))
             if failed:
                 emit(c,job,'failed',job['progress'],msg)
-            db.audit('task_error',msg,job['id'],{'state':state,'attempt':attempt},conn=c)
+            from .observability import error
+            error('task',e,job['id'],conn=c)
     finally:
         stop.set()
         thread.join(timeout=1)

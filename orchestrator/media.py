@@ -140,7 +140,7 @@ class TMDB(Adapter):
 
     def metadata(self, identity):
         kind='movie' if identity['media_type']=='movie' else 'tv'
-        data=self.get(kind+'/'+str(identity['media_id']),append_to_response='external_ids')
+        data=self.get(kind+'/'+str(identity['media_id']),append_to_response='external_ids,credits')
         english=self.get(kind+'/'+str(identity['media_id']),language='en-US')
         data['_aliases']=list(dict.fromkeys(x for x in (english.get('title'),english.get('name'),english.get('original_title'),english.get('original_name')) if x))
         if kind=='tv':
@@ -286,6 +286,10 @@ def nfo(meta, identity, filename=None,size=0):
     for country in meta.get('production_countries',[]):
         if country.get('name'):ET.SubElement(root,'country').text=country['name']
     if size>0:ET.SubElement(root,'filesize').text=str(int(size))
+    for person in (meta.get('credits') or {}).get('cast',[])[:30]:
+        if not person.get('name'):continue
+        actor=ET.SubElement(root,'actor');ET.SubElement(actor,'name').text=person['name'];ET.SubElement(actor,'role').text=person.get('character','')
+        if person.get('id'):ET.SubElement(actor,'tmdbid').text=str(person['id'])
     if not filename:
         ET.SubElement(root,'thumb',aspect='poster').text='poster.jpg'
         art=ET.SubElement(root,'fanart');ET.SubElement(art,'thumb').text='backdrop.jpg'
@@ -347,6 +351,10 @@ def organize(job, files, meta):
             for key in ('episode_start','episode_end'):art_identity.pop(key,None)
             art_identity.update(season=ep[0],episode=ep[1])
         art=artwork.prepare(meta,art_identity,entry)
+        if identity['media_type']=='movie':
+            # Emby ignores folder-wide art for some multi-movie directories.
+            for role,suffix in [('poster','-poster.jpg'),('backdrop','-fanart.jpg'),('backdrop','-landscape.jpg')]:
+                if (art/(role+'.jpg')).is_file():atomic_write(target.with_name(target.stem+suffix),(art/(role+'.jpg')).read_bytes())
         if identity['media_type']=='tv':
             still=art/('S%02dE%04d.jpg'%ep)
             if still.is_file():atomic_write(target.with_name(target.stem+'-thumb.jpg'),still.read_bytes())

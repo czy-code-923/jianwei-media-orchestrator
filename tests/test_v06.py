@@ -30,6 +30,7 @@ def test_role_specific_upload_includes_season_episode_and_backdrop(monkeypatch):
     rid=uuid.uuid4()
     with db.tx() as c:c.execute('INSERT INTO resources(id,asset_key,path,size,identity,emby_item_id) VALUES(%s,%s,%s,10,%s,%s)',(rid,media.asset_key(ident),'/data/fixture',Jsonb(ident),'episode'))
     monkeypatch.setattr(artwork,'first_frame',lambda *a:False)
+    monkeypatch.setattr(artwork,'require_primary',lambda *a:None)
     seen=[]
     class Response:
         def __init__(self,data):self.data=data

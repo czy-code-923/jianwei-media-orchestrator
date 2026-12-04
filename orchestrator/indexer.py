@@ -24,8 +24,8 @@ def one():
     claimed=claim()
     if not claimed:return False
     row,cursor=claimed
-    cloud=OpenList(row)
     try:
+        cloud=OpenList(row)
         data=cloud.list(cursor['path'],cursor['page'])
         content=data.get('content')
         # OpenList 成功响应的空目录使用 content:null,total:0。
@@ -37,6 +37,11 @@ def one():
             raise UpstreamError('网盘没有返回有效目录快照',retry_after=120)
     except Exception as e:
         from .security import redacted_error
+        from .adapters import Deferred
+        if isinstance(e,Deferred):
+            with db.tx() as c:
+                c.execute("UPDATE index_cursors SET next_run=now()+%s*interval '1 second',lease_until=NULL WHERE connector_id=%s AND path=%s",(max(10,e.retry_after),row['id'],cursor['path']))
+            return True
         attempt=cursor['failures']+1
         delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,10)))+random.randint(0,30)
         with db.tx() as c:
@@ -134,7 +139,9 @@ def main():
         if future and not future.done():return
         if future:
             try:future.result()
-            except Exception as e:db.audit('background_error',redacted_error(e))
+            except Exception as e:
+                from .observability import error
+                error(name,e)
         running[name]=(cleanup_executor if name=='download-source-cleanup' else executor).submit(fn)
     while True:
         try:
@@ -144,7 +151,8 @@ def main():
                 try:
                     sync.pull()
                 except Exception as e:
-                    db.audit('sync_error',redacted_error(e))
+                    from .observability import error
+                    error('request-sync',e)
             paused=db.system()['paused']
             # 一个上游故障不能饿死其他调度分支。
             tasks=[sync.dispatch_one,lambda: subscriptions(manual_only=paused)]
@@ -163,6 +171,8 @@ def main():
             background('download-source-cleanup',seed_sources.one)
             from . import mappings
             background('mapping-check',mappings.one)
+            from . import people
+            if not paused:background('people-artwork',people.one)
             from . import recognition
             background('resource-recognition',recognition.one)
             from . import automation
@@ -187,9 +197,11 @@ def main():
                 try:
                     task()
                 except Exception as e:
-                    db.audit('worker_error',redacted_error(e))
+                    from .observability import error
+                    error(getattr(task,'__name__','scheduler-step'),e)
         except Exception as e:
-            db.audit('worker_error',redacted_error(e))
+            from .observability import error
+            error('scheduler-loop',e)
         time.sleep(3)
 
 if __name__=='__main__':

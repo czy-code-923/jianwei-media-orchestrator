@@ -136,6 +136,9 @@ def _account_slot(row, scope='api'):
                 spacing=.05 if local else max(1,int(cfg.get('interval_seconds',5)))
                 c.execute("UPDATE connectors SET next_allowed=now()+%s*interval '1 second' WHERE id=%s", (spacing,row['id']))
                 break
+        from .play_deadline import remaining,SlowResolution
+        left=remaining()
+        if left is not None and wait+.1>=left:raise SlowResolution()
         time.sleep(wait+0.05)
     else:
         raise Deferred('账号限速队列繁忙',retry_after=30)
@@ -184,8 +187,13 @@ class Adapter:
         uploading=method.upper()=='PUT' and '/api/fs/put' in url
         with account_slot(self.row,'upload' if uploading else 'link' if priority else 'api'), httpx.Client(timeout=httpx.Timeout(45, read=900 if uploading else 30,write=900 if uploading else 45), follow_redirects=False, trust_env=False) as client:
             try:
+                from .play_deadline import timeout
+                bounded=timeout()
+                if bounded is not None:kwargs['timeout']=bounded
                 r = client.request(method, url, **kwargs)
             except httpx.HTTPError as e:
+                from .play_deadline import remaining,SlowResolution
+                if remaining() is not None:raise SlowResolution() from None
                 kind=type(e).__name__
                 raise UpstreamError('上游传输暂未完成（'+kind+'）' if uploading else '上游连接失败（'+kind+'）') from e
             if r.status_code >= 400:
@@ -284,6 +292,10 @@ class OpenList(Adapter):
                 # the URL works WITHOUT them; never forward them to a player.
                 try:return anonymous_media_link(url,ua)
                 except Exception as e:
+                    if isinstance(e,Deferred):raise
+                    if isinstance(e,httpx.TimeoutException):
+                        from .play_deadline import remaining,SlowResolution
+                        if remaining() is not None:raise SlowResolution() from None
                     if isinstance(e,UpstreamError) and e.status==429:raise
                     if isinstance(e,UpstreamError) and e.status in (401,403):raise DirectFileDenied(e.status) from None
                     raise NeedsProxy('该文件免Cookie直链验证未通过，驱动附带'+', '.join(required[:5])+'请求头；可使用已验证的VPS代理') from None
@@ -327,7 +339,9 @@ def anonymous_media_link(url,ua):
         for _ in range(4):
             if urlsplit(url).scheme!='https':raise UpstreamError('免Cookie直链跳转不是HTTPS')
             endpoint(url)
-            with client.stream('GET',url,headers={'User-Agent':ua,'Range':'bytes=0-0','Accept-Encoding':'identity'}) as r:
+            from .play_deadline import timeout
+            bounded=timeout()
+            with client.stream('GET',url,headers={'User-Agent':ua,'Range':'bytes=0-0','Accept-Encoding':'identity'},**({'timeout':bounded} if bounded else {})) as r:
                 if r.status_code in (301,302,303,307,308):
                     if not r.headers.get('location'):raise UpstreamError('免Cookie直链缺少跳转地址')
                     url=urljoin(url,r.headers['location']);continue

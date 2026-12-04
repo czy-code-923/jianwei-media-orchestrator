@@ -11,6 +11,7 @@ def cache_seconds(value,requested,now=None):
     from urllib.parse import urlsplit,parse_qs
     now=time.time() if now is None else now
     ttl=min(600,max(5,int(requested)))
+    if value.get('temporary_wait'):return 2
     if value.get('direct_denied'):return min(ttl,30)
     query=parse_qs(urlsplit(value.get('url','')).query);deadlines=[]
     for name in ('expires','Expires','expire','exp','e','t'):
@@ -34,7 +35,8 @@ def get(key,connector,version,ttl,build):
             won=c.execute("INSERT INTO operation_leases VALUES(%s,%s,now()+interval '40 seconds') ON CONFLICT(key) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING owner",(operation,owner)).fetchone()
         if won:break
         if time.monotonic()>=deadline:raise LinkWait('同一播放地址正在解析，请重试；没有重复请求网盘',retry_after=2)
-        time.sleep(.08)
+        from .play_deadline import remaining
+        remaining();time.sleep(.08)
     try:
         value=build()
         with db.tx() as c:

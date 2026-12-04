@@ -5,13 +5,16 @@ from pydantic import BaseModel,Field
 from psycopg.types.json import Jsonb
 from . import db,recognition
 
-DEFAULTS={'auto_import':False,'scan_enabled':True,'scan_window_start':0,'scan_window_end':24,'scan_spacing_seconds':30,'scan_pages_per_hour':120,'scan_seconds':21600,'rss_seconds':900,'api_seconds':21600,'max_downloads':2,'alert_enabled':False,'admin_chat_id':''}
+DEFAULTS={'auto_import':False,'scan_enabled':True,'window_enabled':True,'scan_window_start':0,'scan_window_end':24,'scan_spacing_seconds':30,'scan_pages_per_hour':120,'scan_seconds':21600,'rss_seconds':900,'api_seconds':21600,'max_downloads':2,'people_images':True,'people_budget_mib':32,'alert_enabled':False,'admin_chat_id':''}
 
 def settings():return DEFAULTS|{'max_downloads':int(db.setting('policy',{}).get('max_active',2))}|db.setting('automation',{})
 
 class Settings(BaseModel):
     auto_import:bool=False
     scan_enabled:bool=True
+    window_enabled:bool=True
+    people_images:bool=True
+    people_budget_mib:int=Field(default=32,ge=1,le=1024)
     scan_window_start:int=Field(default=0,ge=0,le=23)
     scan_window_end:int=Field(default=24,ge=0,le=24)
     scan_spacing_seconds:int=Field(default=30,ge=15,le=3600)
@@ -25,11 +28,21 @@ class Settings(BaseModel):
 
 def snapshot(row):return [row['path'],row['size'],row['provider_hash'],row['identity']]
 
+def in_window(cfg=None,hour=None):
+    cfg=cfg or settings()
+    if not cfg['window_enabled']:return True
+    if hour is None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        hour=datetime.now(ZoneInfo(db.system().get('timezone','Asia/Shanghai'))).hour
+    start,end=cfg['scan_window_start'],cfg['scan_window_end']
+    return start==end or (start<=hour<end if start<end else hour>=start or hour<end)
+
 def one():
     from .background_budget import busy
     if busy():return False
     cfg=settings()
-    if not cfg['auto_import'] or db.system()['paused']:return False
+    if not cfg['auto_import'] or db.system()['paused'] or not in_window(cfg):return False
     if time.time()-db.setting('automation_last_submit',0)<60:return False
     with db.tx() as c:
         c.execute('SELECT pg_advisory_xact_lock(67922151)')
@@ -39,7 +52,7 @@ def one():
           ORDER BY updated_at LIMIT 100""").fetchall()
     db.save_setting('automation_last_submit',int(time.time()))
     if not rows:return False
-    result=recognition.submit(recognition.AutoOrganize(ids=[r['id'] for r in rows]))
+    result=recognition.submit(recognition.AutoOrganize(ids=[r['id'] for r in rows]),automatic=True)
     if result.get('id'):
         db.audit('auto_import','增量索引已发现新文件或身份变化，提交安全识别与入库',result['id'],{'count':len(rows)})
     return bool(result.get('id'))

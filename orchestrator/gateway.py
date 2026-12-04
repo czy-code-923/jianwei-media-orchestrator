@@ -96,7 +96,9 @@ def verified_direct_url(target,ua):
             if hasattr(client,'cookies'):client.cookies.clear()
             if urlsplit(target).scheme!='https':raise UpstreamError('直链跳转不是HTTPS')
             endpoint(target)
-            with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes=0-0','Accept-Encoding':'identity'}) as response:
+            from .play_deadline import timeout
+            bounded=timeout()
+            with client.stream('GET',target,headers={'User-Agent':ua,'Range':'bytes=0-0','Accept-Encoding':'identity'},**({'timeout':bounded} if bounded else {})) as response:
                 if response.status_code in (301,302,303,307,308):
                     if not response.headers.get('location'):raise UpstreamError('直链缺少跳转地址')
                     target=urljoin(target,response.headers['location']);continue
@@ -115,6 +117,12 @@ def verified_direct_url(target,ua):
     raise UpstreamError('网盘直链跳转次数超过限制')
 
 def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None):
+    from .play_deadline import budget,SlowResolution
+    try:
+        with budget():return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id)
+    except SlowResolution:raise HTTPException(503,'网盘直链签发暂慢，请稍后重试；没有回退到VPS视频代理',headers={'Retry-After':'2'}) from None
+
+def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None):
     from .tv_playback import only_proxy
     redirect_only=bool(db.setting('gateway_policy',{}).get('redirect_only'))
     viewer=viewer or digest(ip+'\0'+ua)
@@ -140,9 +148,12 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
             # over a healthy direct replica on another account.
             candidates.append(((mode=='redirect',bool(sticky and sticky['connector_id']==row['connector_id']),weight),row,mode))
     candidates.sort(key=lambda x:x[0],reverse=True)
-    capacity=False;denied=False
+    capacity=False;denied=False;slow=False
     viewer=viewer or digest(ip+'\0'+ua)
     for _,r,mode in candidates:
+        from .play_deadline import remaining,SlowResolution
+        try:remaining()
+        except SlowResolution:slow=True;break
         if method=='HEAD' and mode=='redirect' and r['size']>0:
             return {'mode':'metadata','size':r['size'],'content_type':mimetypes.guess_type(r['path'])[0] or 'application/octet-stream'}
         if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id'],r['id']):
@@ -158,15 +169,23 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
         from . import link_flight
         connector={'id':r['connector_id'],'kind':'openlist','config':r['config'],'secret':r['secret']}
         def build():
-            if mode=='proxy':return OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
             try:
+                if mode=='proxy':return OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
                 target=OpenList(connector).link(r['path'],ua,priority=enforce)
                 from .adapters import VerifiedMediaURL
                 return {'url':str(target) if isinstance(target,VerifiedMediaURL) else verified_direct_url(target,ua)}
             except DirectFileDenied:return {'direct_denied':True}
+            except httpx.TimeoutException:return {'temporary_wait':True}
+            except Deferred as error:
+                from .play_deadline import SlowResolution
+                if isinstance(error,SlowResolution):return {'temporary_wait':True}
+                raise
         try:
             ttl=min(600,max(5,int(r['config'].get('link_ttl',180))))
             value,hit=link_flight.get(key,r['connector_id'],r['mapping_version'],ttl,build)
+            if value.get('temporary_wait'):
+                from .play_deadline import SlowResolution
+                raise SlowResolution()
             if value.get('direct_denied'):
                 denied=True
                 if enforce:release(r['connector_id'],item_id,viewer)
@@ -178,10 +197,13 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
                     db.audit('resolve','已签发播放引用；实际播放以 Emby 事件为准',r['id'],{'account':str(r['connector_id']),'mode':mode},conn=c)
             return result(value)
         except Exception as e:
+            from .play_deadline import SlowResolution
+            if isinstance(e,httpx.TimeoutException):e=SlowResolution()
             auto_fallback=mode=='redirect' and delivery and drive_capabilities.mode(r['config'])=='auto' and r['config'].get('stream_proxy_enabled') and not isinstance(e,Deferred) and getattr(e,'status',0) not in (401,403,429)
             if enforce and not auto_fallback and not getattr(e,'shared_wait',False):release(r['connector_id'],item_id,viewer)
             if isinstance(e,Deferred):
-                capacity=True
+                if isinstance(e,SlowResolution):slow=True
+                else:capacity=True
                 continue
             with db.tx() as c:
                 if auto_fallback:
@@ -191,6 +213,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
                     c.execute("UPDATE connectors SET failures=failures+1,circuit_until=now()+interval '120 seconds' WHERE id=%s",(r['connector_id'],))
                     c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
                     db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],conn=c)
+    if slow:raise HTTPException(503,'网盘直链签发暂慢，已保留授权；稍后重试或选择健康等价副本',headers={'Retry-After':'2'})
     if denied:raise HTTPException(424,'网盘拒绝此文件的原文件直链权限，请检查会员、授权或切换已验证副本；未使用VPS视频代理')
     if capacity:
         raise HTTPException(429,'共享槽位繁忙，后台已收到让出请求，请重试或选择健康副本',headers={'Retry-After':'2'})

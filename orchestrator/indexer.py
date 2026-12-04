@@ -154,12 +154,14 @@ def main():
                     from .observability import error
                     error('request-sync',e)
             paused=db.system()['paused']
+            from . import automation
+            manual_only=paused or not automation.in_window()
             # 一个上游故障不能饿死其他调度分支。
-            tasks=[sync.dispatch_one,lambda: subscriptions(manual_only=paused)]
+            tasks=[sync.dispatch_one,lambda: subscriptions(manual_only=manual_only)]
             from . import feeds,notifications,replicas
-            background('workflow',lambda flag=paused: workflow.work_once(owner,manual_only=flag))
-            background('feed-scan',lambda flag=paused: feeds.one(manual_only=flag))
-            background('feed-transfer',lambda flag=paused: feeds.transfer_one(manual_only=flag))
+            background('workflow',lambda flag=manual_only: workflow.work_once(owner,manual_only=flag))
+            background('feed-scan',lambda flag=manual_only: feeds.one(manual_only=flag))
+            background('feed-transfer',lambda flag=manual_only: feeds.transfer_one(manual_only=flag))
             if not paused:
                 background('replica',replicas.one)
                 background('replica-expiry',replicas.expire_one)
@@ -172,15 +174,15 @@ def main():
             from . import mappings
             background('mapping-check',mappings.one)
             from . import people
-            if not paused:background('people-artwork',people.one)
+            if not manual_only:background('people-artwork',people.one)
             from . import recognition
-            background('resource-recognition',recognition.one)
+            background('resource-recognition',lambda flag=manual_only: recognition.one(manual_only=flag))
             from . import automation
             background('automatic-import',automation.one)
             background('automation-alerts',automation.alert_one)
-            if not paused:background('equivalent-copies',recognition.alias_one)
+            if not manual_only:background('equivalent-copies',recognition.alias_one)
             tasks.append(notifications.one)
-            if not paused and time.time()-last_hot>=60:
+            if not manual_only and time.time()-last_hot>=60:
                 last_hot=time.time();tasks.append(replicas.plan_hot)
             if time.time()-last_maintenance>=3600:
                 from . import records

@@ -88,7 +88,7 @@ def transition(job, state, progress, context=None, wait=1):
 
 def claim(owner,manual_only=False):
     with db.tx() as c:
-        row=c.execute("SELECT * FROM jobs WHERE (state NOT IN ('completed','failed','cancelled','blocked') OR (state='blocked' AND cancel_requested)) AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true') AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
+        row=c.execute("SELECT * FROM jobs WHERE (state NOT IN ('completed','failed','cancelled','blocked') OR (state='blocked' AND cancel_requested)) AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true' OR cancel_requested) AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not row:
             return None
         return c.execute("UPDATE jobs SET lease_owner=%s,lease_until=now()+interval '120 seconds' WHERE id=%s RETURNING *",(owner,row['id'])).fetchone()
@@ -128,6 +128,12 @@ def step(job):
             mapped=False
             with db.tx() as c:
                 mapped=c.execute('SELECT * FROM resources WHERE emby_item_id=%s AND available AND verified_at IS NOT NULL LIMIT 1',(str(item['Id']),)).fetchone()
+            if mapped and mapped['connector_id']:
+                account=next((a for a in db.connectors('openlist') if a['id']==mapped['connector_id']),None)
+                if not account:mapped=None
+                else:
+                    check=OpenList(account).stat(mapped['path'])
+                    if check.get('is_dir') or int(check.get('size',-1))!=mapped['size']:mapped=None
             local=Path('/legacy-media')/path.removeprefix('/media/') if path.startswith('/media/') else None
             if mapped or (local and local.is_file() and local.suffix.lower() in media.VIDEO and local.stat().st_size>0):
                 parent=emby.find(identity | {'episode':None}) if identity.get('episode') else found
@@ -352,6 +358,12 @@ def step(job):
             raise UpstreamError('资源覆盖不完整，未标记完成',permanent=True)
         transition(job,'importing',80,ctx)
     elif job['state']=='importing':
+        from . import duplicates
+        if duplicates.before_import(job):
+            cleanup_uploaded(job)
+            from . import replicas
+            replicas.plan_job(job)
+            transition(job,'completed',100,ctx);return
         meta=media.metadata(identity,job['title'])
         if not ctx.get('organized'):
             if job['policy'].get('organize_cloud'):
@@ -435,16 +447,20 @@ def step(job):
                 ctx.setdefault('native_probed',[]).append(f['id'])
                 transition(job,'importing',97,ctx,5)
                 return
-        if job['policy'].get('delete_after_upload') and job['policy']['mode']=='upload_then_delete':
-            for f in ctx['files']:
-                if f.get('staging') and Path(f['staging']).exists():
-                    row=next(x for x in db.connectors('openlist') if str(x['id'])==f['connector_id'])
-                    f['cleanup_result']=media.cleanup(job,f['staging'],f['path'],f['id'],OpenList(row))
-                from .download_cleanup import one_file
-                f['source_cleanup_result']=one_file(job,f)
+        cleanup_uploaded(job)
         from . import replicas
         replicas.plan_job(job)
         transition(job,'completed',100,ctx)
+
+def cleanup_uploaded(job):
+    ctx=job['context']
+    if job['policy'].get('delete_after_upload') and job['policy']['mode']=='upload_then_delete':
+        for f in ctx['files']:
+            if f.get('staging') and Path(f['staging']).exists():
+                row=next(x for x in db.connectors('openlist') if str(x['id'])==f['connector_id'])
+                f['cleanup_result']=media.cleanup(job,f['staging'],f['path'],f['id'],OpenList(row))
+            from .download_cleanup import one_file
+            f['source_cleanup_result']=one_file(job,f)
 
 def select_files(files,identity,expected,quality):
     ordered=sorted(files,key=lambda f:(media.quality(f['name'])['resolution']==quality,media.resolution_rank(media.quality(f['name'])['resolution']),f['size']),reverse=True)

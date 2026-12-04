@@ -5,7 +5,20 @@ from . import db,config,artwork
 from .security import digest,redacted_error
 from .adapters import Emby,Deferred,UpstreamError
 
+def usage():
+    path=config.ROOT/'metadata'/'_people'
+    return sum(p.stat().st_size for p in path.glob('*.jpg') if p.is_file() and not p.is_symlink()) if path.exists() else 0
+
+def allowed():
+    from .automation import settings
+    policy=settings()
+    # Images are duplicated into the URL cache and native Emby store. Reserve
+    # four times owned bytes rather than pretending only this directory exists.
+    return policy['people_images'] and usage()*4+1024**2<=policy['people_budget_mib']*1024**2
+
 def enqueue(item_id,meta):
+    from .automation import settings
+    if not settings()['people_images']:return
     cast=[{k:p.get(k) for k in ('id','name','character','profile_path')} for p in (meta.get('credits') or {}).get('cast',[])[:30] if p.get('id') and p.get('name') and artwork.tmdb_image(p.get('profile_path'))]
     if not cast:return
     import json
@@ -18,7 +31,7 @@ def enqueue(item_id,meta):
 
 def one():
     from .background_budget import busy
-    if busy():return False
+    if busy() or not allowed():return False
     with db.tx() as c:
         row=c.execute("SELECT key,value FROM settings WHERE key LIKE 'people_queue:%%' AND value->>'state'='queued' AND (value->>'next_run')::bigint<extract(epoch FROM now()) ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
         if not row:return False
@@ -44,6 +57,7 @@ def one():
             else:raise UpstreamError('人物尚未唯一映射至Emby，未套用其他同名人物图片',retry_after=300)
             value['cursor']+=1;value['next_run']=int(time.time())+5
             if value['cursor']>=len(value['cast']):value['state']='completed'
+        value.pop('error',None);value['attempts']=0
     except Exception as exc:
         value['error']=redacted_error(exc);value['next_run']=int(time.time())+max(60,getattr(exc,'retry_after',300))
         if not isinstance(exc,Deferred):

@@ -16,6 +16,7 @@ def mark(resource,state,reason,**details):
 
 def identify(resource,options=None):
     options=options or {}
+    if resource['labels'].get('content_changed'):return mark(resource,'manual','此路径的文件内容已替换，请先手动确认资料身份；未复用旧封面或映射')
     if resource['emby_item_id'] and resource['verified_at']:return {'state':'skipped','reason':'已入库，未重复匹配或刮削'}
     if resource['identity'].get('media_id') and not options.get('identity'):return {'state':'matched','identity':media.normalize_identity(resource['identity']),'reason':'沿用已确认资料'}
     parsed=naming.parse(resource['path'])
@@ -65,7 +66,11 @@ def identify(resource,options=None):
 def equivalent(resource):
     if not resource.get('provider_hash'):return None
     with db.tx() as c:
-        rows=c.execute("SELECT * FROM resources WHERE id<>%s AND provider_hash=%s AND size=%s AND asset_key=%s AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND emby_item_id<>'' AND (expires_at IS NULL OR expires_at>now()) ORDER BY (labels ? 'owned_replica'),updated_at LIMIT 2",(resource['id'],resource['provider_hash'],resource['size'],resource['asset_key'])).fetchall()
+        rows=c.execute("""SELECT r.* FROM resources r WHERE id<>%s AND provider_hash=%s AND size=%s AND asset_key=%s
+          AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND emby_item_id<>'' AND (expires_at IS NULL OR expires_at>now())
+          AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.state NOT IN ('completed','cancelled')
+            AND j.context->'files' @> jsonb_build_array(jsonb_build_object('id',r.id::text)))
+          ORDER BY (labels ? 'owned_replica'),updated_at LIMIT 100""",(resource['id'],resource['provider_hash'],resource['size'],resource['asset_key'])).fetchall()
     return rows[0] if rows and len({(x['emby_item_id'],x['emby_source_id']) for x in rows})==1 else None
 
 def alias_one():
@@ -96,6 +101,7 @@ def alias_one():
 def queue_resource(rid,merge_only=False):
     with db.tx() as c:resource=c.execute('SELECT * FROM resources WHERE id=%s AND available AND retired_at IS NULL',(rid,)).fetchone()
     if not resource:raise HTTPException(404,'资源不存在、不可用或已移除')
+    if resource['labels'].get('content_changed'):raise HTTPException(409,'文件内容已变化，请先手动重新确认资料身份')
     if resource['emby_item_id'] and resource['verified_at']:return {'ok':True,'skipped':True,'message':'资源已入库，未重复刮削或生成STRM'}
     if not resource['connector_id']:raise HTTPException(409,'本地文件请使用导入入口')
     if not resource['identity'].get('media_id'):raise HTTPException(409,'请先自动识别或手动指定资料')
@@ -107,6 +113,10 @@ def queue_resource(rid,merge_only=False):
         if not account:raise HTTPException(409,'网盘账号未启用')
         info=OpenList(account).stat(resource['path']);_,sha=fingerprint(info)
         if int(info.get('size',-1))!=resource['size'] or sha!=resource['provider_hash']:raise HTTPException(409,'文件大小或强散列变化，需重新扫描后核实')
+        primary_account=next((a for a in db.connectors('openlist') if a['id']==other['connector_id']),None)
+        if not primary_account:raise Deferred('等价主副本账号暂不可用，等待恢复后核验',retry_after=300)
+        primary_info=OpenList(primary_account).stat(other['path']);_,primary_sha=fingerprint(primary_info)
+        if int(primary_info.get('size',-1))!=other['size'] or primary_sha!=other['provider_hash']:raise HTTPException(409,'原等价副本已变化，未复用旧映射')
         labels={k:other['labels'][k] for k in ('library_path','metadata_path','category','resolution','codec','width','height','bitrate','runtime_ticks','primary_source') if k in other['labels']}
         labels.update(replica_of=str(other['id']),strm_anchor=other['labels'].get('strm_anchor') or str(other['id']))
         with db.tx() as c:
@@ -144,13 +154,13 @@ class AutoOrganize(BaseModel):
     source:str=Field(default='',max_length=30)
     identity:dict=Field(default_factory=dict)
 
-def submit(body):
+def submit(body,automatic=False):
     from . import providers
     if body.source and body.source not in providers.CATALOG:raise HTTPException(400,'不支持的资料源')
     if body.identity:
         if not media.valid_identity(body.identity) or body.identity.get('media_type') not in ('tv','movie'):raise HTTPException(400,'批量绑定需有效TMDB/TVDB作品身份')
         if any(k not in ('source','media_id','media_type','season','category','metadata_links') for k in body.identity):raise HTTPException(400,'批量仅绑定作品与季数；每个文件的集数独立识别')
-    options={'source':body.source,'identity':body.identity}
+    options={'source':body.source,'identity':body.identity,'automatic':automatic}
     with db.tx() as c:
         rows=c.execute("SELECT id FROM resources WHERE retired_at IS NULL AND available AND emby_item_id='' AND (%s OR id=ANY(%s)) AND (%s='' OR coalesce(identity->>'category',labels->>'category')=%s) AND path ILIKE %s ORDER BY updated_at LIMIT 1000",(body.all_pending,body.ids,body.category,body.category,'%'+body.q+'%')).fetchall()
         ids=[str(x['id']) for x in rows]
@@ -185,10 +195,10 @@ def install(app,admin):
             total=c.execute('SELECT count(*) AS n FROM resource_automation CROSS JOIN LATERAL jsonb_array_elements(results) WHERE '+where,args).fetchone()['n']
         return row|{'items':[x['value'] for x in rows],'result_total':total,'page':page,'page_size':30}
 
-def one():
+def one(manual_only=False):
     import threading
     with db.tx() as c:
-        batch=c.execute("SELECT * FROM resource_automation WHERE state IN ('queued','running') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
+        batch=c.execute("SELECT * FROM resource_automation WHERE state IN ('queued','running') AND next_run<=now() AND (NOT %s OR coalesce(options->>'automatic','false')<>'true') AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not batch:return False
         c.execute("UPDATE resource_automation SET state='running',lease_until=now()+interval '5 minutes' WHERE id=%s",(batch['id'],))
     rid=uuid.UUID(batch['ids'][batch['cursor']])
@@ -204,9 +214,11 @@ def one():
         if not resource:result={'state':'skipped','reason':'资源已移除'}
         else:
             options=batch.get('options') or {}
-            result=identify(resource,options) if any(options.values()) else identify(resource)
+            result=identify(resource,options) if options.get('source') or options.get('identity') else identify(resource)
             if result['state']=='matched' and batch['organize']:
                 queued=queue_resource(rid);result.update(state='merged' if queued.get('merged') else 'skipped' if queued.get('skipped') else 'queued',reason=queued['message'],job_id=queued.get('id'))
+                if options.get('automatic') and queued.get('id'):
+                    with db.tx() as c:c.execute("UPDATE jobs SET context=(context-'manual_run')||%s WHERE id=%s",(Jsonb({'automatic_origin':True}),queued['id']))
         if result['state']=='manual':db.audit('recognition_manual',result['reason'],rid)
         result.update(id=str(rid),path=resource['path'] if resource else '')
         if resource:

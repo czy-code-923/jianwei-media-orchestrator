@@ -135,3 +135,39 @@ def test_cold_provider_can_use_twelve_seconds_without_exceeding_outer_budget():
         assert 15<left<=16 and limits.read==12 and limits.connect==4
     with budget(5):
         assert timeout().read<=5 and timeout().connect<=4
+
+
+def test_anonymous_probe_reuses_transport_and_clears_all_response_cookies(monkeypatch):
+    import threading
+    from orchestrator import network_pool
+    actual=httpx.Client;opened=[];seen=[]
+    def handler(request):
+        seen.append((request.url.path,request.headers.get('user-agent')))
+        assert 'cookie' not in request.headers and 'authorization' not in request.headers
+        if request.url.path=='/start':return httpx.Response(307,headers={'Location':'https://cdn.example.test/end','Set-Cookie':'private=must-not-follow'})
+        return httpx.Response(206,headers={'Content-Length':'1','Content-Type':'video/mp4','Set-Cookie':'private=must-not-persist'},content=b'x')
+    def factory(**kw):
+        client=actual(transport=httpx.MockTransport(handler),**kw);opened.append(client);return client
+    monkeypatch.setattr(httpx,'Client',factory);monkeypatch.setattr(network_pool,'_factory',factory);monkeypatch.setattr(network_pool,'_local',threading.local())
+    monkeypatch.setattr(adapters,'endpoint',lambda url,*a:url)
+    try:
+        assert adapters.anonymous_media_link('https://cdn.example.test/start','first').endswith('/end')
+        assert adapters.anonymous_media_link('https://cdn.example.test/next','second').endswith('/next')
+        assert len(opened)==1 and not opened[0].cookies and seen==[('/start','first'),('/end','first'),('/next','second')]
+    finally:
+        for client in opened:client.close()
+
+
+def test_probe_never_drains_a_large_file_when_upstream_ignores_range(monkeypatch):
+    from contextlib import contextmanager
+    from orchestrator import network_pool
+    advanced=[]
+    class Huge(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'x'
+            advanced.append(True);raise AssertionError('Must not download the rest of the movie')
+    @contextmanager
+    def pool():
+        with httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(200,headers={'Content-Type':'video/mp4'},stream=Huge()))) as client:yield client
+    monkeypatch.setattr(network_pool,'range_client',pool);monkeypatch.setattr(adapters,'endpoint',lambda url,*a:url)
+    assert adapters.anonymous_media_link('https://cdn.example.test/huge','ua') and not advanced

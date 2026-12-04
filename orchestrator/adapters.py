@@ -335,8 +335,10 @@ class VerifiedMediaURL(str):
     """Only constructed after the same-UA anonymous bounded media probe."""
 
 def anonymous_media_link(url,ua):
-    with httpx.Client(timeout=15,follow_redirects=False,trust_env=False) as client:
+    from .network_pool import range_client
+    with range_client() as client:
         for _ in range(4):
+            if hasattr(client,'cookies'):client.cookies.clear()
             if urlsplit(url).scheme!='https':raise UpstreamError('免Cookie直链跳转不是HTTPS')
             endpoint(url)
             from .play_deadline import timeout
@@ -347,8 +349,13 @@ def anonymous_media_link(url,ua):
                     url=urljoin(url,r.headers['location']);continue
                 if r.status_code not in (200,206):raise UpstreamError('免Cookie直链暂不可用',r.status_code)
                 kind=r.headers.get('content-type','').lower()
-                if any(t in kind for t in ('text/html','application/json','mpegurl')) or not next(r.iter_bytes(chunk_size=1),b''):
+                stream=r.iter_bytes(chunk_size=1)
+                if any(t in kind for t in ('text/html','application/json','mpegurl')) or not next(stream,b''):
                     raise UpstreamError('免Cookie直链没有返回媒体字节')
+                # Finish exactly one byte so a well-behaved Range server can
+                # reuse TCP/TLS. Never drain a server that ignores Range.
+                if r.status_code==206 and r.headers.get('content-length')=='1' and next(stream,b''):
+                    raise UpstreamError('免Cookie单字节范围响应长度不符')
                 return VerifiedMediaURL(url)
     raise UpstreamError('免Cookie直链跳转次数超过限制')
 

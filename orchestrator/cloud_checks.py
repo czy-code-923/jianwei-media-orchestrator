@@ -59,14 +59,15 @@ def install(app,admin):
                 result.update(requires_proxy=True,state='proxy_required',message='当前安装驱动的私有文件接口需要授权头，不能裸302。可选择并验证VPS代理；同品牌其他驱动或公开分享链接应分别判断。')
             else:
                 url=cloud.link(path,'Mozilla/5.0');check=http_probe(url,{'User-Agent':'Mozilla/5.0'})
-                result.update(check,state='passed' if all(check[k] for k in ('direct_link','range','head')) else 'limited')
+                head_compat=not check.get('head') and bool(check.get('direct_link') and check.get('range') and check.get('size') and db.setting('gateway_head_metadata_supported',False))
+                result.update(check,head_compat=head_compat,state='passed' if check['direct_link'] and check['range'] and (check['head'] or head_compat) else 'limited')
                 if 'mpegurl' in check['content_type']:result.update(state='limited',direct_link=False)
-                if result['state']=='passed':result['message']='真实网盘CDN直链、Range和HEAD通过。客户端仍需满足UA、IP和链接时效约束。'
+                if result['state']=='passed':result['message']='原文件302和Range通过；'+('HEAD由网关文件信息兼容，VPS不转发视频。' if head_compat else 'CDN HEAD通过。')+'客户端仍需满足UA、IP和链接时效约束。'
                 elif 'mpegurl' in check['content_type']:result['message']='这是网盘端HLS播放清单，不是原文件字节地址；当前不自动作为通用文件302来源，请核对客户端或使用原文件代理。'
                 else:result['message']='已取得外部链接，但Range或HEAD未通过；可能受UA、IP、会员或接口方式限制，未自动启用通用302。'
                 if body.enable_redirect and result['state']=='passed':
                     policy='auto' if row['config'].get('stream_proxy_enabled') else 'direct'
-                    with db.tx() as c:c.execute('UPDATE connectors SET config=config||%s WHERE id=%s',(Jsonb({'redirect_compatible':True,'delivery_mode':policy}),cid))
+                    with db.tx() as c:c.execute('UPDATE connectors SET config=config||%s WHERE id=%s',(Jsonb({'redirect_compatible':True,'delivery_mode':policy,'head_compat':head_compat}),cid))
         except Exception as error:
             reason=error.safe_message if hasattr(error,'safe_message') else str(error) if isinstance(error,GuardError) else redacted_error(error)
             result.update(state='deferred' if isinstance(error,Deferred) else 'proxy_required' if getattr(error,'requires_proxy',False) else 'failed',requires_proxy=bool(getattr(error,'requires_proxy',False)),message=reason)

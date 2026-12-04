@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS audit(
 CREATE INDEX IF NOT EXISTS audit_time ON audit(created_at DESC);
 CREATE TABLE IF NOT EXISTS sessions(token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS rate_limits(key text PRIMARY KEY, count integer NOT NULL, reset_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS operation_leases(key text PRIMARY KEY, owner text NOT NULL, expires_at timestamptz NOT NULL);
 INSERT INTO schema_version(version) VALUES(1) ON CONFLICT DO NOTHING;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS archived_at timestamptz;
 CREATE TABLE IF NOT EXISTS playback_leases(

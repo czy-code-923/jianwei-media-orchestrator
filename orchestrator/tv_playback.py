@@ -42,20 +42,21 @@ def bind(cid,body):
     candidate=OpenList(source|{'config':updated})
     # Uses the Cookie account's API lease and playback slots, never a second pool.
     check=http_probe(candidate.link(path,'Mozilla/5.0'),{'User-Agent':'Mozilla/5.0'})
-    if not all(check.get(k) for k in ('direct_link','range','head')) or check.get('size')!=int(original['size']):raise HTTPException(409,'TV原文件直链、Range、HEAD或文件大小尚未全部通过；未改变原账号策略')
+    head_compat=not check.get('head') and bool(db.setting('gateway_head_metadata_supported',False))
+    if not all(check.get(k) for k in ('direct_link','range')) or not (check.get('head') or head_compat) or check.get('size')!=int(original['size']):raise HTTPException(409,'TV原文件直链、Range、文件大小或网关HEAD兼容尚未通过；未改变原账号策略')
     with db.tx() as c:
         locked=c.execute('SELECT id,config FROM connectors WHERE id=ANY(%s) ORDER BY id FOR UPDATE',([cid,target['id']],)).fetchall()
         if len(locked)!=2 or any(r['config'].get('deleting') or r['config'].get('deleted') for r in locked):raise HTTPException(409,'账号正在移除')
         if c.execute('SELECT 1 FROM playback_leases WHERE connector_id=ANY(%s) AND expires_at>now()',([cid,target['id']],)).fetchone():raise HTTPException(409,'账号有活动播放，请等待播放结束后绑定')
         if next(r for r in locked if r['id']==target['id'])['config'].get('playback_helper_for') not in (None,'',str(cid)):raise HTTPException(409,'TV挂载已被其他账号绑定')
         patch={k:v for k,v in updated.items() if k.startswith('tv_playback_')}
-        patch|={'redirect_compatible':True,'delivery_mode':'direct','stream_proxy_enabled':False}
-        proof=check|{'kind':'playback','state':'passed','tested_at':int(time.time()),'resolved_path':path,'tv_playback':True,'requires_proxy':False}
+        patch|={'redirect_compatible':True,'delivery_mode':'direct','stream_proxy_enabled':False,'head_compat':head_compat}
+        proof=check|{'kind':'playback','state':'passed','tested_at':int(time.time()),'resolved_path':path,'tv_playback':True,'requires_proxy':False,'head_compat':head_compat}
         c.execute("UPDATE connectors SET config=config||%s,health=(health-'direct_backoff_until')||jsonb_build_object('playback_probe',%s::jsonb,'playback_probes',coalesce(health->'playback_probes','{}'::jsonb)||jsonb_build_object('playback',%s::jsonb)) WHERE id=%s",(Jsonb(patch),Jsonb(proof),Jsonb(proof),cid))
         c.execute("UPDATE connectors SET enabled=false,config=config||%s WHERE id=%s",(Jsonb({'playback_helper_for':str(cid),'delivery_mode':'off','redirect_compatible':False,'stream_proxy_enabled':False}),target['id']))
         c.execute('DELETE FROM link_cache WHERE connector_id=ANY(%s)',([cid,target['id']],))
         db.audit('tv_playback_pair','Cookie继续负责读写，TV通道负责原文件302；共用原账号播放槽位和接口预算，未生成第二份STRM',cid,{'playback_account':str(target['id']),'size':check['size']},conn=c)
-    return {'ok':True,'direct_link':True,'range':True,'head':True,'size':check['size'],'message':'TV原文件302验证通过；Cookie写入保留，播放代理已关闭，共用原账号槽位和限速。'}
+    return {'ok':True,'direct_link':True,'range':True,'head':bool(check.get('head')),'head_compat':head_compat,'size':check['size'],'message':'TV原文件302验证通过；Cookie写入保留，播放代理已关闭，共用原账号槽位和限速。'+('HEAD由网关文件信息兼容，不转发视频字节。' if head_compat else '')}
 
 def install(app,admin):
     @app.post('/api/cloud/accounts/{cid}/playback',dependencies=[Depends(admin)])

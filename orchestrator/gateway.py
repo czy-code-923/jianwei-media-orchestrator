@@ -1,5 +1,6 @@
 """独立请求级择盘网关；鉴权与真实播放回传归旧后台。"""
 import hashlib
+import mimetypes
 import hmac
 import time
 import uuid
@@ -8,7 +9,7 @@ from urllib.parse import urlsplit,urljoin
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse,Response
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from . import config, db
@@ -54,7 +55,7 @@ def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
         # unconfirmed URL occupying the only account slot for ninety seconds.
         # Leases backed by actual playback events remain authoritative.
         c.execute("DELETE FROM playback_leases WHERE connector_id=%s AND viewer=%s AND item_id<>%s AND state='reserved'",(connector,viewer,item_id))
-        active=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND scope='download' AND expires_at>now()) AS n",(connector,connector)).fetchone()['n']
+        active=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS n",(connector,connector)).fetchone()['n']
         starts=c.execute("SELECT count(*) AS n FROM playback_starts WHERE connector_id=%s AND created_at>now()-%s*interval '1 second'",(connector,int(cfg.get('play_window_seconds',60)))).fetchone()['n']
         capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
         if active>=capacity or starts>=int(cfg.get('play_max_starts',10)):
@@ -87,12 +88,13 @@ def verified_direct_url(target,ua):
                 return target
     raise UpstreamError('网盘直链跳转次数超过限制')
 
-def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False):
+def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None):
     from .tv_playback import only_proxy
     redirect_only=bool(db.setting('gateway_policy',{}).get('redirect_only'))
     viewer=viewer or digest(ip+'\0'+ua)
     with db.tx() as c:
         rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND r.available AND r.retired_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(item_id,media_source_id,media_source_id)).fetchall()
+    if connector_id is not None:rows=[r for r in rows if r['connector_id']==connector_id]
     if not media_source_id and any(r['labels'].get('primary_source') for r in rows):
         rows=[r for r in rows if r['labels'].get('primary_source')]
     candidates=[]
@@ -104,7 +106,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
         proxy=delivery and not redirect_only and policy in ('proxy','auto') and row['config'].get('stream_proxy_enabled',False)
         if not direct and not proxy:continue
         with db.tx() as c:
-            count=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND scope='download' AND expires_at>now()) AS n",(row['connector_id'],row['connector_id'])).fetchone()['n']
+            count=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS n",(row['connector_id'],row['connector_id'])).fetchone()['n']
         capacity=max(1,int(row['config'].get('play_max_concurrent',2))-int(row['config'].get('play_reserved_slots',0)))
         weight=float(row['config'].get('weight',1))/(1+4*count/capacity+row['failures']*3+row['health'].get('latency_ms',0)/1000)
         for mode in (['redirect'] if direct else [])+(['proxy'] if proxy else []):
@@ -115,6 +117,8 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
     capacity=False;denied=False
     viewer=viewer or digest(ip+'\0'+ua)
     for _,r,mode in candidates:
+        if method=='HEAD' and mode=='redirect' and r['config'].get('head_compat') and r['size']>0:
+            return {'mode':'metadata','size':r['size'],'content_type':mimetypes.guess_type(r['path'])[0] or 'application/octet-stream'}
         if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id'],r['id']):
             capacity=True
             continue
@@ -184,7 +188,7 @@ def resolve(body:Resolve,x_jw_resolver:str=Header(default='')):
     secret=shared_secret()
     if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):
         raise HTTPException(403,'内部网关验证失败')
-    return choose(body.emby_item_id,body.ua,body.ip,body.viewer,True,body.media_source_id,delivery=True)
+    return choose(body.emby_item_id,body.ua,body.ip,body.viewer,body.method!='HEAD',body.media_source_id,delivery=True,method=body.method)
 
 @app.post('/internal/proxy')
 def proxy(body:stream_proxy.Request,x_jw_resolver:str=Header(default='')):
@@ -234,11 +238,15 @@ def source(rid:uuid.UUID,request:Request,sig:str=''):
     if len(secret)<32 or not hmac.compare_digest(expected,sig):
         raise HTTPException(403,'无效源引用')
     with db.tx() as c:
-        row=c.execute("SELECT emby_item_id,emby_source_id FROM resources WHERE available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) AND (id=%s OR labels->>'strm_anchor'=%s OR labels->>'replica_of'=%s) ORDER BY (id=%s) DESC LIMIT 1",(rid,str(rid),str(rid),rid)).fetchone()
+        row=c.execute("SELECT emby_item_id,emby_source_id,size,path,connector_id FROM resources WHERE available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) AND (id=%s OR labels->>'strm_anchor'=%s OR labels->>'replica_of'=%s) ORDER BY (id=%s) DESC LIMIT 1",(rid,str(rid),str(rid),rid)).fetchone()
     if not row or not row['emby_item_id']:
         raise HTTPException(503,'资源尚未映射')
+    if request.method=='HEAD' and row['size']>0:
+        return Response(headers={'Content-Length':str(row['size']),'Content-Type':mimetypes.guess_type(row['path'])[0] or 'application/octet-stream','Accept-Ranges':'bytes','Cache-Control':'no-store'})
+    from .probe_guard import require_permission
+    require_permission(row)
     ua=request.headers.get('user-agent','');ip=request.client.host
-    result=choose(row['emby_item_id'],ua,ip,enforce=False,media_source_id=row['emby_source_id'],delivery=True)
+    result=choose(row['emby_item_id'],ua,ip,enforce=False,media_source_id=row['emby_source_id'],delivery=True,connector_id=row['connector_id'])
     if result['mode']=='proxy':
         return stream_proxy.response(stream_proxy.Request(ticket=result['ticket'],method=request.method,range=request.headers.get('range',''),if_range=request.headers.get('if-range',''),viewer=digest(ip+'\0'+ua),ua=ua,ip=ip))
     return RedirectResponse(result['url'],302,

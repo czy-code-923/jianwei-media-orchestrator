@@ -11,7 +11,8 @@ def claim():
     hour=datetime.now(ZoneInfo(db.system().get('timezone','Asia/Shanghai'))).hour
     start,end=cfg['scan_window_start'],cfg['scan_window_end']
     if start!=end and not (start<=hour<end if start<end else hour>=start or hour<end):return None
-    accounts=[r for r in db.connectors('openlist') if not r['config'].get('playback_helper_for')]
+    rows=db.connectors('openlist');parents={r['config'].get('driver') for r in rows}
+    accounts=[r for r in rows if not r['config'].get('playback_helper_for') and not (r['config'].get('driver') in ('UCTV','QuarkTV') and {'UCTV':'UC','QuarkTV':'Quark'}[r['config']['driver']] in parents)]
     if not accounts:return None
     by_id={r['id']:r for r in accounts};now=int(time.time())
     with db.tx() as c:

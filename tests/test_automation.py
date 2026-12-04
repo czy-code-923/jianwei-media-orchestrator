@@ -100,7 +100,9 @@ def test_shared_strm_survives_replica_rescrape_and_removed_primary_anchor(monkey
     monkeypatch.setattr(gateway,'choose',lambda *a,**k:{'mode':'redirect','url':'https://cdn.example/video.mp4'})
     sig=hmac.new(b'x'*40,str(primary).encode(),hashlib.sha256).hexdigest()
     with TestClient(gateway.app) as client:
-        response=client.get('/internal/source/'+str(primary)+'?sig='+sig,follow_redirects=False)
+        from orchestrator.probe_guard import permission
+        with permission('native'):
+            response=client.get('/internal/source/'+str(primary)+'?sig='+sig,follow_redirects=False)
         assert response.status_code==302 and response.headers['location']=='https://cdn.example/video.mp4'
         with db.tx() as c:c.execute("UPDATE resources SET expires_at=now()-interval '1 minute' WHERE id=%s",(copy,))
         assert client.get('/internal/source/'+str(primary)+'?sig='+sig,follow_redirects=False).status_code==503

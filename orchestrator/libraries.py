@@ -65,6 +65,7 @@ def provision():
         if any(x['Name']==item['name'] for x in existing):raise HTTPException(409,'同名媒体库已存在，请先手动绑定目录：'+item['name'])
         opts={'ContentType':item['type'],'PreferredMetadataLanguage':'zh','MetadataCountryCode':'CN',
               'EnableRealtimeMonitor':False,'EnableChapterImageExtraction':False,'ExtractChapterImagesDuringLibraryScan':False,
+              'EnableMarkerDetection':False,'EnableMarkerDetectionDuringLibraryScan':False,'AutoGenerateChapters':False,'SaveLocalThumbnailSets':False,'ThumbnailImagesIntervalSeconds':-1,
               'SaveLocalMetadata':False,'PathInfos':[{'Path':item['emby_path']}],'EnableAutomaticSeriesGrouping':True}
         emby.api('POST','/Library/VirtualFolders',json={'Name':item['name'],'CollectionType':item['type'],'RefreshLibrary':False,'Paths':[item['emby_path']],'LibraryOptions':opts})
         made.append(item['name'])

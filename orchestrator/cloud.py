@@ -148,7 +148,7 @@ def save(body):
             cfg['read_only']=driver in ('QuarkTV','UCTV') or bool(drivers[driver]['config'].get('read_only'))
             from .scheduling import defaults
             cfg=defaults(cfg)
-            if proxy_only:cfg['redirect_compatible']=False
+            if proxy_only and not cfg.get('tv_playback_id'):cfg['redirect_compatible']=False
             cfg.setdefault('redirect_compatible',False)
             c.execute('INSERT INTO connectors(id,kind,name,enabled,config,secret) VALUES(%s,%s,%s,false,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,secret=excluded.secret,failures=0,circuit_until=NULL',(cid,'openlist',body.get('name') or mount,Jsonb(cfg),seal({'token':ctl.creds['token']})))
             db.audit('cloud_config','网盘账号已保存；连接测试通过后启用索引',cid,conn=c)
@@ -156,7 +156,7 @@ def save(body):
     from .security import redacted_error
     try:
         if row.get('status')!='work':raise UpstreamError('驱动尚未完成授权，请更新对应网盘登录信息',permanent=True)
-        with db.tx() as c:probe=c.execute("UPDATE connectors SET enabled=true WHERE id=%s AND COALESCE(config->>'deleting','false')<>'true' AND COALESCE(config->>'deleted','false')<>'true' RETURNING *",(cid,)).fetchone()
+        with db.tx() as c:probe=c.execute("UPDATE connectors SET enabled=CASE WHEN config ? 'playback_helper_for' THEN false ELSE true END WHERE id=%s AND COALESCE(config->>'deleting','false')<>'true' AND COALESCE(config->>'deleted','false')<>'true' RETURNING *",(cid,)).fetchone()
         if not probe:raise ValueError('账号已进入移除流程，不再启用')
         tested=OpenList(probe).test()
         with db.tx() as c:

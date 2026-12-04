@@ -57,7 +57,7 @@ def download_slot(row):
         cfg=live['config'];capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
         keep=max(1,int(cfg.get('background_reserved_slots',1)))
         playing=c.execute('SELECT count(*) AS n FROM playback_leases WHERE connector_id=%s AND expires_at>now()',(row['id'],)).fetchone()['n']
-        copying=c.execute("SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND scope='download' AND expires_at>now()",(row['id'],)).fetchone()['n']
+        copying=c.execute("SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()",(row['id'],)).fetchone()['n']
         if playing+copying>=capacity-keep:raise Deferred('保留前台观看槽位，后台跨盘下载等待；单槽位账号不并行拉取',retry_after=120)
         c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'download',now()+interval '3 minutes')",(lease,row['id']))
     def pulse():
@@ -67,7 +67,7 @@ def download_slot(row):
     def check():
         with db.tx() as c:
             live=c.execute('SELECT config,enabled FROM connectors WHERE id=%s',(row['id'],)).fetchone()
-            count=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND scope='download' AND expires_at>now()) AS n",(row['id'],row['id'])).fetchone()['n']
+            count=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS n",(row['id'],row['id'])).fetchone()['n']
         cfg=live['config'] if live else {};capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
         if not live or not live['enabled'] or count>capacity-max(1,int(cfg.get('background_reserved_slots',1))):raise Deferred('前台播放优先或槽位已调整，后台下载暂停并保留断点',retry_after=120)
     try:yield check

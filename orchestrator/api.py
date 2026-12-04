@@ -68,8 +68,10 @@ async def unexpected(request,exc):
     return JSONResponse({'detail':'操作未完成，请查看告警或检查连接配置'},500)
 
 def admin(request:Request):
+    from .request_guard import admit
     from .management import bridge_admin
     if bridge_admin(request):
+        admit(request,'bridge:'+request.state.bridge_uid)
         return
     token=request.cookies.get('jw_admin','')
     if len(token)<32:
@@ -79,6 +81,7 @@ def admin(request:Request):
     from .admin_accounts import credential
     if not row or row.get('username') and not credential(row['username']):
         raise HTTPException(401,'管理会话已过期')
+    admit(request,'local:'+str(row.get('username') or 'primary'))
 
 class Login(BaseModel):
     password:str=Field(min_length=1,max_length=200)
@@ -210,7 +213,7 @@ def save_connector(cid:uuid.UUID,body:Connector):
         if old and old['config'].get('managed_cloud'):
             for key in ['root','driver','managed_cloud','provider_capabilities']:
                 cfg[key]=old['config'].get(key)
-            if cfg.get('provider_capabilities',{}).get('only_proxy'):
+            if cfg.get('provider_capabilities',{}).get('only_proxy') and not cfg.get('tv_playback_id'):
                 cfg['redirect_compatible']=False
         encrypted=seal(unseal(old['secret']) | body.credentials if old else body.credentials) if body.credentials is not None else old['secret'] if old else ''
         if old and old['kind']!=body.kind:
@@ -230,7 +233,7 @@ def test_connector(cid:uuid.UUID):
         if row:row=c.execute('UPDATE connectors SET circuit_until=NULL,failures=0,next_allowed=now() WHERE id=%s RETURNING *',(cid,)).fetchone()
     if not row:
         raise HTTPException(404,'连接不存在')
-    if not row['enabled']:
+    if not row['enabled'] and not row['config'].get('playback_helper_for'):
         with db.tx() as c:row=c.execute('UPDATE connectors SET enabled=true WHERE id=%s RETURNING *',(cid,)).fetchone()
     try:
         result=adapter(row).test()
@@ -567,3 +570,9 @@ from . import request_dispatch
 request_dispatch.install(app,admin)
 from . import tv_playback
 tv_playback.install(app,admin)
+
+from .request_guard import BoundedBody
+app.add_middleware(BoundedBody)
+
+from . import storage_inspection
+storage_inspection.install(app,admin)

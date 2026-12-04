@@ -2,7 +2,9 @@
 
 求片追新与多网盘调度工作空间。独立管理界面与播放解析服务，通过限定权限的 API 与 [见微用户后台](https://github.com/czy-code-923/emby-cloud-runtime) 同步，不共享业务数据库。
 
-## 当前版本 v0.12.5
+## 当前版本 v0.13.0
+
+本轮新增受控Emby回源、UC网关HEAD兼容、后台防连点及本地占用核查；视频GET仍仅302。详见[扫描与调度安全](docs/扫描与操作安全-2026-12-04.md)。
 
 [当前双后台操作手册](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/当前部署与操作手册.md) · [网盘与PT配置](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/网盘与PT配置手册.md) · [主机运维](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/生产安全与运维手册.md)
 

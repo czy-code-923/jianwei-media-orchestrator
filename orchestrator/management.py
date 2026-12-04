@@ -390,8 +390,10 @@ def install(app,admin):
         with db.tx() as c:
             leases=c.execute("SELECT connector_id,item_id,state,count(*) AS viewers,max(expires_at) AS expires_at FROM playback_leases WHERE expires_at>now() GROUP BY connector_id,item_id,state").fetchall()
             hot=c.execute("SELECT item_id,count(DISTINCT viewer) AS viewers FROM playback_leases WHERE expires_at>now() AND state='playing' GROUP BY item_id ORDER BY viewers DESC LIMIT 20").fetchall()
+        with db.tx() as c:
+            loads=c.execute("SELECT c.id,(SELECT count(*) FROM playback_starts s WHERE s.connector_id=c.id AND s.created_at>now()-coalesce((c.config->>'play_window_seconds')::int,60)*interval '1 second') AS starts,(SELECT count(*) FROM account_leases a WHERE a.connector_id=c.id AND a.scope='download' AND a.expires_at>now()) AS downloads,(SELECT count(*) FROM account_leases a WHERE a.connector_id=c.id AND a.scope LIKE 'probe:%%' AND a.expires_at>now()) AS probes FROM connectors c WHERE c.kind='openlist'").fetchall()
         from .scheduling import PROFILES,profile
-        return {'leases':leases,'hot':hot,'profiles':[profile(k) for k in PROFILES],'settings':db.setting('gateway_policy',{'overflow':'retry','retry_after':10,'hot_threshold':3,'max_replicas':3,'auto_replicate':False})}
+        return {'account_load':loads,'leases':leases,'hot':hot,'profiles':[profile(k) for k in PROFILES],'settings':db.setting('gateway_policy',{'overflow':'retry','retry_after':10,'hot_threshold':3,'max_replicas':3,'auto_replicate':False})}
 
     @app.put('/api/gateway/accounts/{cid}',dependencies=[Depends(admin)])
     def gateway_account(cid:uuid.UUID,body:GatewaySettings):

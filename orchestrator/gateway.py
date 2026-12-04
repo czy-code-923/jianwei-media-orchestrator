@@ -35,6 +35,7 @@ class Resolve(BaseModel):
     method: str=Field(default='GET',pattern=r'^(GET|HEAD)$')
     viewer: str=Field(default='',max_length=64,pattern=r'^[a-f0-9]*$')
     media_source_id:str=Field(default='',max_length=100,pattern=r'^[A-Za-z0-9_-]*$')
+    source_item_id:str=Field(default='',max_length=100,pattern=r'^[A-Za-z0-9_-]*$')
 
 def _reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
     """同账号事务串行分配；API 并发和实际播放槽位分别计算。"""
@@ -49,9 +50,9 @@ def _reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
         if resource_id and not c.execute('SELECT 1 FROM resources WHERE id=%s AND connector_id=%s AND available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE',(resource_id,connector)).fetchone():return False
         cfg=account['config']
         own=c.execute('SELECT * FROM playback_leases WHERE viewer=%s AND item_id=%s FOR UPDATE',(viewer,item_id)).fetchone()
-        live=own and str(own['connector_id'])==str(connector) and own['media_source_id']==media_source_id and own['expires_at']>c.execute('SELECT now() AS n').fetchone()['n']
+        live=own and str(own['connector_id'])==str(connector) and own['expires_at']>c.execute('SELECT now() AS n').fetchone()['n']
         if live:
-            c.execute("UPDATE playback_leases SET expires_at=greatest(expires_at,now()+interval '90 seconds'),updated_at=now() WHERE viewer=%s AND item_id=%s",(viewer,item_id))
+            c.execute("UPDATE playback_leases SET media_source_id=%s,expires_at=greatest(expires_at,now()+interval '90 seconds'),updated_at=now() WHERE viewer=%s AND item_id=%s",(media_source_id,viewer,item_id))
             return True
         # Switching a player before a start event must not leave its previous
         # unconfirmed URL occupying the only account slot for ninety seconds.
@@ -116,18 +117,19 @@ def verified_direct_url(target,ua):
                 return target
     raise UpstreamError('网盘直链跳转次数超过限制')
 
-def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None):
+def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None,source_item_id=''):
     from .play_deadline import budget,SlowResolution
     try:
-        with budget():return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id)
+        with budget():return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id)
     except SlowResolution:raise HTTPException(503,'网盘直链签发暂慢，请稍后重试；没有回退到VPS视频代理',headers={'Retry-After':'2'}) from None
 
-def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None):
+def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None,source_item_id=''):
+    if source_item_id and not media_source_id:raise HTTPException(400,'指定版本属主时必须包含准确来源ID')
     from .tv_playback import only_proxy
     redirect_only=bool(db.setting('gateway_policy',{}).get('redirect_only'))
     viewer=viewer or digest(ip+'\0'+ua)
     with db.tx() as c:
-        rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND r.available AND r.retired_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(item_id,media_source_id,media_source_id)).fetchall()
+        rows=c.execute("SELECT r.*,c.config,c.secret,c.health,c.failures,c.enabled,c.circuit_until FROM resources r JOIN connectors c ON c.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND r.available AND r.retired_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND c.enabled AND (c.circuit_until IS NULL OR c.circuit_until<now()) ORDER BY c.failures,r.mapping_version DESC LIMIT 20",(source_item_id or item_id,media_source_id,media_source_id)).fetchall()
     if connector_id is not None:rows=[r for r in rows if r['connector_id']==connector_id]
     if not media_source_id and any(r['labels'].get('primary_source') for r in rows):
         rows=[r for r in rows if r['labels'].get('primary_source')]
@@ -232,7 +234,7 @@ def resolve(body:Resolve,x_jw_resolver:str=Header(default='')):
     secret=shared_secret()
     if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):
         raise HTTPException(403,'内部网关验证失败')
-    return choose(body.emby_item_id,body.ua,body.ip,body.viewer,body.method!='HEAD',body.media_source_id,delivery=True,method=body.method)
+    return choose(body.emby_item_id,body.ua,body.ip,body.viewer,body.method!='HEAD',body.media_source_id,delivery=True,method=body.method,source_item_id=body.source_item_id)
 
 @app.post('/internal/proxy')
 def proxy(body:stream_proxy.Request,x_jw_resolver:str=Header(default='')):
@@ -252,9 +254,9 @@ def playback(body:PlaybackEvent,x_jw_resolver:str=Header(default='')):
         raise HTTPException(403,'内部网关验证失败')
     with db.tx() as c:
         if body.event=='stop':
-            c.execute('DELETE FROM playback_leases WHERE viewer=%s AND item_id=%s',(body.viewer,body.item_id))
+            c.execute("DELETE FROM playback_leases l WHERE viewer=%s AND (item_id=%s OR media_source_id IN (SELECT emby_source_id FROM resources WHERE emby_item_id=%s AND emby_source_id<>''))",(body.viewer,body.item_id,body.item_id))
         else:
-            c.execute("UPDATE playback_leases SET state='playing',updated_at=now(),expires_at=now()+interval '180 seconds' WHERE viewer=%s AND item_id=%s AND expires_at>now()",(body.viewer,body.item_id))
+            c.execute("UPDATE playback_leases SET state='playing',updated_at=now(),expires_at=now()+interval '180 seconds' WHERE viewer=%s AND (item_id=%s OR media_source_id IN (SELECT emby_source_id FROM resources WHERE emby_item_id=%s AND emby_source_id<>'')) AND expires_at>now()",(body.viewer,body.item_id,body.item_id))
     return {'ok':True}
 
 class MediaInfo(BaseModel):

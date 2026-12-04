@@ -4,7 +4,7 @@ import httpx,pytest
 from psycopg.types.json import Jsonb
 from fastapi.testclient import TestClient
 from orchestrator import db,media,workflow,recognition,reconcile,duplicates,gateway,adapters,automation,scan_schedule,people,config
-from orchestrator.play_deadline import budget,remaining,SlowResolution
+from orchestrator.play_deadline import budget,remaining,timeout,SlowResolution
 from test_workflow import isolated,IDENT
 from test_sources_and_retention import source
 from test_automation import resource,row
@@ -127,3 +127,11 @@ def test_merged_upload_still_cleans_staging_only_after_proofs(monkeypatch):
     with db.tx() as c:
         assert c.execute('SELECT state FROM jobs WHERE id=%s',(job['id'],)).fetchone()['state']=='completed'
         assert c.execute('SELECT state FROM cleanup_receipts WHERE job_id=%s',(job['id'],)).fetchone()['state']=='deleted'
+
+
+def test_cold_provider_can_use_twelve_seconds_without_exceeding_outer_budget():
+    with budget():
+        left=remaining();limits=timeout()
+        assert 15<left<=16 and limits.read==12 and limits.connect==4
+    with budget(5):
+        assert timeout().read<=5 and timeout().connect<=4

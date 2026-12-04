@@ -19,10 +19,10 @@ def remaining():
 
 def timeout():
     left=remaining()
-    return httpx.Timeout(min(6,left),connect=min(3,left),write=min(3,left),pool=min(1,left)) if left is not None else None
+    return httpx.Timeout(min(12,left),connect=min(4,left),write=min(4,left),pool=min(1,left)) if left is not None else None
 
 @contextmanager
-def budget(seconds=14):
+def budget(seconds=16):
     prior=_end.get();token=_end.set(min(prior,time.monotonic()+seconds) if prior else time.monotonic()+seconds)
     try:yield
     finally:_end.reset(token)

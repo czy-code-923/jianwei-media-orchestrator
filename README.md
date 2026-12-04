@@ -2,7 +2,7 @@
 
 求片追新与多网盘调度工作空间。独立管理界面与播放解析服务，通过限定权限的 API 与 [见微用户后台](https://github.com/czy-code-923/emby-cloud-runtime) 同步，不共享业务数据库。
 
-## 当前版本 v0.13.0
+## 当前版本 v0.13.1
 
 本轮新增受控Emby回源、UC网关HEAD兼容、后台防连点及本地占用核查；视频GET仍仅302。详见[扫描与调度安全](docs/扫描与操作安全-2026-12-04.md)。
 
@@ -62,3 +62,5 @@ Python 3.12+，安装 `pip install '.[test]'`。使用可丢弃 PostgreSQL 设�
 ## 许可证与来源
 
 AGPL-3.0-or-later，见 LICENSE / NOTICE。Twilight、OpenStrm、OpenList、Prowlarr、Jackett、qBittorrent 的原许可证和署名各自保留。界面演示海报为本项目原创抽象 SVG，不代表真实影视库存。
+
+OpenList依赖修订版的源码、校验和恢复说明见[对应文档](vendor-patches/openlist-4.2.10/README.md)，其预发布不会替代普通程序版本。

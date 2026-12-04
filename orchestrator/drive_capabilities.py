@@ -38,10 +38,17 @@ def present(row,definition=None,native=None):
 
 def snapshot():
     with cloud.Control() as ctl:definitions=ctl.drivers();storages=ctl.storages()
-    items=[]
-    for row in db.connectors('openlist',enabled=False):
+    items=[];rows=db.connectors('openlist',enabled=False);by_id={str(r['id']):r for r in rows}
+    for row in rows:
         native=next((s for s in storages if row['config'].get('managed_cloud') and s['mount_path']==row['config'].get('root')),None)
-        items.append({'id':str(row['id']),'name':row['name'],'enabled':row['enabled'],'config':row['config'],'last_test':row['last_test'],'playback':present(row,definitions.get(row['config'].get('driver','')),native)})
+        parent=by_id.get(row['config'].get('playback_helper_for',''))
+        parent=parent if parent and parent['config'].get('tv_playback_id')==str(row['id']) else None
+        # Paired verification runs through the Cookie account's budget and TV
+        # path. A child's pre-pair HEAD failure is no longer its current proof.
+        proof_row=row|{'health':parent['health']} if parent else row
+        playback=present(proof_row,definitions.get(row['config'].get('driver','')),native)
+        playback['proof_account']=parent['name'] if parent else ''
+        items.append({'id':str(row['id']),'name':row['name'],'enabled':row['enabled'],'config':row['config'],'last_test':row['last_test'],'playback':playback})
     from .replicas import policy
     return {'items':items,'drivers':[declaration(k,v) for k,v in sorted(definitions.items())],'redirect_only':bool(policy().get('redirect_only'))}
 

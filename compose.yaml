@@ -24,7 +24,7 @@ x-app: &app
     database: {condition: service_healthy}
 services:
   openlist:
-    image: ${OPENLIST_IMAGE:-openlistteam/openlist:v4.2.9}
+    image: ${OPENLIST_IMAGE:-openlistteam/openlist:v4.2.10}
     restart: unless-stopped
     user: '10004:10004'
     mem_limit: 256m

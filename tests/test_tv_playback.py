@@ -64,3 +64,16 @@ def test_mount_boundary_and_brand_are_enforced(monkeypatch):
 def test_release_version_fields_match():
     root=Path(__file__).parents[1]
     assert (root/'VERSION').read_text().strip()==tomllib.loads((root/'pyproject.toml').read_text())['project']['version']==config.VERSION
+
+
+def test_paired_card_uses_current_parent_proof_without_overwriting_history(monkeypatch):
+    parent,tv,_=setup(monkeypatch)
+    tv_playback.bind(parent['id'],tv_playback.Pair(playback_id=tv['id'],path='/video.mkv',confirm_same_account=True))
+    with db.tx() as c:
+        c.execute('UPDATE connectors SET health=%s WHERE id=%s',(Jsonb({'playback_probes':{'playback':{'state':'failed','head':False}}}),tv['id']))
+    monkeypatch.setattr(cloud.Control,'drivers',lambda self:{},raising=False)
+    result=drive_capabilities.snapshot()
+    child=next(x for x in result['items'] if x['id']==str(tv['id']))
+    assert child['playback']['proof_account']=='cookie'
+    assert child['playback']['probes']['playback']['state']=='passed'
+    with db.tx() as c:assert c.execute('SELECT health FROM connectors WHERE id=%s',(tv['id'],)).fetchone()['health']['playback_probes']['playback']['state']=='failed'

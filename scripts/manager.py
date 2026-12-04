@@ -259,7 +259,7 @@ def install():
         run(['docker','pull','postgres:17-alpine']);image=run(['docker','image','inspect','postgres:17-alpine','--format','{{index .RepoDigests 0}}']).decode().strip()
         saveenv({'POSTGRES_PASSWORD':secrets.token_hex(24),'POSTGRES_IMAGE':image,'JW_IMAGE':'jianwei-media:'+(ROOT/'VERSION').read_text().strip(),'JW_LIBRARY':str(LEGACY/'runtime/media/jianwei'),'JW_LEGACY_MEDIA':str(LEGACY/'runtime/media')})
     env=environ()
-    for variable,reference in [('OPENLIST_IMAGE','openlistteam/openlist:v4.2.9'),('QBIT_IMAGE','lscr.io/linuxserver/qbittorrent:5.3.1')]:
+    for variable,reference in [('OPENLIST_IMAGE','openlistteam/openlist:v4.2.10'),('QBIT_IMAGE','lscr.io/linuxserver/qbittorrent:5.3.1')]:
         if variable not in env:
             run(['docker','pull',reference]);env[variable]=run(['docker','image','inspect',reference,'--format','{{index .RepoDigests 0}}']).decode().strip()
     env.setdefault('OPENLIST_ADMIN_PASSWORD',secrets.token_urlsafe(32))

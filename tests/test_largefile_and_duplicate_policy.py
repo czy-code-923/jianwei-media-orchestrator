@@ -83,13 +83,14 @@ def test_portraits_are_small_budgeted_and_can_be_disabled(tmp_path):
     assert not db.setting('people_queue:movie')
     db.save_setting('automation',{'people_images':True,'people_budget_mib':1});assert not people.allowed()
 
-def test_slow_link_does_not_circuit_account_or_keep_reserved_slot(monkeypatch):
+@pytest.mark.parametrize('transport_error',[httpx.ReadTimeout,httpx.RemoteProtocolError])
+def test_slow_link_does_not_circuit_account_or_keep_reserved_slot(monkeypatch,transport_error):
     cid=source('openlist',root='/drive',redirect_compatible=True,play_max_concurrent=6)
     rid=resource('/drive/huge.mkv',IDENT,cid,mapped=True,size=98_888_781_986)
     calls=[]
     class Cloud:
         def __init__(self,*a):pass
-        def link(self,*a,**kw):calls.append(1);raise httpx.ReadTimeout('network')
+        def link(self,*a,**kw):calls.append(1);raise transport_error('network')
     monkeypatch.setattr(gateway,'OpenList',Cloud)
     for n in range(2):
         with pytest.raises(Exception) as e:gateway.choose('native','CapyPlayer','ip','a'*64,delivery=True)

@@ -26,6 +26,9 @@ class NeedsProxy(UpstreamError):
     requires_proxy=True
     def __init__(self,message):super().__init__(message,status=409)
 
+class CloudObjectMissing(UpstreamError):
+    def __init__(self):super().__init__('所选版本的网盘路径暂未找到；保留索引等待重新定位',status=404,retry_after=30)
+
 class DirectFileDenied(UpstreamError):
     """A CDN denial for one file must not disable the whole cloud account."""
     def __init__(self,status=403):super().__init__('网盘拒绝此文件的原文件直链权限；请检查会员、文件权限或选择已验证副本',status=status,retry_after=60)
@@ -276,6 +279,7 @@ class OpenList(Adapter):
         raw_api=bool(self.cfg.get('managed_cloud'))
         data = self.json('POST', '/api/fs/link' if raw_api else '/api/fs/get', json={'path': playback_path(self.cfg,path), 'password': self.secret.get('path_password','')},headers={'Authorization': self.secret.get('token',''), 'User-Agent': ua},playback_priority=priority)
         if data.get('code') != 200:
+            if int(data.get('code',500)) in (404,500) and 'failed to get file: object not found' in str(data.get('message','')).lower():raise CloudObjectMissing()
             raise UpstreamError('无法取得网盘直链', int(data.get('code',500)))
         result = data.get('data') or {}
         url = result.get('url' if raw_api else 'raw_url', '')
@@ -293,9 +297,11 @@ class OpenList(Adapter):
                 try:return anonymous_media_link(url,ua)
                 except Exception as e:
                     if isinstance(e,Deferred):raise
-                    if isinstance(e,httpx.TimeoutException):
+                    if isinstance(e,EndpointUnavailable):raise Deferred(e.safe_message,retry_after=30) from None
+                    if isinstance(e,httpx.TransportError):
                         from .play_deadline import remaining,SlowResolution
                         if remaining() is not None:raise SlowResolution() from None
+                        raise Deferred('匿名媒体探测暂未完成，保留授权并低频重试',retry_after=30) from None
                     if isinstance(e,UpstreamError) and e.status==429:raise
                     if isinstance(e,UpstreamError) and e.status in (401,403):raise DirectFileDenied(e.status) from None
                     raise NeedsProxy('该文件免Cookie直链验证未通过，驱动附带'+', '.join(required[:5])+'请求头；可使用已验证的VPS代理') from None

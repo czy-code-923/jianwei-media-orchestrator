@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse,Response
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from . import config, db
-from .adapters import OpenList, UpstreamError, Deferred,DirectFileDenied
+from .adapters import OpenList, UpstreamError, Deferred,DirectFileDenied,CloudObjectMissing
 from .security import digest, endpoint, seal, unseal
 from . import stream_proxy,drive_capabilities
 from .network_pool import range_client
@@ -150,7 +150,7 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
             # over a healthy direct replica on another account.
             candidates.append(((mode=='redirect',bool(sticky and sticky['connector_id']==row['connector_id']),weight),row,mode))
     candidates.sort(key=lambda x:x[0],reverse=True)
-    capacity=False;denied=False;slow=False
+    capacity=False;denied=False;slow=False;missing=False
     viewer=viewer or digest(ip+'\0'+ua)
     for _,r,mode in candidates:
         from .play_deadline import remaining,SlowResolution
@@ -177,7 +177,8 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
                 from .adapters import VerifiedMediaURL
                 return {'url':str(target) if isinstance(target,VerifiedMediaURL) else verified_direct_url(target,ua)}
             except DirectFileDenied:return {'direct_denied':True}
-            except httpx.TimeoutException:return {'temporary_wait':True}
+            except CloudObjectMissing:return {'object_missing':True}
+            except httpx.TransportError:return {'temporary_wait':True}
             except Deferred as error:
                 from .play_deadline import SlowResolution
                 if isinstance(error,SlowResolution):return {'temporary_wait':True}
@@ -188,6 +189,15 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
             if value.get('temporary_wait'):
                 from .play_deadline import SlowResolution
                 raise SlowResolution()
+            if value.get('object_missing'):
+                missing=True
+                if enforce:release(r['connector_id'],item_id,viewer)
+                with db.tx() as c:
+                    changed=c.execute("UPDATE resources SET available=false,missing_since=coalesce(missing_since,now()),mapping_version=mapping_version+1 WHERE id=%s AND path=%s AND available AND retired_at IS NULL RETURNING id",(r['id'],r['path'])).fetchone()
+                    if changed:
+                        c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
+                        db.audit('gateway_resource_missing','此版本路径暂未找到，保留原生ID、元数据和强散列用于增量重新定位；账号与其他文件继续可用',r['id'],conn=c)
+                continue
             if value.get('direct_denied'):
                 denied=True
                 if enforce:release(r['connector_id'],item_id,viewer)
@@ -200,7 +210,7 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
             return result(value)
         except Exception as e:
             from .play_deadline import SlowResolution
-            if isinstance(e,httpx.TimeoutException):e=SlowResolution()
+            if isinstance(e,httpx.TransportError):e=SlowResolution()
             auto_fallback=mode=='redirect' and delivery and drive_capabilities.mode(r['config'])=='auto' and r['config'].get('stream_proxy_enabled') and not isinstance(e,Deferred) and getattr(e,'status',0) not in (401,403,429)
             if enforce and not auto_fallback and not getattr(e,'shared_wait',False):release(r['connector_id'],item_id,viewer)
             if isinstance(e,Deferred):
@@ -214,8 +224,9 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
                 else:
                     c.execute("UPDATE connectors SET failures=failures+1,circuit_until=now()+interval '120 seconds' WHERE id=%s",(r['connector_id'],))
                     c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
-                    db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],conn=c)
+                    db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],{'exception':type(e).__name__,'status':getattr(e,'status',0)},conn=c)
     if slow:raise HTTPException(503,'网盘直链签发暂慢，已保留授权；稍后重试或选择健康等价副本',headers={'Retry-After':'2'})
+    if missing:raise HTTPException(409,'所选版本的网盘路径暂未找到，请刷新影片资料或在媒体管家重新定位；其他版本及账号未被停用')
     if denied:raise HTTPException(424,'网盘拒绝此文件的原文件直链权限，请检查会员、授权或切换已验证副本；未使用VPS视频代理')
     if capacity:
         raise HTTPException(429,'共享槽位繁忙，后台已收到让出请求，请重试或选择健康副本',headers={'Retry-After':'2'})
@@ -268,13 +279,16 @@ def media_info(body:MediaInfo,x_jw_resolver:str=Header(default='')):
     if len(secret)<32 or not hmac.compare_digest(secret,x_jw_resolver):
         raise HTTPException(403,'内部网关验证失败')
     with db.tx() as c:
-        rows=c.execute("SELECT emby_item_id,emby_source_id,size,path,labels FROM resources WHERE emby_item_id=ANY(%s) AND available AND verified_at IS NOT NULL ORDER BY coalesce((labels->>'primary_source')::boolean,false),mapping_version",(body.ids,)).fetchall()
+        rows=c.execute("SELECT emby_item_id,emby_source_id,size,path,labels,(available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now())) AS available FROM resources WHERE emby_item_id=ANY(%s) AND verified_at IS NOT NULL ORDER BY coalesce((labels->>'primary_source')::boolean,false),mapping_version",(body.ids,)).fetchall()
     items={}
     for r in rows:
-        entry={'size':r['size'],'extension':r['path'].rsplit('.',1)[-1].lower(),'labels':r['labels']}
+        entry={'size':r['size'],'extension':r['path'].rsplit('.',1)[-1].lower(),'labels':r['labels'],'available':r['available']}
         old=items.setdefault(r['emby_item_id'],{'sources':{}})
-        old.update(entry)
-        if r['emby_source_id']:old['sources'][r['emby_source_id']]=entry
+        usable=old.get('available',False) or entry['available']
+        old.update(entry);old['available']=usable
+        if r['emby_source_id']:
+            entry=entry|{'available':entry['available'] or old['sources'].get(r['emby_source_id'],{}).get('available',False)}
+            old['sources'][r['emby_source_id']]=entry
     return {'items':items}
 
 @app.api_route('/internal/source/{rid}',methods=['GET','HEAD'])

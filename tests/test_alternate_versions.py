@@ -53,3 +53,53 @@ def test_switching_version_does_not_consume_second_single_account_slot():
     with db.tx() as c:
         rows=c.execute('SELECT media_source_id FROM playback_leases').fetchall()
         assert rows==[{'media_source_id':'alternate-source'}]
+
+
+def test_missing_file_isolated_without_disabling_healthy_account(monkeypatch):
+    from test_automation import row
+    from orchestrator import reconcile
+    cid,primary,alternate=versions();seen=[]
+    class Cloud:
+        def __init__(self,*a):pass
+        def link(self,path,*a,**kw):
+            seen.append(path)
+            if 'alternate' in path:raise adapters.CloudObjectMissing()
+            return adapters.VerifiedMediaURL('https://cdn.example.test/main.mkv')
+    monkeypatch.setattr(gateway,'OpenList',Cloud)
+    with pytest.raises(Exception) as exc:gateway.choose('native','Yamby','ip','a'*64,media_source_id='alternate-source',source_item_id='alternate-owner')
+    assert exc.value.status_code==409 and not row(alternate)['available'] and row(primary)['available']
+    assert gateway.choose('native','Yamby','ip','a'*64,media_source_id='version').endswith('/main.mkv')
+    with db.tx() as c:
+        assert c.execute('SELECT failures,circuit_until FROM connectors WHERE id=%s',(cid,)).fetchone()=={'failures':0,'circuit_until':None}
+    token='x'*40;db.save_setting('gateway_secret',seal({'token':token}))
+    client=TestClient(gateway.app)
+    info=client.post('/internal/media-info',headers={'X-JW-Resolver':token},json={'ids':['native','alternate-owner']}).json()['items']
+    assert info['native']['sources']['version']['available'] and not info['alternate-owner']['sources']['alternate-source']['available']
+    with db.tx() as c:reconcile.observed(c,{'id':cid},'/drive/alternate.mkv',{'size':98888781986,'hash_info':{'sha1':'b'*40}})
+    assert row(alternate)['available'] and row(alternate)['emby_item_id']=='alternate-owner'
+
+
+def test_same_version_remains_visible_when_an_equivalent_copy_survives():
+    cid,primary,alternate=versions()
+    resource('/drive/copy.mkv',IDENT,cid,'a'*40,mapped=True)
+    with db.tx() as c:c.execute('UPDATE resources SET available=false,missing_since=now() WHERE id=%s',(primary,))
+    db.save_setting('gateway_secret',seal({'token':'x'*40}))
+    result=gateway.media_info(gateway.MediaInfo(ids=['native']),'x'*40)
+    assert result['items']['native']['sources']['version']['available']
+
+
+def test_openlist_missing_lookup_and_transport_are_distinct(monkeypatch):
+    import httpx
+    from orchestrator.play_deadline import budget
+    cloud=object.__new__(adapters.OpenList);cloud.cfg={'managed_cloud':True,'driver':'115 Cloud','root':'/drive'};cloud.secret={};cloud.host='openlist'
+    monkeypatch.setattr(cloud,'json',lambda *a,**kw:{'code':500,'message':'failed link: failed to get file: object not found'})
+    with pytest.raises(adapters.CloudObjectMissing):cloud.link('/drive/missing.mkv','ua')
+    monkeypatch.setattr(cloud,'json',lambda *a,**kw:{'code':200,'data':{'url':'https://cdn.example.test/file','header':{'Cookie':'fixture-private'}}})
+    def broken(*a):raise httpx.RemoteProtocolError('closed')
+    monkeypatch.setattr(adapters,'anonymous_media_link',broken)
+    with budget():
+        with pytest.raises(adapters.Deferred):cloud.link('/drive/file.mkv','ua')
+    with pytest.raises(adapters.Deferred):cloud.link('/drive/file.mkv','ua')
+    def unresolved(*a):raise adapters.EndpointUnavailable('dns')
+    monkeypatch.setattr(adapters,'anonymous_media_link',unresolved)
+    with pytest.raises(adapters.Deferred):cloud.link('/drive/file.mkv','ua')

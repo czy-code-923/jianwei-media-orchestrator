@@ -12,7 +12,7 @@ def cache_seconds(value,requested,now=None):
     now=time.time() if now is None else now
     ttl=min(600,max(5,int(requested)))
     if value.get('temporary_wait'):return 2
-    if value.get('direct_denied'):return min(ttl,30)
+    if value.get('direct_denied') or value.get('object_missing'):return min(ttl,30)
     query=parse_qs(urlsplit(value.get('url','')).query);deadlines=[]
     for name in ('expires','Expires','expire','exp','e','t'):
         for raw in query.get(name,[]):

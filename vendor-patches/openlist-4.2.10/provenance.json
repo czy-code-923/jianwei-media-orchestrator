@@ -1,0 +1,12 @@
+{
+  "upstream_commit": "7c26f1012c2951441233dce4ef309753fc76165d",
+  "upstream_tag": "v4.2.10",
+  "upstream": "https://github.com/OpenListTeam/OpenList",
+  "frontend": "https://github.com/OpenListTeam/OpenList-Frontend/releases/tag/v4.2.10",
+  "toolchain": "golang@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280",
+  "base_image": "openlistteam/openlist@sha256:a014c4d7c9ea4960a57eb22d0541c1753d141016846e8e0f67f3547d573d4547",
+  "upstream_archive_sha256": "4e45a675ee4719a98038a64f0f2095bd82146bb7342466f42d2407f5d3e701f7",
+  "frontend_archive_sha256": "4e137046ef350ca847bff145824ed2ffe9948a05c39a6e269b80c69eb13fc636",
+  "binary_sha256": "7391f3ee717450e93fec751275838f91765f45711f90da6af356b0d47f667f12",
+  "frontend_source_sha256": "b847ca699a497efd43b8c2b512bb278e7c36466cf3f49be809797eb3a8b1de9f"
+}

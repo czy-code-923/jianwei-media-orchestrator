@@ -192,6 +192,7 @@ def one():
     thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
     try:step(task)
     except Exception as e:
+        if isinstance(e,httpx.ReadTimeout):e=Deferred('来源读取暂慢，已保存断点；稍后继续并优先让出播放',retry_after=60)
         attempt=task['attempts']+(0 if isinstance(e,Deferred) else 1)
         delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))
         with db.tx() as c:c.execute("UPDATE replica_tasks SET state=CASE WHEN %s THEN 'failed' ELSE state END,attempts=%s,error=%s,next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(getattr(e,'permanent',False) or attempt>=8,attempt,redacted_error(e),delay,task['id']))

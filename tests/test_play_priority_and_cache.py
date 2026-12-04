@@ -79,3 +79,14 @@ def test_new_viewer_gets_separate_cache_and_mapping_changes_invalidate_it(monkey
     with db.tx() as c:c.execute('UPDATE connectors SET enabled=false WHERE id=%s',(cid,))
     with pytest.raises(Exception) as e:gateway.choose('native','same-player','ip','a'*64)
     assert e.value.status_code==404 and len(calls)==3
+
+def test_slow_background_read_keeps_checkpoint_without_exhausting_failure_budget(monkeypatch):
+    import httpx
+    cid=source('openlist');target=source('openlist');rid=resource('/drive/original.mp4',account=cid,mapped=True);tid=uuid.uuid4()
+    with db.tx() as c:c.execute("INSERT INTO replica_tasks(id,source_id,target_id,state,attempts,context) VALUES(%s,%s,%s,'downloading',7,%s)",(tid,rid,target,Jsonb({'offset':123})))
+    def slow(task):raise httpx.ReadTimeout('isolated slow source')
+    monkeypatch.setattr(replicas,'step',slow)
+    assert replicas.one()
+    with db.tx() as c:
+        row=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(tid,)).fetchone()
+        assert row['state']=='downloading' and row['attempts']==7 and row['context']['offset']==123 and row['lease_until'] is None

@@ -217,9 +217,15 @@ def one():
     except Deferred as error:
         with db.tx() as c:c.execute("UPDATE resource_automation SET lease_until=NULL,next_run=now()+%s*interval '1 second',last_error=%s WHERE id=%s",(min(3600,max(5,error.retry_after)),redacted_error(error),batch['id']))
     except Exception as error:
-        if isinstance(error,UpstreamError) and not error.permanent and batch['attempts']<7:
-            delay=min(21600,max(error.retry_after,30*2**batch['attempts']))
-            with db.tx() as c:c.execute("UPDATE resource_automation SET lease_until=NULL,attempts=attempts+1,next_run=now()+%s*interval '1 second',last_error=%s WHERE id=%s AND cursor=%s",(delay,redacted_error(error),batch['id'],batch['cursor']))
+        if isinstance(error,UpstreamError) and not error.permanent:
+            # One unavailable metadata source must not hold all later files at
+            # the head of a batch. Retry this resource in a later bounded pass.
+            delay=min(21600,max(1800,error.retry_after))
+            result={'id':str(rid),'path':resource['path'] if resource else '', 'state':'waiting','reason':redacted_error(error)+'；此项延后重试，其他资源继续处理'}
+            with db.tx() as c:
+                if resource:c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb({'automation_retry_at':int(time.time())+delay,'recognition':{'state':'waiting','reason':result['reason']}}),rid))
+                c.execute("UPDATE resource_automation SET cursor=cursor+1,results=results||%s,state=%s,lease_until=NULL,attempts=0,last_error='',updated_at=now() WHERE id=%s AND cursor=%s",(Jsonb([result]),'completed' if batch['cursor']+1==len(batch['ids']) else 'running',batch['id'],batch['cursor']))
+                db.audit('recognition_wait',result['reason'],rid,conn=c)
             return True
         result={'id':str(rid),'state':'failed','reason':str(error.detail)[:200] if isinstance(error,HTTPException) else redacted_error(error)}
         if resource:

@@ -98,3 +98,16 @@ def test_native_probe_targets_requested_version_and_rejects_other_versions(monke
     monkeypatch.setattr(e,'api',api)
     with pytest.raises(Deferred):e.probe('movie','wanted')
     assert seen[0]['MediaSourceId']=='wanted' and not seen[0]['EnableTranscoding']
+
+def test_unavailable_metadata_does_not_hold_later_files_in_batch(monkeypatch):
+    ids=[resource('/cloud/unavailable.mkv'),resource('/cloud/next.mkv')]
+    def identify(r):
+        if r['id']==ids[0]:raise UpstreamError('资料源暂不可用',retry_after=120)
+        return {'state':'manual','reason':'需要确认片名'}
+    monkeypatch.setattr(recognition,'identify',identify)
+    submitted=recognition.submit(recognition.AutoOrganize(ids=ids,organize=False))
+    assert recognition.one() and recognition.one()
+    with db.tx() as c:batch=c.execute('SELECT * FROM resource_automation WHERE id=%s',(submitted['id'],)).fetchone()
+    assert batch['state']=='completed' and batch['cursor']==2
+    assert {r['state'] for r in batch['results']}=={'waiting','manual'}
+    assert row(ids[0])['labels']['automation_retry_at']>time.time()

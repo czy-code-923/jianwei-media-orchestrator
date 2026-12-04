@@ -509,7 +509,7 @@ class Emby(Adapter):
     def changed(self, paths):
         self.api('POST','/Library/Media/Updated',json={'Updates':[{'Path':p,'UpdateType':'Created'} for p in paths[:100]]})
 
-    def probe(self,item_id):
+    def probe(self,item_id,source_id=''):
         from .background_budget import busy
         if busy():raise Deferred('主机繁忙，媒体探测稍后继续，优先保障播放',retry_after=60)
         # STRM streams are probed by PlaybackInfo, not by a metadata refresh.
@@ -519,8 +519,9 @@ class Emby(Adapter):
         if not owner:raise Deferred('缺少可用于媒体探测的 Emby 管理用户',retry_after=600)
         from .probe_guard import permission
         with permission(item_id):
-            result=self.api('POST','/Items/'+str(item_id)+'/PlaybackInfo',json={'UserId':owner['Id'],'IsPlayback':True,'EnableDirectPlay':True,'EnableDirectStream':False,'EnableTranscoding':False,'AutoOpenLiveStream':False},timeout=90).json()
+            result=self.api('POST','/Items/'+str(item_id)+'/PlaybackInfo',json={'UserId':owner['Id'],'IsPlayback':True,'EnableDirectPlay':True,'EnableDirectStream':False,'EnableTranscoding':False,'AutoOpenLiveStream':False,**({'MediaSourceId':source_id} if source_id else {})},timeout=90).json()
         sources=result.get('MediaSources') or []
+        if source_id:sources=[s for s in sources if s.get('Id')==source_id]
         if result.get('ErrorCode') or not sources or not any(s.get('MediaStreams') for s in sources):
             raise Deferred('Emby 尚未取得真实媒体编码信息，保留资源并稍后重试',retry_after=300)
         return {'Id':str(item_id),'MediaSources':sources}

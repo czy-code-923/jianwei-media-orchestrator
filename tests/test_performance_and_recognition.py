@@ -84,3 +84,17 @@ def test_cast_queue_is_idempotent_and_persists_ssd_plan():
         rows=c.execute("SELECT value FROM settings WHERE key='people_queue:61'").fetchall()
     assert len(rows)==1 and rows[0]['value']['cursor']==0
     assert b'<actor>' in media.nfo({'_title':'作品',**meta},{'source':'tmdb','media_id':1,'media_type':'movie'})
+
+def test_native_probe_targets_requested_version_and_rejects_other_versions(monkeypatch):
+    from orchestrator.adapters import Emby
+    e=object.__new__(Emby);seen=[]
+    class Response:
+        def __init__(self,data):self.data=data
+        def json(self):return self.data
+    def api(method,path,**kw):
+        if path=='/Users':return Response([{'Id':'owner','Policy':{'IsAdministrator':True}}])
+        seen.append(kw['json'])
+        return Response({'MediaSources':[{'Id':'default','MediaStreams':[{}]},{'Id':'wanted','MediaStreams':[]}]})
+    monkeypatch.setattr(e,'api',api)
+    with pytest.raises(Deferred):e.probe('movie','wanted')
+    assert seen[0]['MediaSourceId']=='wanted' and not seen[0]['EnableTranscoding']

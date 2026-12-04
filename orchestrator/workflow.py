@@ -417,7 +417,7 @@ def step(job):
                 if f['id'] in ctx.get('native_probed',[]):continue
                 with db.tx() as c:resource=c.execute('SELECT emby_item_id,emby_source_id,labels FROM resources WHERE id=%s',(f['id'],)).fetchone()
                 if not resource or not resource['emby_item_id']:raise Deferred('等待文件映射提交后再探测媒体',retry_after=60)
-                info=emby.probe(resource['emby_item_id'])
+                info=emby.probe(resource['emby_item_id'],resource['emby_source_id'])
                 source=next((s for s in info['MediaSources'] if s.get('Id')==resource['emby_source_id'] and s.get('MediaStreams')),None)
                 if not source:
                     # Emby can replace provisional STRM source IDs after probe.

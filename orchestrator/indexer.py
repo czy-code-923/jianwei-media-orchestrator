@@ -126,6 +126,8 @@ def main():
     from . import sync
     from .security import redacted_error
     db.migrate()
+    from . import share_intake
+    share_intake.recover_manual_handoffs()
     owner='worker-'+uuid.uuid4().hex
     last_pull=0
     last_cloud=0

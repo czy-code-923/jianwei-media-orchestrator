@@ -152,3 +152,15 @@ def install(app,admin):
             c.execute("UPDATE feed_entries SET state='pending',manual_run=true,next_run=now(),attempts=0,error='' WHERE feed_id=%s AND state='review' AND job_id IS NULL",(fid,))
             db.audit('share_identity_hint','已补充分享作品名，重新排队自动匹配；未修改已入库资源',fid,conn=c)
         return {'ok':True,'message':'已补充作品名并重新排队；已有任务和已入库资源保持'}
+
+
+def recover_manual_handoffs():
+    """Restore only the persisted user intent lost by older recognition workers."""
+    with db.tx() as c:
+        rows=c.execute("""UPDATE jobs j SET context=(j.context-'automatic_origin')||'{"manual_run":true}'::jsonb,
+          next_run=least(j.next_run,now()) FROM feed_entries e JOIN feeds f ON f.id=e.feed_id
+          WHERE e.job_id=j.id AND e.manual_run AND e.state='importing' AND f.config->>'share_intake'='true'
+          AND j.state IN ('searching','downloading','uploading','verifying','importing') AND NOT j.cancel_requested
+          AND j.context->>'manual_run' IS DISTINCT FROM 'true' RETURNING j.id""").fetchall()
+        if rows:db.audit('share_handoff_recovery','恢复手动分享的入库执行意图，未修改进度、文件或工作器租约','',{'count':len(rows)},conn=c)
+    return len(rows)

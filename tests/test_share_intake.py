@@ -183,3 +183,65 @@ def test_new_account_file_does_not_reuse_completed_title_only_job(monkeypatch):
   resource=c.execute('SELECT * FROM resources').fetchone()
  assert job['id']!=old['id'] and job['state']=='verifying' and '@resource:' in job['asset_key']
  assert resource['provider_hash']=='a'*40
+
+
+def test_manual_intake_gets_next_slot_ahead_of_background_work():
+ from orchestrator import workflow
+ bg=workflow.create_job('background',{'source':'tmdb','media_id':123,'media_type':'movie'})
+ manual=workflow.create_job('manual',{'source':'tmdb','media_id':124,'media_type':'movie'})
+ with db.tx() as c:c.execute("UPDATE jobs SET context=jsonb_build_object('manual_run',true) WHERE id=%s",(manual['id'],))
+ assert workflow.claim('manual-priority')['id']==manual['id']
+ assert workflow.claim('background-still-runs')['id']==bg['id']
+
+
+def test_automatic_recognition_never_demotes_existing_manual_job(monkeypatch):
+ from orchestrator import workflow,recognition
+ cid=account();ident={'source':'tmdb','media_id':123,'media_type':'movie'}
+ rid=workflow.save_resource({'identity':ident},cid,'/drive/Inbox/Film.mkv',100)
+ job=workflow.create_job('manual',ident,resource_id=rid)
+ with db.tx() as c:c.execute("UPDATE jobs SET context=jsonb_build_object('manual_run',true),state='verifying' WHERE id=%s",(job['id'],))
+ recognition.submit(recognition.AutoOrganize(ids=[rid]),automatic=True)
+ monkeypatch.setattr(recognition,'identify',lambda *a:{'state':'matched'})
+ monkeypatch.setattr(recognition,'queue_resource',lambda *a:{'id':str(job['id']),'skipped':True,'message':'already queued'})
+ assert recognition.one()
+ with db.tx() as c:saved=c.execute('SELECT context FROM jobs WHERE id=%s',(job['id'],)).fetchone()['context']
+ assert saved['manual_run'] and not saved.get('automatic_origin')
+
+
+def test_share_handoff_does_not_overwrite_a_job_acquired_by_another_worker(monkeypatch):
+ from orchestrator import workflow
+ feed,entry=item();ident={'source':'tmdb','media_id':123,'media_type':'movie'}
+ entry['identity']=ident;entry['state']='transferring';entry['config']=entry['config']|{'auto_recognize':False}
+ class Provider:
+  def __init__(self,row):pass
+  def destination(self,f):return '0','/drive/Inbox'
+ class Drive:
+  def __init__(self,row):pass
+  def stat(self,p):return {'size':100,'is_dir':False,'hash_info':{'sha1':'b'*40}}
+ monkeypatch.setattr(feeds,'Share115',Provider);monkeypatch.setattr(feeds,'OpenList',Drive)
+ original=workflow.create_job
+ def reserved(*a,**kw):
+  assert kw['hold_for_dispatch'] is True
+  job=original(*a,**kw)
+  assert job['state']=='blocked'
+  with db.tx() as c:c.execute("UPDATE jobs SET state='verifying',context=%s,lease_owner='another',lease_until=now()+interval '2 minutes' WHERE id=%s",(Jsonb({'files':[{'name':'preserve'}],'manual_run':True}),job['id']))
+  return job
+ monkeypatch.setattr(workflow,'create_job',reserved)
+ monkeypatch.setattr(feeds.media,'metadata',lambda *a:{'_title':'fixture'})
+ feeds.transfer_entry(entry)
+ with db.tx() as c:job=c.execute('SELECT * FROM jobs').fetchone()
+ assert job['context']['files']==[{'name':'preserve'}] and job['context']['manual_run']
+ assert job['lease_owner']=='another'
+
+
+def test_recover_handoff_uses_durable_manual_intent_and_preserves_lease():
+ from orchestrator import workflow
+ feed,entry=item();ident={'source':'tmdb','media_id':123,'media_type':'movie'}
+ job=workflow.create_job('manual share',ident)
+ with db.tx() as c:
+  c.execute("UPDATE jobs SET state='verifying',context=%s,lease_owner='current',lease_until=now()+interval '2 minutes' WHERE id=%s",(Jsonb({'automatic_origin':True,'files':[{'path':'keep'}]}),job['id']))
+  c.execute("UPDATE feed_entries SET state='importing',job_id=%s,manual_run=true WHERE id=%s",(job['id'],entry['id']))
+ assert intake.recover_manual_handoffs()==1 and intake.recover_manual_handoffs()==0
+ with db.tx() as c:saved=c.execute('SELECT * FROM jobs WHERE id=%s',(job['id'],)).fetchone()
+ assert saved['state']=='verifying' and saved['lease_owner']=='current'
+ assert saved['context']=={'manual_run':True,'files':[{'path':'keep'}]}

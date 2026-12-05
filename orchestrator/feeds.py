@@ -365,11 +365,16 @@ def transfer_entry(entry):
             from .reconcile import fingerprint
             fid,sha=fingerprint(info)
             with db.tx() as c:c.execute("UPDATE resources SET provider_file_id=CASE WHEN %s<>'' THEN %s ELSE provider_file_id END,provider_hash=CASE WHEN %s<>'' THEN %s ELSE provider_hash END WHERE id=%s",(fid,fid,sha,sha,resource_id))
-        job=workflow.create_job(entry.get('display_title') or entry['title'],identity,policy|{'mode':'cloud_direct'},**({'resource_id':resource_id} if resource_id else {}))
+        job=workflow.create_job(entry.get('display_title') or entry['title'],identity,policy|{'mode':'cloud_direct'},**({'resource_id':resource_id,'hold_for_dispatch':True} if resource_id else {}))
         if job['state'] in ('searching','blocked'):
             title=entry.get('display_title') or entry['title'];meta=media.metadata(identity,title)
             context={'files':[{'name':media.entry_name(entry['title'],identity,title),'path':remote,'size':entry['size'],'connector_id':str(row['id'])}],'expected':sorted(media.expected_episodes(meta,identity)),'manual_run':bool(entry['manual_run'])}
-            with db.tx() as c:c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',next_run=now() WHERE id=%s",(Jsonb(context),job['id']))
+            with db.tx() as c:
+                fresh=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
+                if fresh['state'] in ('searching','blocked') and not fresh.get('lease_owner') and not fresh['cancel_requested']:
+                    c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',next_run=now() WHERE id=%s",(Jsonb(context),job['id']))
+        if cfg.get('share_intake') and entry['manual_run']:
+            with db.tx() as c:c.execute("UPDATE jobs SET context=(context-'automatic_origin')||%s,next_run=least(next_run,now()) WHERE id=%s AND state NOT IN ('completed','cancelled','failed') AND NOT cancel_requested",(Jsonb({'manual_run':True}),job['id']))
     with db.tx() as c:
         c.execute("UPDATE feed_entries SET state=%s,job_id=%s,secret=%s,transferred_at=now() WHERE id=%s",('importing' if job else 'transferred',job['id'] if job else None,seal(secret|{'remote_path':remote,'account':str(row['id'])}),entry['id']))
         db.audit('share_transfer','分享文件转存与大小校验完成'+('，已排队入库' if job else '，等待确认资料编号'),entry['id'],conn=c)

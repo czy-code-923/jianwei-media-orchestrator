@@ -217,7 +217,7 @@ def one(manual_only=False):
             result=identify(resource,options) if options.get('source') or options.get('identity') else identify(resource)
             if result['state']=='matched' and batch['organize']:
                 queued=queue_resource(rid);result.update(state='merged' if queued.get('merged') else 'skipped' if queued.get('skipped') else 'queued',reason=queued['message'],job_id=queued.get('id'))
-                if options.get('automatic') and queued.get('id'):
+                if options.get('automatic') and queued.get('id') and not queued.get('skipped'):
                     with db.tx() as c:c.execute("UPDATE jobs SET context=(context-'manual_run')||%s WHERE id=%s",(Jsonb({'automatic_origin':True}),queued['id']))
         if result['state']=='manual':db.audit('recognition_manual',result['reason'],rid)
         result.update(id=str(rid),path=resource['path'] if resource else '')

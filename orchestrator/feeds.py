@@ -13,7 +13,7 @@ from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
 from psycopg.types.json import Jsonb
 from . import db,cloud,media,workflow,config
-from .adapters import OpenList,UpstreamError,account_slot
+from .adapters import OpenList,UpstreamError,Deferred,account_slot
 from .security import endpoint,seal,unseal,digest,safe_name,redacted_error,cloud_path
 
 PROVIDERS={'115cdn.com':'115','115.com':'115','anxia.com':'115','alipan.com':'aliyun','aliyundrive.com':'aliyun','pan.quark.cn':'quark','drive.uc.cn':'uc','pan.baidu.com':'baidu','drive.google.com':'google','1drv.ms':'onedrive','onedrive.live.com':'onedrive'}
@@ -75,7 +75,7 @@ def scan_mounted(feed):
                          {'guid':full,'source_account':str(source['id']),'source_path':full,'source_name':full},entry_identity(feed,full))
     if cursor['page']*100<int(data.get('total',0)):queue.insert(0,{'path':path,'page':cursor['page']+1})
     with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'scan_queue':queue}),feed['id']))
-    return 30 if queue else 21600
+    return 30 if queue else max(600,int(cfg.get('interval_seconds',21600)))
 
 def driver_addition(row):
     saved=unseal(db.setting('cloud_storages','')).get('items',[])
@@ -91,9 +91,11 @@ class Share115:
         if row['config'].get('driver')!='115 Cloud' or not self.cookie:raise UpstreamError('115 分享转存需要已授权的 115 Cloud 账号',permanent=True)
 
     def request(self,method,path,**kwargs):
+        before_send=kwargs.pop('before_send',None)
         host='https://115cdn.com' if path.startswith('/webapi/share/snap') else 'https://webapi.115.com'
         endpoint(host)
         with account_slot(self.row),httpx.Client(timeout=40,trust_env=False,follow_redirects=False) as client:
+            if before_send:before_send()
             try:r=client.request(method,host+path,headers={'Cookie':self.cookie,'User-Agent':'Mozilla/5.0','Referer':'https://115.com/'},**kwargs)
             except httpx.HTTPError as e:raise UpstreamError('115 分享连接失败') from e
             if r.status_code==429:raise UpstreamError('115 分享接口限流，等待退避',429,600)
@@ -114,6 +116,28 @@ class Share115:
 
     def destination(self,feed):
         cfg=feed['config'];root=str(self.addition.get('root_folder_id') or '0')
+        if cfg.get('destination_path'):
+            target=cloud_path(cfg['destination_path'],self.row['config']['root'])
+            relative=posixpath.relpath(target,self.row['config']['root'])
+            parts=[] if relative=='.' else relative.split('/')
+            if len(parts)>10:raise UpstreamError('目标目录层级超过10层，请选择更上层目录',permanent=True)
+            cid=root
+            for index,name in enumerate(parts):
+                found=None;complete=False
+                for offset in range(0,500,100):
+                    listing=self.request('GET','/files',params={'aid':1,'cid':cid,'limit':100,'offset':offset,'show_dir':1,'format':'json'})
+                    children=listing.get('data') or []
+                    found=next((x for x in children if x.get('n')==name and not x.get('fid')),None)
+                    if found or len(children)<100:complete=True;break
+                if not complete:raise UpstreamError('目标目录分页超过安全预算，请选择更上层目录',permanent=True)
+                if not found:
+                    if parts!=['Inbox']:raise UpstreamError('选择的保存目录已不存在，请重新选择；未自动创建其他目录',permanent=True)
+                    created=self.request('POST','/files/add',data={'pid':cid,'cname':name})
+                    found={'cid':created.get('cid') or (created.get('data') or {}).get('cid')}
+                cid=str(found.get('cid',''))
+                if not cid.isdigit():raise UpstreamError('目标目录身份未确认，未转存',permanent=True)
+            with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'target_cid':cid,'target_path':target}),feed['id']))
+            return cid,target
         name='见微订阅-'+safe_name(feed['name'])
         if cfg.get('collection_only'):name+='-'+str(feed['id'])[:8]
         if cfg.get('target_cid'):return str(cfg['target_cid']),cfg.get('target_path') or self.row['config']['root']+'/'+name
@@ -132,14 +156,14 @@ class Share115:
         with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'target_cid':cid,'target_path':target}),feed['id']))
         return cid,target
 
-    def receive(self,link,file_id,cid):
+    def receive(self,link,file_id,cid,before_send=None):
         if not str(file_id).isdigit() or not str(cid).isdigit():raise ValueError('目录或文件编号无效')
-        return self.request('POST','/share/receive',data={**link,'file_id':str(file_id),'cid':str(cid)})
+        return self.request('POST','/share/receive',before_send=before_send,data={**link,'file_id':str(file_id),'cid':str(cid)})
 
 def record_entry(feed,entry,secret,identity=None):
     fingerprint=digest(str(secret.get('fid') or secret.get('guid') or entry.get('url'))+'\0'+str(entry.get('size',0)))
     with db.tx() as c:
-        return c.execute("INSERT INTO feed_entries(id,feed_id,fingerprint,title,secret,size,identity) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(feed_id,fingerprint) DO NOTHING RETURNING id",(uuid.uuid4(),feed['id'],fingerprint,entry['title'][:500],seal(secret),int(entry.get('size',0)),Jsonb(identity or {}))).fetchone()
+        return c.execute("INSERT INTO feed_entries(id,feed_id,fingerprint,title,secret,size,identity,manual_run) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(feed_id,fingerprint) DO NOTHING RETURNING id",(uuid.uuid4(),feed['id'],fingerprint,entry['title'][:500],seal(secret),int(entry.get('size',0)),Jsonb(identity or {}),bool(feed.get('manual_requested')))).fetchone()
 
 def entry_identity(feed,title):
     if feed['kind']=='rss':
@@ -203,15 +227,25 @@ def scan(feed):
             if Path(entry.get('n','')).suffix.lower() in media.VIDEO:
                 title=entry['n'];size=int(entry.get('s') or 0)
                 display=posixpath.join(cursor.get('path',''),title)
-                record_entry(feed,{'title':title,'size':size},{'fid':str(entry['fid']),'source_name':display,**link},entry_identity(feed,display))
+                share_title=(data.get('shareinfo') or {}).get('share_title','')
+                if not cursor.get('path') and share_title and Path(share_title).suffix.lower() not in media.VIDEO:display=posixpath.join(share_title,display)
+                record_entry(feed,{'title':title,'size':size},{'fid':str(entry['fid']),'source_name':display,'source_hash':entry.get('sha1') or entry.get('sha') or '',**link},entry_identity(feed,display))
         elif str(entry.get('cid','')).isdigit() and len(queue)<200:
             queue.append({'cid':str(entry['cid']),'offset':0,'path':posixpath.join(cursor.get('path',''),entry.get('n',''))})
     if cursor['offset']+len(entries)<int(data.get('count',0)) and entries:queue.insert(0,{'cid':cursor['cid'],'offset':cursor['offset']+len(entries),'path':cursor.get('path','')})
     with db.tx() as c:c.execute('UPDATE feeds SET config=config||%s WHERE id=%s',(Jsonb({'scan_queue':queue}),feed['id']))
-    return 30 if queue else 21600
+    return 30 if queue else max(600,int(cfg.get('interval_seconds',21600)))
 
 def transfer_entry(entry):
     cfg=entry['config']
+    if entry['kind']=='share' and cfg.get('auto_recognize') and not entry['identity'].get('media_id'):
+        from .share_intake import resolve_entry
+        identity,reason=resolve_entry(entry)
+        if not identity:
+            with db.tx() as c:c.execute("UPDATE feed_entries SET state='review',error=%s WHERE id=%s",(reason,entry['id']))
+            return True
+        entry['identity']=identity
+        with db.tx() as c:c.execute('UPDATE feed_entries SET identity=%s,display_title=%s WHERE id=%s',(Jsonb(identity),entry.get('display_title') or '',entry['id']))
     if entry['kind']=='share' and cfg.get('collection_only'):
         source_name=unseal(entry['secret']).get('source_name') or entry['title']
         permitted=entry_identity({'kind':'share','config':cfg,'name':entry['feed_name']},source_name)
@@ -268,19 +302,41 @@ def transfer_entry(entry):
     mounted=bool(secret.get('source_path'))
     provider=None if mounted else Share115(row)
     if mounted:
-        target=row['config']['root'].rstrip('/')+'/见微订阅-'+safe_name(entry['feed_name'])
+        target=cloud_path(cfg.get('destination_path') or row['config']['root'].rstrip('/')+'/见微订阅-'+safe_name(entry['feed_name']),row['config']['root'])
     else:cid,target=provider.destination({'id':entry['feed_id'],'name':entry['feed_name'],'config':cfg})
     remote=target+'/'+entry['title']
     drive=OpenList(row)
     try:info=drive.stat(remote)
     except UpstreamError as e:
-        if e.permanent:raise
+        if e.permanent or e.status!=404:raise
         info={}
+    if not info and entry['state']=='transferring' and cfg.get('share_intake'):
+        # Native cloud writes occur outside OpenList. Refresh only this changed
+        # directory, coalesced across files, so its cached miss cannot delay import.
+        key='share-target-refresh:'+digest(str(row['id'])+'\0'+target)
+        with db.tx() as c:
+            refresh=c.execute("""INSERT INTO operation_leases(key,owner,expires_at) VALUES(%s,'share',now()+interval '60 seconds')
+              ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING key""",(key,)).fetchone()
+        if refresh:
+            drive.call('list',{'path':drive.path(target),'password':drive.secret.get('path_password',''),'page':1,'per_page':100,'refresh':True})
+            try:info=drive.stat(remote)
+            except UpstreamError as e:
+                if e.permanent or e.status!=404:raise
+    if cfg.get('share_intake') and info and entry['state']=='pending':
+        # A same-size basename is not proof of equal content. Never overwrite
+        # an unrelated pre-existing file or silently map it to this identity.
+        from .reconcile import fingerprint
+        _,sha=fingerprint(info)
+        if not secret.get('source_hash') or sha.lower()!=secret['source_hash'].lower():
+            with db.tx() as c:c.execute("UPDATE feed_entries SET state='review',error='保存目录已有同名文件，无法核实为相同内容；请换目录或手动关联已有资源' WHERE id=%s",(entry['id'],))
+            return True
     if not info:
         if entry['state']=='transferring' and entry.get('transfer_started_at'):
             from datetime import datetime,timezone
             if (datetime.now(timezone.utc)-entry['transfer_started_at']).total_seconds()>7200:raise UpstreamError('转存两小时后仍未确认目标文件，请检查来源或网盘任务后手动重试',permanent=True)
         if entry['state']=='pending':
+            def intent():
+                with db.tx() as c:c.execute("UPDATE feed_entries SET state='transferring',transfer_started_at=now() WHERE id=%s",(entry['id'],))
             if mounted:
                 source=next((x for x in db.connectors('openlist') if str(x['id'])==secret['source_account']),None)
                 if not source:raise UpstreamError('来源挂载尚未启用',retry_after=3600)
@@ -289,11 +345,13 @@ def transfer_entry(entry):
                     raise UpstreamError('跨盘转存需来源与目标位于同一个已授权 OpenList 实例',permanent=True)
                 try:drive.stat(target)
                 except UpstreamError as error:
-                    if error.permanent:raise
+                    if error.permanent or error.status!=404:raise
                     drive.call('mkdir',{'path':drive.path(target)})
-                drive.call('copy',{'src_dir':posixpath.dirname(OpenList(source).path(secret['source_path'])),'dst_dir':drive.path(target),'names':[posixpath.basename(secret['source_path'])]})
-            else:provider.receive({k:secret[k] for k in ('share_code','receive_code')},secret['fid'],cid)
-            with db.tx() as c:c.execute("UPDATE feed_entries SET state='transferring',transfer_started_at=now() WHERE id=%s",(entry['id'],))
+                drive.call('copy',{'src_dir':posixpath.dirname(OpenList(source).path(secret['source_path'])),'dst_dir':drive.path(target),'names':[posixpath.basename(secret['source_path'])]},before_send=intent)
+            else:
+                # Commit intent before the non-idempotent cloud operation.
+                # A timeout/crash resumes by checking the destination only.
+                provider.receive({k:secret[k] for k in ('share_code','receive_code')},secret['fid'],cid,before_send=intent)
         return True
     if int(info.get('size',-1))!=entry['size']:raise UpstreamError('分享转存后大小不一致，未触发刮削入库',permanent=True)
     identity=entry['identity']
@@ -318,7 +376,7 @@ def transfer_one(manual_only=False):
         if used+entry['size']>float(entry['config'].get('daily_budget_gb',10000))*1024**3:
             c.execute("UPDATE feed_entries SET next_run=date_trunc('day',now())+interval '1 day',error='已达到订阅日转存容量预算' WHERE id=%s",(entry['id'],))
             return True
-        c.execute("UPDATE feed_entries SET lease_until=now()+interval '3 minutes' WHERE id=%s",(entry['id'],))
+        c.execute("UPDATE feed_entries SET lease_until=now()+interval '3 minutes',error='' WHERE id=%s",(entry['id'],))
     stop=threading.Event()
     def heartbeat():
         while not stop.wait(30):
@@ -326,7 +384,9 @@ def transfer_one(manual_only=False):
     thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
     try:
         transfer_entry(entry)
-        with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=NULL,next_run=now()+interval '60 seconds',error='' WHERE id=%s",(entry['id'],))
+        with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=NULL,next_run=now()+%s*interval '1 second' WHERE id=%s",(15 if entry['config'].get('share_intake') else 60,entry['id']))
+    except Deferred as e:
+        with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=NULL,next_run=now()+%s*interval '1 second',error=%s WHERE id=%s",(max(10,e.retry_after),e.safe_message,entry['id']))
     except Exception as e:
         delay=max(60,getattr(e,'retry_after',0),min(21600,60*2**min(entry['attempts']+1,8)))
         with db.tx() as c:
@@ -338,16 +398,22 @@ def transfer_one(manual_only=False):
 
 def one(manual_only=False):
     with db.tx() as c:
-        feed=c.execute('SELECT * FROM feeds WHERE (manual_requested OR (enabled AND NOT %s)) AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1',(manual_only,)).fetchone()
+        feed=c.execute("SELECT * FROM feeds WHERE config->>'deleted' IS DISTINCT FROM 'true' AND (manual_requested OR (enabled AND NOT %s)) AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not feed:return False
         c.execute("UPDATE feeds SET lease_until=now()+interval '5 minutes',manual_requested=false WHERE id=%s",(feed['id'],))
     try:
         delay=scan(feed)
-        with db.tx() as c:c.execute("UPDATE feeds SET next_run=now()+%s*interval '1 second',lease_until=NULL,failures=0,last_error='',last_success=now() WHERE id=%s",(delay,feed['id']))
+        with db.tx() as c:
+            updated=c.execute('SELECT config FROM feeds WHERE id=%s',(feed['id'],)).fetchone()
+            more=bool(updated['config'].get('scan_queue')) and feed['manual_requested']
+            c.execute("UPDATE feeds SET next_run=now()+%s*interval '1 second',manual_requested=%s,lease_until=NULL,failures=0,last_error='',last_success=now() WHERE id=%s",(delay,more,feed['id']))
+    except Deferred as e:
+        with db.tx() as c:c.execute("UPDATE feeds SET lease_until=NULL,manual_requested=%s,next_run=now()+%s*interval '1 second',last_error=%s WHERE id=%s",(feed['manual_requested'],max(10,e.retry_after),e.safe_message,feed['id']))
     except Exception as e:
         delay=max(300,getattr(e,'retry_after',0),min(21600,60*2**min(feed['failures']+1,8)))
         with db.tx() as c:
-            c.execute("UPDATE feeds SET next_run=now()+%s*interval '1 second',lease_until=NULL,failures=failures+1,last_error=%s WHERE id=%s",(delay,redacted_error(e),feed['id']))
+            keep=bool(feed['manual_requested']) and not getattr(e,'permanent',False) and feed['failures']<9
+            c.execute("UPDATE feeds SET next_run=now()+%s*interval '1 second',manual_requested=%s,lease_until=NULL,failures=failures+1,last_error=%s WHERE id=%s",(delay,keep,redacted_error(e),feed['id']))
             db.audit('feed_error',redacted_error(e),feed['id'],conn=c)
     return True
 
@@ -362,8 +428,8 @@ def install(app,admin):
     def identify_feed(body:Feed):return identify(body.url)
 
     @app.get('/api/feeds',dependencies=[Depends(admin)])
-    def feeds():
-        with db.tx() as c:return {'items':c.execute("SELECT id,name,kind,provider,config,enabled,next_run,last_success,last_error FROM feeds WHERE config->>'deleted' IS DISTINCT FROM 'true' ORDER BY created_at DESC LIMIT 100").fetchall()}
+    def feeds(kind:str=''):
+        with db.tx() as c:return {'items':c.execute("SELECT id,name,kind,provider,config,enabled,next_run,last_success,last_error FROM feeds WHERE config->>'deleted' IS DISTINCT FROM 'true' AND (%s='' OR kind=%s) ORDER BY created_at DESC LIMIT 100",(kind,kind)).fetchall()}
 
     @app.put('/api/feeds/{fid}',dependencies=[Depends(admin)])
     def save_feed(fid:uuid.UUID,body:Feed):
@@ -406,10 +472,10 @@ def install(app,admin):
         return {'ok':True}
 
     @app.get('/api/feeds/entries/list',dependencies=[Depends(admin)])
-    def entries(feed_id:uuid.UUID|None=None,page:int=1,q:str='',state:str=''):
-        page=max(1,min(page,100000));where="(%s::uuid IS NULL OR feed_id=%s) AND e.title ILIKE %s AND (%s='' OR e.state=%s) AND f.config->>'deleted' IS DISTINCT FROM 'true'";args=(feed_id,feed_id,'%'+q[:200]+'%',state,state)
+    def entries(feed_id:uuid.UUID|None=None,page:int=1,q:str='',state:str='',kind:str=''):
+        page=max(1,min(page,100000));where="(%s::uuid IS NULL OR feed_id=%s) AND e.title ILIKE %s AND (%s='' OR e.state=%s) AND f.config->>'deleted' IS DISTINCT FROM 'true' AND (%s='' OR f.kind=%s)";args=(feed_id,feed_id,'%'+q[:200]+'%',state,state,kind,kind)
         with db.tx() as c:
-            rows=c.execute('SELECT e.id,e.feed_id,e.title,e.size,e.identity,e.state,e.job_id,e.error,f.name AS feed_name FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE '+where+' ORDER BY e.created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+            rows=c.execute('SELECT e.id,e.feed_id,e.title,e.size,e.identity,e.state,e.job_id,e.error,f.name AS feed_name,j.state AS job_state,j.progress AS progress FROM feed_entries e JOIN feeds f ON f.id=e.feed_id LEFT JOIN jobs j ON j.id=e.job_id WHERE '+where+' ORDER BY e.created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
             total=c.execute('SELECT count(*) AS n FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE '+where,args).fetchone()['n']
         return {'items':rows,'total':total,'page':page,'page_size':30}
 

@@ -182,6 +182,7 @@ class Adapter:
         self.host = urlsplit(self.base).hostname
 
     def request(self, method, path, **kwargs):
+        before_send=kwargs.pop('before_send',None)
         priority=kwargs.pop('playback_priority',False)
         confirmation=kwargs.pop('credential_confirmation',False)
         url = path if path.startswith(('https://', 'http://')) else self.base + path
@@ -193,6 +194,7 @@ class Adapter:
                 from .play_deadline import timeout
                 bounded=timeout()
                 if bounded is not None:kwargs['timeout']=bounded
+                if before_send:before_send()
                 r = client.request(method, url, **kwargs)
             except httpx.HTTPError as e:
                 from .play_deadline import remaining,SlowResolution
@@ -248,8 +250,8 @@ class Adapter:
         raise UpstreamError('种子下载跳转次数超过限制',permanent=True)
 
 class OpenList(Adapter):
-    def call(self, operation, body):
-        data = self.json('POST', '/api/fs/'+operation, json=body, headers={'Authorization': self.secret.get('token', '')})
+    def call(self, operation, body,before_send=None):
+        data = self.json('POST', '/api/fs/'+operation, json=body, headers={'Authorization': self.secret.get('token', '')},**({'before_send':before_send} if before_send else {}))
         if data.get('code') != 200:
             code = int(data.get('code', 500))
             if operation=='get' and (code==404 or code==500 and 'object not found' in str(data.get('message','')).lower()):raise CloudObjectMissing()

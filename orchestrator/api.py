@@ -578,3 +578,5 @@ app.add_middleware(BoundedBody)
 
 from . import storage_inspection
 storage_inspection.install(app,admin)
+from . import share_intake
+share_intake.install(app,admin)

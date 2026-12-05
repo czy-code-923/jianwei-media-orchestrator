@@ -238,7 +238,30 @@ def cloud_directory(account,identity,meta,title):
     """Readable provider folders, independent from SSD artwork storage."""
     from .security import safe_name
     key=classify(identity,meta);target=binding(identity,meta);name=target['name'] if target else next(n for k,n,t in CATALOG if k==key)
-    path=account['config']['root'].rstrip('/')+'/见微媒体库/'+safe_name(name)+'/'+safe_name(title)
+    prefix=account['config']['root'].rstrip('/')+'/见微媒体库/'+safe_name(name)+'/'
+    if identity.get('media_type')=='tv':
+        import posixpath,re
+        from collections import Counter
+        from .security import cloud_path
+        # Reuse a verified same-show folder, including custom year/ID names and
+        # Season 1 spelling. No directory discovery calls or title-only guessing.
+        with db.tx() as c:
+            rows=c.execute("""SELECT path,identity FROM resources WHERE connector_id=%s AND available AND retired_at IS NULL
+              AND verified_at IS NOT NULL AND emby_item_id<>'' AND identity->>'source'=%s AND identity->>'media_id'=%s
+              AND identity->>'media_type' IN ('tv','series') ORDER BY last_seen_at DESC LIMIT 200""",(account['id'],identity.get('source','tmdb'),str(identity['media_id']))).fetchall()
+        existing=[];bases=[]
+        for row in rows:
+            path=cloud_path(row['path'],account['config']['root']);parent=posixpath.dirname(path)
+            if not parent.startswith(prefix):continue
+            relative=parent[len(prefix):].split('/')
+            if len(relative)==2 and re.fullmatch(r'Season\s*\d{1,3}',relative[1],re.I):
+                bases.append(prefix+relative[0])
+                if int(row['identity'].get('season') or 0)==int(identity.get('season') or 0):existing.append(parent)
+        if existing:return Counter(existing).most_common(1)[0][0]
+        if bases:
+            path=Counter(bases).most_common(1)[0][0]
+            return path+('/Season %02d'%int(identity['season']) if identity.get('season') else '')
+    path=prefix+safe_name(title)
     if identity.get('media_type')=='tv' and identity.get('season'):path+='/Season %02d'%int(identity['season'])
     return path
 

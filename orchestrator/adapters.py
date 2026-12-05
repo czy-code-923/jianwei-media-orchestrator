@@ -97,19 +97,34 @@ CAPABILITIES = {
 
 @contextmanager
 def account_slot(row, scope='api'):
+    from .task_priority import manual
+    foreground=manual.get() and scope!='link'
+    keep_waiter=False
     waiter=uuid.uuid4()
     if scope=='link':
         with db.tx() as c:
             c.execute('DELETE FROM account_waiters WHERE expires_at<now()')
             c.execute("INSERT INTO account_waiters VALUES(%s,%s,now()+interval '2 minutes')",(waiter,row['id']))
+    elif foreground:
+        with db.tx() as c:
+            c.execute('DELETE FROM account_task_waiters WHERE expires_at<now()')
+            c.execute("INSERT INTO account_task_waiters VALUES(%s,%s,now()+interval '2 minutes')",(waiter,row['id']))
     try:
         with _account_slot(row,scope):yield
+    except Deferred as error:
+        if foreground:
+            keep_waiter=True
+            with db.tx() as c:c.execute("UPDATE account_task_waiters SET expires_at=now()+%s*interval '1 second' WHERE id=%s",(min(120,max(15,error.retry_after+20)),waiter))
+        raise
     finally:
         if scope=='link':
             with db.tx() as c:c.execute('DELETE FROM account_waiters WHERE id=%s',(waiter,))
+        elif foreground and not keep_waiter:
+            with db.tx() as c:c.execute('DELETE FROM account_task_waiters WHERE id=%s',(waiter,))
 
 @contextmanager
 def _account_slot(row, scope='api'):
+    from .task_priority import manual
     lease = uuid.uuid4()
     cfg = row['config']
     for trial in range(4):
@@ -125,6 +140,8 @@ def _account_slot(row, scope='api'):
                 raise Deferred('前台播放正在申请槽位，后台请求稍后继续',retry_after=10)
             if scope!='link' and c.execute('SELECT 1 FROM account_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
                 raise Deferred('播放直链正在排队，后台扫描与传输稍后继续',retry_after=10)
+            if scope!='link' and not manual.get() and c.execute('SELECT 1 FROM account_task_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
+                raise Deferred('手动订阅或路径核对优先，自动化任务稍后继续',retry_after=10)
             wait=max(0,float(flags['delay']))
             if wait>30:
                 raise Deferred('账号正在限速退避',retry_after=int(wait)+1)
@@ -254,7 +271,7 @@ class OpenList(Adapter):
         data = self.json('POST', '/api/fs/'+operation, json=body, headers={'Authorization': self.secret.get('token', '')},**({'before_send':before_send} if before_send else {}))
         if data.get('code') != 200:
             code = int(data.get('code', 500))
-            if operation=='get' and (code==404 or code==500 and 'object not found' in str(data.get('message','')).lower()):raise CloudObjectMissing()
+            if operation in ('get','list') and (code==404 or code==500 and 'object not found' in str(data.get('message','')).lower()):raise CloudObjectMissing()
             raise UpstreamError('网盘操作失败，请在账号页检查授权与目录权限', code, permanent=code in (401,403))
         return data.get('data')
 

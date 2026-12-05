@@ -88,7 +88,7 @@ def transition(job, state, progress, context=None, wait=1):
 
 def claim(owner,manual_only=False):
     with db.tx() as c:
-        row=c.execute("SELECT * FROM jobs WHERE (state NOT IN ('completed','failed','cancelled','blocked') OR (state='blocked' AND cancel_requested)) AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true' OR cancel_requested) AND (lease_until IS NULL OR lease_until<now()) ORDER BY (context->>'manual_run'='true') DESC NULLS LAST,next_run,created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
+        row=c.execute("SELECT * FROM jobs WHERE (state NOT IN ('completed','failed','cancelled','blocked') OR (state='blocked' AND cancel_requested)) AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true' OR cancel_requested) AND (lease_until IS NULL OR lease_until<now()) ORDER BY (context->>'manual_run'='true') DESC NULLS LAST,(context->>'share_origin'='true') DESC NULLS LAST,next_run,created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not row:
             return None
         return c.execute("UPDATE jobs SET lease_owner=%s,lease_until=now()+interval '120 seconds' WHERE id=%s RETURNING *",(owner,row['id'])).fetchone()
@@ -558,7 +558,9 @@ def work_once(owner,manual_only=False):
     thread=threading.Thread(target=heartbeat,args=(job,stop),daemon=True)
     thread.start()
     try:
-        step(job)
+        from .task_priority import operation
+        with operation(job['context'].get('manual_run',False) or job['context'].get('share_origin',False)):
+            step(job)
     except Exception as e:
         permanent=isinstance(e,UpstreamError) and e.permanent
         attempt=job['attempt']+(0 if isinstance(e,Deferred) else 1)

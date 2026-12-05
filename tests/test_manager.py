@@ -15,6 +15,9 @@ def test_backup_covers_shared_strm_tree_but_rejects_unrelated_and_symlink_paths(
     monkeypatch.setattr(manager,'ROOT',root);monkeypatch.setattr(manager,'LEGACY',legacy);monkeypatch.setattr(manager,'STATE',state)
     library=legacy/'runtime/media/jianwei';library.mkdir(parents=True)
     for name in ['episode.strm','episode.nfo','poster.jpg','source.mkv']:(library/name).write_text('fixture')
+    quarantined=root/'runtime/data/quarantine/mappings/resource';quarantined.mkdir(parents=True)
+    (quarantined/'missing.strm').write_text('recoverable mapping')
+    (quarantined/'must-not-backup.mkv').write_text('video')
     (root/'VERSION').write_text('test');(state/'backup.agekey').write_text('test identity')
     (root/'.env').write_text('JW_LIBRARY='+str(library)+'\n')
     monkeypatch.setattr(manager,'dc',lambda *args:b'-- disposable SQL')
@@ -30,11 +33,16 @@ def test_backup_covers_shared_strm_tree_but_rejects_unrelated_and_symlink_paths(
     assert (root/'backups'/result['file']).exists()
     assert {'database.sql','library/episode.strm','library/episode.nfo','library/poster.jpg','backup-manifest.json'}<=set(archives[0])
     assert 'library/source.mkv' not in archives[0]
+    assert 'data/quarantine/mappings/resource/missing.strm' in archives[0]
+    assert 'data/quarantine/mappings/resource/must-not-backup.mkv' not in archives[0]
     for invalid in [legacy/'runtime/media',tmp_path/'unrelated']:
         (root/'.env').write_text('JW_LIBRARY='+str(invalid)+'\n')
         with pytest.raises(ValueError):manager.backup()
     alias=root/'alias';alias.symlink_to(library,target_is_directory=True)
     (root/'.env').write_text('JW_LIBRARY='+str(alias)+'\n')
+    with pytest.raises(ValueError):manager.backup()
+    (root/'.env').write_text('JW_LIBRARY='+str(library)+'\n')
+    (quarantined/'unsafe.strm').symlink_to(library/'episode.strm')
     with pytest.raises(ValueError):manager.backup()
 
 def test_certificate_renew_keeps_private_entrance_closed_and_delete_requires_domain(tmp_path,monkeypatch):

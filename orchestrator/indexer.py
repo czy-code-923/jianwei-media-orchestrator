@@ -128,6 +128,8 @@ def main():
     db.migrate()
     from . import share_intake
     share_intake.recover_manual_handoffs()
+    from . import path_repair
+    path_repair.seed_missing()
     owner='worker-'+uuid.uuid4().hex
     last_pull=0
     last_cloud=0
@@ -161,6 +163,8 @@ def main():
             # 一个上游故障不能饿死其他调度分支。
             tasks=[sync.dispatch_one,lambda: subscriptions(manual_only=manual_only)]
             from . import feeds,notifications,replicas
+            from . import path_repair
+            background('path-repair',path_repair.one)
             background('workflow',lambda flag=manual_only: workflow.work_once(owner,manual_only=flag))
             background('feed-scan',lambda flag=manual_only: feeds.one(manual_only=flag))
             background('feed-transfer',lambda flag=manual_only: feeds.transfer_one(manual_only=flag))

@@ -37,6 +37,11 @@ def observed(c,row,path,entry):
             c.execute('DELETE FROM link_cache WHERE connector_id=%s',(row['id'],))
             db.audit('resource_content_changed','同路径文件内容变化，保留原文件并隔离旧播放映射，需重新核实',prior['id'],conn=c)
         c.execute("UPDATE resources SET size=%s,available=(retired_at IS NULL),missing_since=NULL,last_seen_at=now(),provider_file_id=CASE WHEN %s<>'' THEN %s ELSE provider_file_id END,provider_hash=CASE WHEN %s<>'' THEN %s ELSE provider_hash END,updated_at=now() WHERE id=%s",(size,fid,fid,sha,sha,prior['id']))
+        if prior['labels'].get('mapping_quarantine') and prior['size']==size and (not prior['provider_hash'] or prior['provider_hash']==sha):
+            # Restore the exact local mapping after a trustworthy incremental
+            # observation; the worker will still verify before serving it.
+            c.execute("""INSERT INTO resource_repairs(resource_id,context) VALUES(%s,'{"applied":true}')
+              ON CONFLICT(resource_id) DO UPDATE SET state='queued',context=excluded.context,next_run=now(),error=''""",(prior['id'],))
         return
     from .indexer import infer_identity
     ident=infer_identity(path)
@@ -51,3 +56,6 @@ def missing(c,connector,directory,started):
     # upstream errors never call this routine and never erase source files.
     from . import db
     c.execute("UPDATE resources SET available=false,mapping_version=mapping_version+1 WHERE connector_id=%s AND available AND missing_since<now()-%s*interval '1 hour'",(connector,int(db.system()['missing_grace_hours'])))
+    from . import path_repair
+    for row in c.execute("SELECT id FROM resources WHERE connector_id=%s AND missing_since IS NOT NULL AND last_seen_at<%s AND left(path,length(%s)+1)=%s||'/' AND position('/' in substring(path from length(%s)+2))=0 AND emby_item_id<>'' AND retired_at IS NULL LIMIT 20",(connector,started,directory,directory,directory)).fetchall():
+        path_repair.enqueue(row,conn=c)

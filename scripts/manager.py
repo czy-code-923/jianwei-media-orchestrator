@@ -69,6 +69,12 @@ def backup():
                 if p.is_symlink():raise ValueError('Library backup rejects symlinks')
                 if p.is_file() and p.suffix.lower() in ('.strm','.nfo','.jpg','.jpeg','.png','.json'):
                     a.add(p,arcname='library/'+str(p.relative_to(library)),recursive=False)
+            quarantine=ROOT/'runtime/data/quarantine/mappings'
+            if quarantine.is_symlink():raise ValueError('Mapping quarantine rejects symlinks')
+            for p in sorted(quarantine.rglob('*')) if quarantine.exists() else []:
+                if p.is_symlink():raise ValueError('Mapping quarantine rejects symlinks')
+                if p.is_file() and p.suffix.lower()=='.strm':
+                    a.add(p,arcname='data/quarantine/mappings/'+str(p.relative_to(quarantine)),recursive=False)
             raw=json.dumps({'schema':1,'version':(ROOT/'VERSION').read_text().strip(),'video_files_included':False,'library_sidecars_included':True}).encode()
             entry=tarfile.TarInfo('backup-manifest.json');entry.size=len(raw);a.addfile(entry,__import__('io').BytesIO(raw))
         out=dst/(stamp+'.tar.age')

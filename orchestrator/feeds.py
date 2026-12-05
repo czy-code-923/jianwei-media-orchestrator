@@ -358,6 +358,7 @@ def transfer_entry(entry):
     job=None
     if identity.get('media_id') and cfg.get('auto_import'):
         policy={k:cfg[k] for k in ('primary_account','secondary_accounts','max_size_gb','quality','source_mode','site_ids') if k in cfg}
+        policy['organize_cloud']=True
         resource_id=None
         if cfg.get('share_intake'):
             # A new account/version must not inherit a completed title-only job.
@@ -368,7 +369,7 @@ def transfer_entry(entry):
         job=workflow.create_job(entry.get('display_title') or entry['title'],identity,policy|{'mode':'cloud_direct'},**({'resource_id':resource_id,'hold_for_dispatch':True} if resource_id else {}))
         if job['state'] in ('searching','blocked'):
             title=entry.get('display_title') or entry['title'];meta=media.metadata(identity,title)
-            context={'files':[{'name':media.entry_name(entry['title'],identity,title),'path':remote,'size':entry['size'],'connector_id':str(row['id'])}],'expected':sorted(media.expected_episodes(meta,identity)),'manual_run':bool(entry['manual_run'])}
+            context={'files':[{'name':media.entry_name(entry['title'],identity,title),'path':remote,'size':entry['size'],'connector_id':str(row['id'])}],'expected':sorted(media.expected_episodes(meta,identity)),'manual_run':bool(entry['manual_run']),'share_origin':True}
             with db.tx() as c:
                 fresh=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
                 if fresh['state'] in ('searching','blocked') and not fresh.get('lease_owner') and not fresh['cancel_requested']:
@@ -395,7 +396,9 @@ def transfer_one(manual_only=False):
             with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=now()+interval '3 minutes' WHERE id=%s",(entry['id'],))
     thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
     try:
-        transfer_entry(entry)
+        from .task_priority import operation
+        with operation(entry['manual_run'] or entry['config'].get('share_intake',False)):
+            transfer_entry(entry)
         with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=NULL,next_run=now()+%s*interval '1 second' WHERE id=%s",(15 if entry['config'].get('share_intake') else 60,entry['id']))
     except Deferred as e:
         with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=NULL,next_run=now()+%s*interval '1 second',error=%s WHERE id=%s",(max(10,e.retry_after),e.safe_message,entry['id']))
@@ -414,7 +417,9 @@ def one(manual_only=False):
         if not feed:return False
         c.execute("UPDATE feeds SET lease_until=now()+interval '5 minutes',manual_requested=false WHERE id=%s",(feed['id'],))
     try:
-        delay=scan(feed)
+        from .task_priority import operation
+        with operation(feed['manual_requested'] or feed['config'].get('share_intake',False)):
+            delay=scan(feed)
         with db.tx() as c:
             updated=c.execute('SELECT config FROM feeds WHERE id=%s',(feed['id'],)).fetchone()
             more=bool(updated['config'].get('scan_queue')) and feed['manual_requested']

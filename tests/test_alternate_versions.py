@@ -71,6 +71,7 @@ def test_missing_file_isolated_without_disabling_healthy_account(monkeypatch):
     assert gateway.choose('native','Yamby','ip','a'*64,media_source_id='version').endswith('/main.mkv')
     with db.tx() as c:
         assert c.execute('SELECT failures,circuit_until FROM connectors WHERE id=%s',(cid,)).fetchone()=={'failures':0,'circuit_until':None}
+        assert c.execute('SELECT state FROM resource_repairs WHERE resource_id=%s',(alternate,)).fetchone()['state']=='queued'
     token='x'*40;db.save_setting('gateway_secret',seal({'token':token}))
     client=TestClient(gateway.app)
     info=client.post('/internal/media-info',headers={'X-JW-Resolver':token},json={'ids':['native','alternate-owner']}).json()['items']

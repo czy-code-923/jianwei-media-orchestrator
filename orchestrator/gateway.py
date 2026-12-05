@@ -195,6 +195,8 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
                 with db.tx() as c:
                     changed=c.execute("UPDATE resources SET available=false,missing_since=coalesce(missing_since,now()),mapping_version=mapping_version+1 WHERE id=%s AND path=%s AND available AND retired_at IS NULL RETURNING id",(r['id'],r['path'])).fetchone()
                     if changed:
+                        from . import path_repair
+                        path_repair.enqueue(r,conn=c)
                         c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
                         db.audit('gateway_resource_missing','此版本路径暂未找到，保留原生ID、元数据和强散列用于增量重新定位；账号与其他文件继续可用',r['id'],conn=c)
                 continue

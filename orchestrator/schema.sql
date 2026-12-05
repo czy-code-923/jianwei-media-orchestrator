@@ -161,3 +161,12 @@ ALTER TABLE jobs ADD COLUMN IF NOT EXISTS inventory_next_run timestamptz NOT NUL
 CREATE INDEX IF NOT EXISTS jobs_request_inventory ON jobs(inventory_next_run) WHERE state='blocked' AND context->>'dispatch_hold'='true' AND archived_at IS NULL;
 CREATE INDEX IF NOT EXISTS resources_request_inventory ON resources((identity->>'source'),(identity->>'media_id'),(identity->>'media_type')) WHERE available AND verified_at IS NOT NULL AND emby_item_id<>'' AND retired_at IS NULL;
 CREATE INDEX IF NOT EXISTS jobs_inventory_files ON jobs USING gin((context->'files') jsonb_path_ops) WHERE state='completed';
+CREATE TABLE IF NOT EXISTS resource_repairs(
+ resource_id uuid PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,
+ state text NOT NULL DEFAULT 'queued',context jsonb NOT NULL DEFAULT '{}',attempts integer NOT NULL DEFAULT 0,
+ error text NOT NULL DEFAULT '',next_run timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,
+ updated_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS resource_repairs_due ON resource_repairs(next_run) WHERE state='queued';
+CREATE TABLE IF NOT EXISTS account_task_waiters(
+ id uuid PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,expires_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS account_task_waiters_live ON account_task_waiters(connector_id,expires_at);

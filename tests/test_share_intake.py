@@ -161,3 +161,25 @@ def test_scheduled_scan_continuation_retains_manual_flag(monkeypatch):
  assert feeds.one(manual_only=True)
  with db.tx() as c:row=c.execute('SELECT * FROM feeds').fetchone()
  assert row['manual_requested'] and not row['enabled']
+
+def test_new_account_file_does_not_reuse_completed_title_only_job(monkeypatch):
+ from orchestrator import workflow
+ feed,entry=item();ident={'source':'tmdb','media_id':123,'media_type':'movie'}
+ old=workflow.create_job('old account',ident)
+ with db.tx() as c:c.execute("UPDATE jobs SET state='completed' WHERE id=%s",(old['id'],))
+ entry['identity']=ident;entry['state']='transferring';entry['config']=entry['config']|{'auto_recognize':False}
+ class Provider:
+  def __init__(self,row):pass
+  def destination(self,f):return '0','/drive/Inbox'
+ class Drive:
+  def __init__(self,row):pass
+  def stat(self,p):return {'size':100,'is_dir':False,'hash_info':{'sha1':'a'*40}}
+ monkeypatch.setattr(feeds,'Share115',Provider);monkeypatch.setattr(feeds,'OpenList',Drive)
+ monkeypatch.setattr(feeds.media,'metadata',lambda *a:{'_title':'fixture'})
+ feeds.transfer_entry(entry)
+ with db.tx() as c:
+  saved=c.execute('SELECT * FROM feed_entries').fetchone()
+  job=c.execute('SELECT * FROM jobs WHERE id=%s',(saved['job_id'],)).fetchone()
+  resource=c.execute('SELECT * FROM resources').fetchone()
+ assert job['id']!=old['id'] and job['state']=='verifying' and '@resource:' in job['asset_key']
+ assert resource['provider_hash']=='a'*40

@@ -24,7 +24,7 @@ jobs:
         with: {python-version: '3.13'}
       - run: pip install '.[test]'
       - run: python -m pytest -q tests
-      - run: node --test tests/ui_request_dispatch.cjs
+      - run: node --test tests/ui_request_dispatch.cjs tests/ui_library_bindings.cjs
       - run: node --check orchestrator/static/app.js && node --check orchestrator/static/features.js && node --check orchestrator/static/operations-ui.js && node --check orchestrator/static/drives-ui.js && node --check orchestrator/static/sites-ui.js && node --check orchestrator/static/automation-ui.js && node --check orchestrator/static/playback-ui.js && node --check orchestrator/static/app.js && node --check orchestrator/static/dashboard.js && node --check orchestrator/static/features.js && node --check orchestrator/static/operations-ui.js && node --check orchestrator/static/list-ui.js && node --check orchestrator/static/source-ui.js
       - run: python -m compileall -q orchestrator scripts && sh -n install.sh uninstall.sh
   publish:

@@ -252,6 +252,7 @@ class OpenList(Adapter):
         data = self.json('POST', '/api/fs/'+operation, json=body, headers={'Authorization': self.secret.get('token', '')})
         if data.get('code') != 200:
             code = int(data.get('code', 500))
+            if operation=='get' and (code==404 or code==500 and 'object not found' in str(data.get('message','')).lower()):raise CloudObjectMissing()
             raise UpstreamError('网盘操作失败，请在账号页检查授权与目录权限', code, permanent=code in (401,403))
         return data.get('data')
 

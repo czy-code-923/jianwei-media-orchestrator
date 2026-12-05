@@ -135,7 +135,7 @@ def queue_resource(rid,merge_only=False):
     entry=workflow.resource_entry(resource)
     entry['name']=naming.standard_name(meta,identity,entry['name']) or media.entry_name(entry['name'],identity,title)
     with db.tx() as c:
-        job=workflow.create_job(title,identity,{'mode':'cloud_direct','organize_cloud':False},resource_id=rid,conn=c)
+        job=workflow.create_job(title,identity,{'mode':'cloud_direct','organize_cloud':False,'upgrade':bool(resource['labels'].get('library_detached'))},resource_id=rid,conn=c)
         fresh=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
         if fresh['state'] not in ('searching','blocked','failed') or fresh.get('lease_until') and fresh['lease_until'].timestamp()>time.time():return {'ok':True,'id':str(job['id']),'skipped':True,'message':'该资源已有入库任务，未重复提交'}
         c.execute("UPDATE jobs SET state='verifying',context=%s,attempt=0,last_error='',cancel_requested=false,next_run=now() WHERE id=%s",(Jsonb({'files':[entry],'manual_attached':True,'manual_run':True}),job['id']))

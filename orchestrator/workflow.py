@@ -358,13 +358,16 @@ def step(job):
             raise UpstreamError('资源覆盖不完整，未标记完成',permanent=True)
         transition(job,'importing',80,ctx)
     elif job['state']=='importing':
+        meta=media.metadata(identity,job['title'])
+        from . import libraries
+        libraries.refresh_for_import(emby)
+        libraries.binding(identity,meta)
         from . import duplicates
         if duplicates.before_import(job):
             cleanup_uploaded(job)
             from . import replicas
             replicas.plan_job(job)
             transition(job,'completed',100,ctx);return
-        meta=media.metadata(identity,job['title'])
         if not ctx.get('organized'):
             if job['policy'].get('organize_cloud'):
                 from . import libraries
@@ -405,7 +408,7 @@ def step(job):
                     source=next((s for s in sources if f['id'] in s.get('Path','')),sources[0] if len(sources)==1 else {})
                     probe=match|{'MediaSources':[source],'MediaStreams':source.get('MediaStreams',[])} if source else match
                     labels=media.native_labels(media.quality(f['name']),probe)|{'primary_source':bool(source and sources and source.get('Id')==sources[0].get('Id'))}
-                    c.execute('UPDATE resources SET emby_item_id=%s,emby_source_id=%s,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s',(str(match['Id']),str(source.get('Id') or ''),Jsonb(labels),f['id']))
+                    c.execute("UPDATE resources SET emby_item_id=%s,emby_source_id=%s,labels=(labels-'library_detached')||%s,mapping_version=mapping_version+1 WHERE id=%s",(str(match['Id']),str(source.get('Id') or ''),Jsonb(labels),f['id']))
         ctx['emby_id']=str(parent['Id'])
         if identity['media_type']=='tv' and not ctx.get('season_covers_synced'):
             media.sync_season_covers(emby,parent['Id'],identity)

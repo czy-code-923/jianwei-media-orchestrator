@@ -101,9 +101,23 @@ def refresh_parent(task,cloud,path):
           ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING key""",(key,)).fetchone()
     if not gate:raise Deferred('同目录刚完成或正在核对，合并请求等待缓存更新',retry_after=60)
     result=cloud.call('list',{'path':cloud.path(parent),'password':cloud.secret.get('path_password',''),'page':1,'per_page':100,'refresh':True})
+    if isinstance(result,dict) and result.get('content') is None and type(result.get('total')) is int and result['total']==0:
+        result=result|{'content':[]}
     if not isinstance(result,dict) or not isinstance(result.get('content'),list):raise UpstreamError('目录快照无效，未撤下媒体')
     checkpoint(task,refreshed=path)
     return result
+
+
+def relocate_mapping(source,target):
+    """Copy-verify-unlink works across the separate SSD library/data mounts."""
+    from .media import atomic_write
+    content=source.read_bytes()
+    if len(content)>65536:raise UpstreamError('STRM大小异常，未处理',permanent=True)
+    if target.exists() and target.read_bytes()!=content:raise UpstreamError('映射目标内容冲突，未覆盖',permanent=True)
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if not target.exists():atomic_write(target,content)
+    if target.read_bytes()!=content or source.read_bytes()!=content:raise UpstreamError('映射复制期间内容变化，保留两侧等待核对',permanent=True)
+    source.unlink()
 
 
 def hide_mapping(task,resource):
@@ -123,7 +137,7 @@ def hide_mapping(task,resource):
         if path.is_file():
             local_path(path,[config.ROOT/'library']);destination.parent.mkdir(parents=True,exist_ok=True)
             if destination.exists() and destination.read_bytes()!=path.read_bytes():raise UpstreamError('映射隔离目录冲突，未覆盖',permanent=True)
-            path.replace(destination)
+            relocate_mapping(path,destination)
     notify(path,'Deleted')
 
 
@@ -142,7 +156,7 @@ def restore_mapping(resource):
     if source.is_file():
         local_path(source,[config.ROOT/'quarantine'])
         if target.exists() and target.read_bytes()!=source.read_bytes():raise UpstreamError('原映射位置已被占用，请人工核对',permanent=True)
-        target.parent.mkdir(parents=True,exist_ok=True);source.replace(target)
+        relocate_mapping(source,target)
     if not target.is_file():raise UpstreamError('隔离映射丢失，请重新入库恢复',permanent=True)
     notify(target,'Created')
     with db.tx() as c:c.execute("UPDATE resources SET labels=labels-'mapping_quarantine' WHERE id=%s",(resource['id'],))

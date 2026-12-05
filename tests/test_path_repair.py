@@ -157,6 +157,30 @@ def test_fresh_absence_wins_over_stale_get_metadata(tmp_path,monkeypatch):
     assert repair.perform(task,row(rid),account)=='missing' and not mapping.exists()
 
 
+def test_cross_mount_quarantine_and_restore_are_verified_copies(tmp_path,monkeypatch):
+    from pathlib import Path
+    import errno
+    rid,task,account,mapping=fixture(tmp_path);original=mapping.read_bytes()
+    actual=Path.replace
+    def cross_device(self,target):
+        if self==mapping or self.parent.name==str(rid):raise OSError(errno.EXDEV,'different filesystem')
+        return actual(self,target)
+    monkeypatch.setattr(Path,'replace',cross_device)
+    missing_drive(monkeypatch);monkeypatch.setattr(repair,'notify',lambda *a:None)
+    assert repair.perform(task,row(rid),account)=='missing' and not mapping.exists()
+    repair.restore_mapping(row(rid));assert mapping.read_bytes()==original
+
+
+def test_openlist_null_content_is_empty_only_with_explicit_zero_total(tmp_path):
+    rid,task,account,mapping=fixture(tmp_path)
+    class Drive:
+        row=account;secret={}
+        def path(self,p):return p
+        def call(self,*a):return {'content':None,'total':0}
+    result=repair.refresh_parent(task,Drive(),'/drive/empty/file.mkv')
+    assert result=={'content':[],'total':0}
+
+
 def test_verified_equal_backup_keeps_shared_mapping(tmp_path,monkeypatch):
     rid,task,account,mapping=fixture(tmp_path)
     resource('/drive/backup/Series.mkv',IDENT,account['id'],SHA,mapped=True,labels={'library_path':str(mapping)})

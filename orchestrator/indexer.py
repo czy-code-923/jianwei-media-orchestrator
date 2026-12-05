@@ -173,6 +173,10 @@ def main():
             background('download-source-cleanup',seed_sources.one)
             from . import mappings
             background('mapping-check',mappings.one)
+            # Passive local evidence reconciliation is safe during a download
+            # hold, global pause or peak window. It never dispatches transfers.
+            from . import request_inventory
+            background('request-inventory',request_inventory.one)
             from . import people
             if not manual_only:background('people-artwork',people.one)
             from . import recognition

@@ -60,7 +60,7 @@ def ingest(item, c):
             c.execute("UPDATE jobs SET cancel_requested=true WHERE id=%s AND state NOT IN ('completed','failed','cancelled')",(previous['job_id'],))
         c.execute("UPDATE outbox SET sent_at=now(),last_error='管理员已撤回或结束请求' WHERE require_key=%s AND sent_at IS NULL",(key,))
 
-def dispatch_policy():return {'mode':'auto'}|db.setting('request_dispatch',{})
+def dispatch_policy():return {'mode':'auto','reconcile_enabled':True,'reconcile_seconds':120}|db.setting('request_dispatch',{})
 
 def pull():
     rows=db.connectors('twilight')

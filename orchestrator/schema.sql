@@ -157,3 +157,7 @@ CREATE TABLE IF NOT EXISTS proxy_transfers(id uuid PRIMARY KEY,connector_id uuid
 CREATE INDEX IF NOT EXISTS proxy_transfers_live ON proxy_transfers(expires_at);
 CREATE TABLE IF NOT EXISTS pt_download_reservations(job_key text PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,bytes bigint NOT NULL CHECK(bytes>=0),proof jsonb NOT NULL DEFAULT '{}',created_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS pt_download_reservations_day ON pt_download_reservations(connector_id,created_at);
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS inventory_next_run timestamptz NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS jobs_request_inventory ON jobs(inventory_next_run) WHERE state='blocked' AND context->>'dispatch_hold'='true' AND archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS resources_request_inventory ON resources((identity->>'source'),(identity->>'media_id'),(identity->>'media_type')) WHERE available AND verified_at IS NOT NULL AND emby_item_id<>'' AND retired_at IS NULL;
+CREATE INDEX IF NOT EXISTS jobs_inventory_files ON jobs USING gin((context->'files') jsonb_path_ops) WHERE state='completed';

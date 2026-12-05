@@ -1,13 +1,15 @@
 """Approval remains upstream; this policy only gates local dispatch."""
 from typing import Literal
 from fastapi import Depends,HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel,Field
 from psycopg.types.json import Jsonb
 from . import db,sync
 
 class Policy(BaseModel):
     mode:Literal['auto','manual']='auto'
     hold_unstarted:bool=False
+    reconcile_enabled:bool=True
+    reconcile_seconds:int=Field(default=120,ge=60,le=3600)
 
 def install(app,admin):
     @app.put('/api/sync/dispatch',dependencies=[Depends(admin)])
@@ -16,7 +18,7 @@ def install(app,admin):
         held=0
         with db.tx() as c:
             c.execute("SELECT pg_advisory_xact_lock(hashtextextended('request-dispatch-policy',0))")
-            c.execute('INSERT INTO settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()',('request_dispatch',Jsonb({'mode':body.mode})))
+            c.execute('INSERT INTO settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()',('request_dispatch',Jsonb({'mode':body.mode,'reconcile_enabled':body.reconcile_enabled,'reconcile_seconds':body.reconcile_seconds})))
             if body.hold_unstarted:
                 held=c.execute("UPDATE jobs j SET state='blocked',context=context||'{\"dispatch_hold\":true,\"_resume_state\":\"searching\"}',updated_at=now() WHERE state='searching' AND progress=0 AND archived_at IS NULL AND NOT cancel_requested AND NOT(context ? 'candidate') AND (lease_until IS NULL OR lease_until<now()) AND EXISTS(SELECT 1 FROM requests r WHERE r.job_id=j.id AND r.status IN ('accepted','downloading')) RETURNING *").fetchall()
                 for job in held:sync.workflow.emit(c,job,'searching',0,'等待管理员匹配已有网盘资源或执行下载；尚未下单')

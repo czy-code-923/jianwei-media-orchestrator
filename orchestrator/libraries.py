@@ -239,7 +239,7 @@ def cloud_directory(account,identity,meta,title):
     from .security import safe_name
     key=classify(identity,meta);target=binding(identity,meta);name=target['name'] if target else next(n for k,n,t in CATALOG if k==key)
     prefix=account['config']['root'].rstrip('/')+'/见微媒体库/'+safe_name(name)+'/'
-    if identity.get('media_type')=='tv':
+    if identity.get('media_type')=='tv' and account.get('id'):
         import posixpath,re
         from collections import Counter
         from .security import cloud_path

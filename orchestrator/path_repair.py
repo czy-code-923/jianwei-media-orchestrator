@@ -9,10 +9,15 @@ from .security import cloud_path,local_path,redacted_error
 
 def enqueue(resource,conn=None):
     def save(c):
-        return c.execute("""INSERT INTO resource_repairs(resource_id) VALUES(%s)
-          ON CONFLICT(resource_id) DO UPDATE SET state='queued',context='{}',attempts=0,error='',next_run=now()
-          WHERE resource_repairs.state IN ('completed','missing','review') AND resource_repairs.updated_at<now()-interval '5 minutes'
-          RETURNING resource_id""",(resource['id'],)).fetchone()
+        observed=c.execute('SELECT path,mapping_version FROM resources WHERE id=%s',(resource['id'],)).fetchone()
+        if not observed:return None
+        stamp={'observed_path':observed['path'],'observed_version':observed['mapping_version']}
+        return c.execute("""INSERT INTO resource_repairs(resource_id,context) VALUES(%s,%s)
+          ON CONFLICT(resource_id) DO UPDATE SET state='queued',context=excluded.context,attempts=0,error='',next_run=now()
+          WHERE resource_repairs.state IN ('completed','missing','review') AND
+            (resource_repairs.updated_at<now()-interval '5 minutes' OR resource_repairs.context->'observed_version' IS DISTINCT FROM excluded.context->'observed_version'
+             OR resource_repairs.context->>'observed_path' IS DISTINCT FROM excluded.context->>'observed_path')
+          RETURNING resource_id""",(resource['id'],Jsonb(stamp))).fetchone()
     if conn:return bool(save(conn))
     with db.tx() as c:return bool(save(c))
 

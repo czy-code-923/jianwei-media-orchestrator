@@ -34,6 +34,17 @@ def test_error_signals_are_coalesced_and_terminal_cooldown(tmp_path):
     with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM resource_repairs').fetchone()['n']==1
 
 
+def test_new_move_or_mapping_version_bypasses_old_negative_cooldown(tmp_path):
+    rid,task,account,mapping=fixture(tmp_path)
+    with db.tx() as c:
+        c.execute("UPDATE resource_repairs SET state='completed'")
+        c.execute("UPDATE resources SET path='/drive/moved-again.mkv',mapping_version=mapping_version+1 WHERE id=%s",(rid,))
+    assert repair.enqueue(row(rid))
+    with db.tx() as c:
+        t=c.execute('SELECT * FROM resource_repairs').fetchone()
+        assert t['context']['observed_path']=='/drive/moved-again.mkv' and not t['context'].get('candidate')
+
+
 def test_native_search_is_one_page_and_fuzzy_same_name_is_not_proof(tmp_path,monkeypatch):
     rid,task,account,mapping=fixture(tmp_path)
     from orchestrator import feeds

@@ -146,6 +146,17 @@ def test_confirmed_parent_removal_hides_only_owned_mapping(tmp_path,monkeypatch)
     assert task['context']['parent_missing'] and task['context']['absence']
 
 
+def test_fresh_absence_wins_over_stale_get_metadata(tmp_path,monkeypatch):
+    rid,task,account,mapping=fixture(tmp_path)
+    missing_drive(monkeypatch)
+    class Stale:
+        def __init__(self,*a):pass
+        def stat(self,path):pytest.fail('fresh empty directory must not revive cached deleted file')
+    monkeypatch.setattr(repair,'OpenList',Stale)
+    monkeypatch.setattr(repair,'notify',lambda *a:None)
+    assert repair.perform(task,row(rid),account)=='missing' and not mapping.exists()
+
+
 def test_verified_equal_backup_keeps_shared_mapping(tmp_path,monkeypatch):
     rid,task,account,mapping=fixture(tmp_path)
     resource('/drive/backup/Series.mkv',IDENT,account['id'],SHA,mapped=True,labels={'library_path':str(mapping)})

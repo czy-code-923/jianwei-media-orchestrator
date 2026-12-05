@@ -168,8 +168,14 @@ def perform(task,resource,account):
             if target and (target!=resource['path'] or native and ctx.get('candidate')):raise
             checkpoint(task,refreshed=path,parent_missing=True)
             listing={'total':0,'content':[]}
-    try:info=cloud.stat(path)
-    except CloudObjectMissing:info=None
+    entries=(listing or {}).get('content',[])
+    absent_snapshot=listing is not None and type(listing.get('total')) is int and listing['total']==len(entries) and not any(x.get('name')==posixpath.basename(path) for x in entries)
+    # OpenList may retain object metadata separately from directory listings.
+    # A fresh complete absence snapshot wins over an old cached fs/get result.
+    if absent_snapshot:info=None
+    else:
+        try:info=cloud.stat(path)
+        except CloudObjectMissing:info=None
     if info and (target or matches(resource,info)):
         if not matches(resource,info):raise UpstreamError('新路径文件大小或强散列不符，未更新映射',permanent=True)
         from .reconcile import fingerprint

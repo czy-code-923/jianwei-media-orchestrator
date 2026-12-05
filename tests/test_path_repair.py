@@ -181,6 +181,31 @@ def test_openlist_null_content_is_empty_only_with_explicit_zero_total(tmp_path):
     assert result=={'content':[],'total':0}
 
 
+def test_deleted_episode_notifies_and_validates_known_ssd_season_only(tmp_path,monkeypatch):
+    from orchestrator import adapters
+    rid,task,account,mapping=fixture(tmp_path);source('emby');calls=[]
+    class Reply:
+        def json(self):return {'Items':[{'Type':'Episode','Path':str(mapping).replace(str(config.ROOT/'library'),'/media/jianwei'),'SeasonId':'season'}]}
+    class Native:
+        def __init__(self,*a):pass
+        def api(self,*a,**kw):calls.append((a,kw));return Reply()
+    monkeypatch.setattr(adapters,'Emby',Native)
+    repair.notify(mapping,'Deleted')
+    assert calls[0][0]==('POST','/Library/Media/Updated')
+    refresh=next(c for c in calls if c[0][1]=='/Items/season/Refresh')
+    assert refresh[1]['params']['MetadataRefreshMode']=='ValidationOnly'
+    assert refresh[1]['params']['ReplaceAllMetadata']=='false'
+    assert not any(c[0][1]=='/Library/Refresh' for c in calls)
+    assert row(rid)['labels']['mapping_parent_id']=='season'
+
+
+def test_native_validation_retry_never_repeats_cloud_lookup(tmp_path,monkeypatch):
+    rid,task,account,mapping=fixture(tmp_path);task['context']['absence']=True
+    monkeypatch.setattr(repair,'OpenList',lambda *a:pytest.fail('no repeated cloud lookup'))
+    monkeypatch.setattr(repair,'notify',lambda *a:None)
+    assert repair.perform(task,row(rid),account)=='missing'
+
+
 def test_verified_equal_backup_keeps_shared_mapping(tmp_path,monkeypatch):
     rid,task,account,mapping=fixture(tmp_path)
     resource('/drive/backup/Series.mkv',IDENT,account['id'],SHA,mapped=True,labels={'library_path':str(mapping)})

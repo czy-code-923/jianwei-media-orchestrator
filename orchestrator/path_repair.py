@@ -146,7 +146,27 @@ def notify(path,kind):
     accounts=db.connectors('emby')
     if accounts:
         remote=str(path).replace(str(config.ROOT/'library'),'/media/jianwei')
-        Emby(accounts[0]).api('POST','/Library/Media/Updated',json={'Updates':[{'Path':remote,'UpdateType':kind}]})
+        emby=Emby(accounts[0])
+        emby.api('POST','/Library/Media/Updated',json={'Updates':[{'Path':remote,'UpdateType':kind}]})
+        with db.tx() as c:
+            rows=c.execute("SELECT id,emby_item_id,labels->>'mapping_parent_id' AS parent FROM resources WHERE labels->>'library_path'=%s AND retired_at IS NULL LIMIT 20",(str(path),)).fetchall()
+        ids=[r['emby_item_id'] for r in rows if r['emby_item_id']]
+        parents={r['parent'] for r in rows if r['parent']}
+        if ids:
+            items=emby.api('GET','/Items',params={'Ids':','.join(ids),'Fields':'Path','Limit':20}).json().get('Items',[])
+            for item in items:
+                # Never escalate a missing movie to its whole library. Known
+                # episode parents are bounded SSD season directories only.
+                if item.get('Type')=='Episode' and item.get('Path')==remote and item.get('SeasonId'):
+                    parent=str(item['SeasonId']);parents.add(parent)
+                    with db.tx() as c:c.execute('UPDATE resources SET labels=labels||%s WHERE id=ANY(%s)',(Jsonb({'mapping_parent_id':parent}),[r['id'] for r in rows]))
+        for parent in parents:
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',parent):continue
+            with db.tx() as c:
+                gate=c.execute("""INSERT INTO operation_leases(key,owner,expires_at) VALUES(%s,'repair',now()+interval '60 seconds')
+                  ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING key""",('native-season-check:'+parent,)).fetchone()
+            if not gate:raise Deferred('对应季目录刚完成或正在校验，合并后稍后确认',retry_after=15)
+            emby.api('POST','/Items/'+parent+'/Refresh',params={'Recursive':'true','MetadataRefreshMode':'ValidationOnly','ImageRefreshMode':'ValidationOnly','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
 
 
 def restore_mapping(resource):
@@ -163,9 +183,12 @@ def restore_mapping(resource):
 
 
 def perform(task,resource,account):
-    ctx=task['context'];cloud=OpenList(account)
+    ctx=task['context']
     if ctx.get('applied'):
         restore_mapping(resource);return 'completed'
+    if ctx.get('absence'):
+        hide_mapping(task,resource);return 'missing'
+    cloud=OpenList(account)
     native=account['config'].get('driver')=='115 Cloud'
     if native:target=locate_native(task,resource,account)
     else:

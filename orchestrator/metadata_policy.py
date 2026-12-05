@@ -13,24 +13,30 @@ def supports(kind,source):
     return kind in types or kind=='tv' and 'animation' in types
 
 def exact(values,parsed,source):
+    from . import title_identity
     matches=[]
     for value in values:
+        date=str(value.get('first_air_date') or value.get('release_date') or '')
+        if parsed.get('year') and not date.startswith(str(parsed['year'])):continue
         names=[value.get(k,'') for k in ('title','name','original_title','original_name')]
-        hit=any(catalog.normalized(x)==catalog.normalized(parsed['title']) for x in names if x)
+        hit=title_identity.matches_names(parsed['title'],names,parsed.get('year'))
         if not hit and source in ('tmdb','tvdb') and len(values)<=3:
             metadata=media.metadata({'source':source,'media_id':int(value['id']),'media_type':parsed['media_type'],**({'season':parsed['season']} if parsed.get('season') is not None else {})},parsed['title'])
-            names+=[metadata.get('_title',''),*metadata.get('_aliases',[])]
-            hit=any(catalog.normalized(x)==catalog.normalized(parsed['title']) for x in names if x)
+            hit=title_identity.compatible(parsed['title'],metadata,{'source':source,'media_id':int(value['id']),'media_type':parsed['media_type']})
         date=str(value.get('first_air_date') or value.get('release_date') or '')
         if hit and (not parsed.get('year') or date.startswith(str(parsed['year']))):matches.append(value)
     return matches
 
 def match(parsed,source=''):
+    from . import title_identity
     available={x['id']:x for x in catalog.available()};errors=[]
     for source in ([source] if source else order()):
         if not available[source]['configured'] or not supports(parsed['media_type'],source):continue
         try:
-            found=exact(catalog.search(parsed['title'],parsed['media_type'],source)['items'],parsed,source)
+            found=[]
+            for query in title_identity.queries(parsed['title']):
+                found=exact(catalog.search(query,parsed['media_type'],source)['items'],parsed,source)
+                if found:break
             if len(found)>1:return None,'资料源 '+source+' 返回同名多部，请手动指定，未使用后续资料源猜测'
             if not found:continue
             if source in ('tmdb','tvdb'):return {'source':source,'media_id':int(found[0]['id'])},''

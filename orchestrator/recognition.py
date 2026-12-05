@@ -16,8 +16,10 @@ def mark(resource,state,reason,**details):
 
 def identify(resource,options=None):
     options=options or {}
+    from . import title_identity
     if resource['labels'].get('content_changed'):return mark(resource,'manual','此路径的文件内容已替换，请先手动确认资料身份；未复用旧封面或映射')
     if resource['emby_item_id'] and resource['verified_at']:return {'state':'skipped','reason':'已入库，未重复匹配或刮削'}
+    if title_identity.sample(resource['path']):return mark(resource,'skipped','样片或预告文件不作为正片自动入库')
     if resource['identity'].get('media_id') and not options.get('identity'):return {'state':'matched','identity':media.normalize_identity(resource['identity']),'reason':'沿用已确认资料'}
     parsed=naming.parse(resource['path'])
     if parsed.get('manual_reason') and options.get('identity') and options['identity'].get('season'):
@@ -42,8 +44,7 @@ def identify(resource,options=None):
     except UpstreamError as error:
         if error.status!=404 or identity.get('media_type')!='tv' or not identity.get('season'):raise
         identity.pop('season');meta=media.metadata(identity,parsed['title'])
-    aliases={catalog.normalized(x) for x in [meta.get('_title',''),meta.get('title',''),meta.get('name',''),meta.get('original_name',''),meta.get('original_title',''),*meta.get('_aliases',[])] if x}
-    if not options.get('identity') and not parsed.get('media_id') and parsed.get('file_title') and parsed['file_title']!=parsed['title'] and catalog.normalized(parsed['file_title']) not in aliases:
+    if not options.get('identity') and not parsed.get('media_id') and parsed.get('file_title') and parsed['file_title']!=parsed['title'] and not title_identity.compatible(parsed['file_title'],meta,identity):
         return mark(resource,'manual','文件夹与文件名片名不一致，需人工选择，不自动格式化',parsed=parsed)
     if identity['media_type']=='tv':
         if parsed.get('episode') is None:return mark(resource,'manual','已识别剧名，但单个文件缺少明确集数；请手动指定季集',parsed=parsed)
@@ -58,7 +59,7 @@ def identify(resource,options=None):
     proposed=naming.standard_name(meta,identity,Path(resource['path']).name)
     if not proposed:return mark(resource,'manual','无法生成明确季集的标准整理名，请手动指定')
     with db.tx() as c:
-        changed=c.execute('UPDATE resources SET identity=%s,asset_key=%s,labels=labels||%s,updated_at=now() WHERE id=%s AND path=%s AND size=%s AND identity=%s AND retired_at IS NULL RETURNING id',
+        changed=c.execute("UPDATE resources SET identity=%s,asset_key=%s,labels=(labels-'recognition_notice')||%s,updated_at=now() WHERE id=%s AND path=%s AND size=%s AND identity=%s AND retired_at IS NULL RETURNING id",
           (Jsonb(identity),media.asset_key(identity),Jsonb({'title':meta['_title'],'recognition':{'state':'matched','reason':'资料与季集已核实；标准名仅用于SSD整理和STRM','proposed_name':proposed}}),resource['id'],resource['path'],resource['size'],Jsonb(resource['identity']))).fetchone()
     if not changed:return {'state':'skipped','reason':'匹配过程中记录被手动修改，未覆盖新设置'}
     return {'state':'matched','identity':identity,'proposed_name':proposed,'reason':'影视身份与季集已确认'}
@@ -219,7 +220,9 @@ def one(manual_only=False):
                 queued=queue_resource(rid);result.update(state='merged' if queued.get('merged') else 'skipped' if queued.get('skipped') else 'queued',reason=queued['message'],job_id=queued.get('id'))
                 if options.get('automatic') and queued.get('id') and not queued.get('skipped'):
                     with db.tx() as c:c.execute("UPDATE jobs SET context=(context-'manual_run')||%s WHERE id=%s",(Jsonb({'automatic_origin':True}),queued['id']))
-        if result['state']=='manual':db.audit('recognition_manual',result['reason'],rid)
+        if result['state']=='manual':
+            from . import title_identity
+            title_identity.notice(resource,result['reason'])
         result.update(id=str(rid),path=resource['path'] if resource else '')
         if resource:
             with db.tx() as c:c.execute("UPDATE resources SET labels=labels||jsonb_build_object('automation_snapshot',jsonb_build_array(path,size,provider_hash,identity,3)) WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s",(rid,resource['path'],resource['size'],resource['provider_hash']))

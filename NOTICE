@@ -17,6 +17,11 @@ Prowlarr: https://github.com/Prowlarr/Prowlarr (GPL-3.0)
 Jackett: https://github.com/Jackett/Jackett (GPL-2.0)
 Provider capabilities and account permissions belong to each upstream service.
 
+Traditional/simplified title comparison uses opencc-python-reimplemented 0.1.7
+Copyright (C) Yichen Huang, Apache License 2.0.
+https://github.com/yichen0831/opencc-python
+This dependency converts characters only; it does not infer media identities.
+
 Tracker identity catalog: Jackett public definition identity facts, commit f9489375327903e70460d22f63ec494e208970f4.
 Source: https://github.com/Jackett/Jackett/tree/f9489375327903e70460d22f63ec494e208970f4/src/Jackett.Common/Definitions
 No tracker scraping implementations are copied into this catalog.

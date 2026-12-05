@@ -85,7 +85,11 @@ def alert_one():
     token=unseal(db.setting('notification_secret','')).get('token','')
     if not token:return False
     with db.tx() as c:
-        rows=c.execute("SELECT id,category,message FROM audit WHERE id>%s AND created_at>now()-interval '1 day' AND category IN ('task_error','channel_notification_error','recognition_manual','recognition_error','worker_error','index_error','source_error','sync_error','subscription_error') ORDER BY id LIMIT 10",(int(last.get('last_id',0)),)).fetchall()
+        rows=c.execute("""SELECT a.id,a.category,a.message FROM audit a WHERE a.id>%s AND a.created_at>now()-interval '1 day'
+          AND a.category IN ('task_error','channel_notification_error','recognition_manual','recognition_error','worker_error','index_error','source_error','sync_error','subscription_error')
+          AND (a.category<>'recognition_manual' OR EXISTS(SELECT 1 FROM resources r WHERE r.id::text=a.entity AND r.available AND r.retired_at IS NULL
+            AND r.emby_item_id='' AND r.labels->'recognition'->>'state'='manual' AND r.labels->'recognition'->>'reason'=a.message))
+          ORDER BY a.id LIMIT 10""",(int(last.get('last_id',0)),)).fetchall()
     if not rows:return False
     text='见微 · 自动化待处理\n\n'+'\n\n'.join('['+x['category']+'] '+x['message'][:200] for x in rows)+'\n\n请在 Mini App 的媒体管家查看任务、资源识别批次或告警。'
     try:

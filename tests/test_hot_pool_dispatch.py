@@ -34,6 +34,15 @@ def test_empty_pool_never_fills_from_whole_library(monkeypatch):
     assert hot_pool.snapshot()['selected']==0
 
 
+def test_legacy_hot_planner_cannot_bypass_enabled_rotating_pool():
+    a,b=account('A'),account('B');rid=mapped(a)
+    db.save_setting('gateway_policy',{'hot_pool_enabled':True,'auto_replicate':True})
+    with db.tx() as c:
+        for viewer in ('one','two'):c.execute("INSERT INTO playback_leases(viewer,item_id,connector_id,media_source_id,state,expires_at) VALUES(%s,'native',%s,'version','playing',now()+interval '1 minute')",(viewer,a['id']))
+    replicas.plan_hot()
+    with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM replica_tasks').fetchone()['n']==0
+
+
 def test_pool_uses_unique_recent_viewers_and_obeys_size_and_count():
     a=account();heat(a,'Popular','hot',3,700*1024**2);heat(a,'Cool','cold',1,700*1024**2)
     cfg=replicas.policy()|{'hot_pool_limit':20,'hot_pool_budget_gb':1}

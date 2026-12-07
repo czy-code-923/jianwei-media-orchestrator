@@ -265,6 +265,9 @@ def one():
 
 def plan_hot():
     cfg=policy()
+    # The rotating planner owns popularity copies when enabled. Do not let
+    # the legacy concurrent-viewer planner bypass its count/capacity limits.
+    if cfg.get('hot_pool_enabled'):return
     if not cfg['auto_replicate']:return
     with db.tx() as c:
         hot=c.execute("SELECT item_id,media_source_id,count(DISTINCT viewer) AS n FROM playback_leases WHERE state='playing' AND expires_at>now() GROUP BY item_id,media_source_id HAVING count(DISTINCT viewer)>=%s ORDER BY n DESC LIMIT 10",(int(cfg['hot_threshold']),)).fetchall()

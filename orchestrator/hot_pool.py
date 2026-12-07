@@ -18,7 +18,7 @@ def selected(cfg):
           (SELECT item_id,media_source_id,count(*) AS viewers,max(last_seen) AS last_seen FROM mirror_heat
            WHERE last_seen>now()-%s*interval '1 day' GROUP BY item_id,media_source_id) h
           JOIN LATERAL (SELECT * FROM resources WHERE emby_item_id=h.item_id AND emby_source_id=h.media_source_id
-           AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND provider_hash<>''
+           AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND provider_hash<>'' AND connector_id IS NOT NULL AND size>0
            AND labels->>'owned_replica' IS DISTINCT FROM 'true' ORDER BY verified_at DESC LIMIT 1) r ON true
           ORDER BY h.viewers DESC,h.last_seen DESC,r.id LIMIT 200""",(int(cfg['hot_pool_window_days']),)).fetchall()
     chosen=[];total=0;budget=int(cfg['hot_pool_budget_gb'])*1024**3
@@ -55,7 +55,7 @@ def one():
         if not c.execute('SELECT pg_try_advisory_xact_lock(67922140) AS ok').fetchone()['ok']:return False
         old=c.execute("SELECT value FROM settings WHERE key='hot_pool_next' FOR UPDATE").fetchone()
         if old and float(old['value'])>time.time():return False
-        c.execute("INSERT INTO settings(key,value) VALUES('hot_pool_next',%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(Jsonb(time.time()+300),))
+        c.execute("INSERT INTO settings(key,value) VALUES('hot_pool_next',%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(Jsonb(time.time()+60),))
         c.execute("DELETE FROM mirror_heat WHERE last_seen<now()-interval '30 days'")
     items,_=selected(cfg);accounts=[a for a in db.connectors('openlist') if a.get('health',{}).get('ok') is not False];by_id={a['id']:a for a in accounts}
     for r in items:
@@ -67,7 +67,7 @@ def one():
               AND t.state='completed' AND copy.available AND copy.retired_at IS NULL AND copy.expires_at>now()
               AND copy.emby_item_id=%s AND copy.emby_source_id=%s""",(r['emby_item_id'],r['emby_source_id']))
     with db.tx() as c:
-        if c.execute("SELECT 1 FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') LIMIT 1").fetchone():return True
+        if c.execute("SELECT 1 FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND (context->>'purpose'='hot_pool' OR lease_until>now()) LIMIT 1").fetchone():return True
         occupied=c.execute("""SELECT coalesce(sum(r.size),0) AS bytes FROM resources r JOIN replica_tasks t
           ON t.id::text=r.labels->>'replica_task' WHERE r.retired_at IS NULL AND r.labels->>'owned_replica'='true'
           AND t.context->>'purpose' IN ('hot_pool','baseline')""").fetchone()['bytes']

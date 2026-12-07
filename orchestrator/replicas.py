@@ -56,7 +56,10 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False,purpose='manual')
         existing=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND connector_id=%s AND available AND verified_at IS NOT NULL',(source['emby_item_id'],source['emby_source_id'],target_id)).fetchone()
         if existing:return {'skipped':True,'resource_id':str(existing['id'])}
         old=c.execute('SELECT * FROM replica_tasks WHERE source_id=%s AND target_id=%s',(source_id,target_id)).fetchone()
-        if old and old['state'] not in ('failed','expired'):return {'id':str(old['id']),'state':old['state']}
+        if old and old['state'] not in ('failed','expired'):
+            if purpose=='playback_pressure' and old['state']!='completed':
+                c.execute("UPDATE replica_tasks SET context=context||'{\"playback_priority\":true}'::jsonb WHERE id=%s",(old['id'],))
+            return {'id':str(old['id']),'state':old['state']}
         if old:
             unresolved=c.execute("SELECT 1 FROM cloud_share_receipts WHERE task_id=%s AND state<>'revoked' LIMIT 1",(old['id'],)).fetchone()
             if unresolved:raise HTTPException(409,'上次副本分享尚未确认撤销，请先处理分享验证告警；未重复创建分享')
@@ -232,7 +235,7 @@ def step(task):
 
 def one():
     with db.tx() as c:
-        task=c.execute("SELECT * FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
+        task=c.execute("SELECT * FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY (context->>'purpose'='playback_pressure' OR context->>'playback_priority'='true') DESC NULLS LAST,next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
         if not task:return False
         c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
     stop=threading.Event()

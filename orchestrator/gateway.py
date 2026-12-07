@@ -73,7 +73,7 @@ def _reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
         c.execute('INSERT INTO playback_starts(connector_id,item_id) VALUES(%s,%s)',(connector,item_id))
         return True
 
-def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
+def reserve(connector,item_id,viewer,media_source_id='',resource_id=None,wait_background=True):
     # A background reader must close before its capacity is handed to playback.
     # Never delete its lease speculatively or overbook a single-channel account.
     from .play_deadline import remaining
@@ -82,6 +82,7 @@ def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
     while True:
         result=_reserve(connector,item_id,viewer,media_source_id,resource_id)
         if result is not None:return result
+        if not wait_background:return None
         if time.monotonic()>=deadline:return False
         time.sleep(.15)
 
@@ -157,14 +158,25 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
     candidates.sort(key=lambda x:x[0],reverse=True)
     capacity=False;denied=False;slow=False;missing=False
     viewer=viewer or digest(ip+'\0'+ua)
-    for _,r,mode in candidates:
+    # Try all already-ready accounts before waiting for background I/O on one.
+    # A slow background lease must not hide an immediately free equivalent copy.
+    immediate_count=len(candidates)
+    for index,(score,r,mode) in enumerate(candidates):
         from .play_deadline import remaining,SlowResolution
         try:remaining()
         except SlowResolution:slow=True;break
         if method=='HEAD' and mode=='redirect' and r['size']>0:
             return {'mode':'metadata','size':r['size'],'content_type':mimetypes.guess_type(r['path'])[0] or 'application/octet-stream'}
-        if enforce and not reserve(r['connector_id'],item_id,viewer,r['emby_source_id'],r['id']):
+        wait_background=index>=immediate_count or immediate_count==1
+        admitted=reserve(r['connector_id'],item_id,viewer,r['emby_source_id'],r['id'],wait_background=wait_background) if enforce else True
+        if not admitted:
             capacity=True
+            if admitted is None and index<immediate_count:candidates.append((score,r,mode))
+            if connector_id is None:
+                # Re-check after the serialized admission decision. Concurrent
+                # requests can all have observed an empty pool before reserve().
+                from . import dynamic_mirrors
+                dynamic_mirrors.request([x for x in rows if x['config'].get('redirect_compatible') and drive_capabilities.mode(x['config']) in ('direct','auto')],viewer,urgent=True)
             continue
         # 缓存隔离至账号、资源、UA、客户端 IP 和映射版本。
         key=digest(str(r['id'])+'\0'+viewer+'\0'+ua+'\0'+ip+'\0'+str(r['mapping_version'])+'\0'+mode)

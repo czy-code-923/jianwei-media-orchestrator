@@ -10,7 +10,7 @@ def family(row):return scheduling.profile(row['config'].get('driver',''))['provi
 def native(a,b):return a['config'].get('driver')==b['config'].get('driver')=='115 Cloud'
 
 
-def request(rows,viewer):
+def request(rows,viewer,urgent=False):
     cfg=replicas.policy()
     if not cfg.get('dynamic_enabled') or not rows:return False
     ids=list({r['connector_id'] for r in rows});chosen=None
@@ -27,7 +27,8 @@ def request(rows,viewer):
             if chosen is None or used['playing']/limit>chosen[0]:chosen=(used['playing']/limit,r)
         if not chosen:return False
         source=chosen[1]
-        c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,%s,now()+interval '10 minutes') ON CONFLICT(source_id) DO UPDATE SET expires_at=excluded.expires_at",(source['id'],'start_warmup' if warming else 'account_pressure'))
+        reason='playback_overflow' if urgent else 'start_warmup' if warming else 'account_pressure'
+        c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,%s,now()+interval '10 minutes') ON CONFLICT(source_id) DO UPDATE SET expires_at=excluded.expires_at,reason=CASE WHEN excluded.reason='playback_overflow' THEN excluded.reason ELSE mirror_demands.reason END",(source['id'],reason))
     return True
 
 
@@ -38,7 +39,7 @@ def targets(source,accounts,cfg):
         if len(existing)>=int(cfg['max_replicas']):return []
         for account in accounts:
             a=account['config'];cid=account['id']
-            if cid in existing or a.get('playback_helper_for') or a.get('playback_enabled') is False or a.get('receive_mirror') is False or a.get('read_only') or a.get('deleting'):continue
+            if cid in existing or account.get('health',{}).get('ok') is False or a.get('playback_helper_for') or a.get('playback_enabled') is False or a.get('receive_mirror') is False or a.get('read_only') or a.get('deleting'):continue
             from .drive_capabilities import mode
             if mode(a) not in ('direct','auto') or not a.get('redirect_compatible') or a.get('provider_capabilities',{}).get('no_upload'):continue
             if not cfg.get('auto_targets',True) and str(cid) not in cfg['target_accounts']:continue
@@ -64,14 +65,14 @@ def one():
     from .background_budget import busy
     if busy():return False
     with db.tx() as c:
-        demand=c.execute("SELECT d.*,r.* FROM mirror_demands d JOIN resources r ON r.id=d.source_id WHERE d.expires_at>now() AND d.next_run<=now() AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND r.emby_item_id<>'' ORDER BY d.created_at LIMIT 1").fetchone()
+        demand=c.execute("SELECT d.*,r.* FROM mirror_demands d JOIN resources r ON r.id=d.source_id WHERE d.expires_at>now() AND d.next_run<=now() AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND r.emby_item_id<>'' ORDER BY (d.reason='playback_overflow') DESC,d.created_at LIMIT 1").fetchone()
     if not demand:return False
     accounts=db.connectors('openlist');source=next((a for a in accounts if a['id']==demand['connector_id']),None)
     if not source:return False
     selected=targets(demand|{'config':source['config']},accounts,cfg)
     queued=False
     if selected:
-        try:replicas.enqueue(demand['id'],selected[0]['id'],int(cfg['cold_retention_days']),dynamic=True);queued=True
+        try:replicas.enqueue(demand['id'],selected[0]['id'],int(cfg['cold_retention_days']),dynamic=True,purpose='playback_pressure');queued=True
         except HTTPException as error:
             db.audit('mirror_wait',str(error.detail),demand['id'])
     # No burst retry when all eligible accounts are full / unavailable.

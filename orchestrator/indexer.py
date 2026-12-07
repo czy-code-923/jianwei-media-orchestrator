@@ -141,6 +141,7 @@ def main():
     last_hot=0
     executor=ThreadPoolExecutor(max_workers=4,thread_name_prefix='media-task')
     cleanup_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='source-cleanup')
+    replica_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='native-copy')
     running={}
     def background(name,fn):
         future=running.get(name)
@@ -150,7 +151,7 @@ def main():
             except Exception as e:
                 from .observability import error
                 error(name,e)
-        running[name]=(cleanup_executor if name=='download-source-cleanup' else executor).submit(fn)
+        running[name]=(cleanup_executor if name=='download-source-cleanup' else replica_executor if name=='replica' else executor).submit(fn)
     while True:
         try:
             if time.time()-last_pull>=max(30,db.system()['poll_seconds']):
@@ -178,6 +179,8 @@ def main():
             if not paused:
                 from . import dynamic_mirrors,cloud_mirrors
                 background('dynamic-mirror-demand',dynamic_mirrors.one)
+                from . import mirror_coverage
+                background('baseline-mirror',mirror_coverage.one)
                 from . import dianying
                 background('dian-signin',dianying.signin_one)
                 background('cloud-mirror-cleanup',cloud_mirrors.cleanup_one)

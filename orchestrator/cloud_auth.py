@@ -49,12 +49,24 @@ def install(app,admin):
             if data.get('state')=='ready':return {'state':'ready','message':'已接入并验证目录','connector_id':data['connector_id']}
             if data.get('state')=='authorization_required':return {'state':'authorization_required','message':'挂载已保存，目录验证失败；请检查官方 App 的账号验证提示后更新授权','connector_id':data['connector_id']}
             if data['expires']<time.time():return {'state':'expired','message':'二维码已过期；已授权成功的账号不受影响'}
+            if data.get('state')=='finishing':return {'state':'finishing','message':'正在保存挂载并验证，请稍后刷新账号卡片'}
+            if data.get('poll_until',0)>time.time():return {'state':data.get('state','waiting'),'message':'正在等待115扫码状态，请勿重复点击'}
             if data.get('next_poll',0)>time.time():return {'state':data.get('state','waiting'),'message':'等待扫码或确认'}
             data['next_poll']=time.time()+3
+            poll_owner=str(uuid.uuid4());data['poll_owner']=poll_owner;data['poll_until']=time.time()+40
             from psycopg.types.json import Jsonb
             c.execute('UPDATE settings SET value=%s WHERE key=%s',(Jsonb(seal(data)),key))
         if data.get('state')=='finishing':return {'state':'finishing','message':'正在保存挂载并验证，请稍后刷新账号卡片'}
-        token=data['token'];status=vendor('GET','https://qrcodeapi.115.com/get/status/',params={k:token[k] for k in ('uid','time','sign')})
+        token=data['token']
+        try:status=vendor('GET','https://qrcodeapi.115.com/get/status/',params={k:token[k] for k in ('uid','time','sign')})
+        finally:
+            with db.tx() as c:
+                saved=c.execute('SELECT value FROM settings WHERE key=%s FOR UPDATE',(key,)).fetchone();latest=unseal(saved['value'])
+                if latest.get('poll_owner')==poll_owner:
+                    latest['poll_until']=0
+                    if str(locals().get('status',{}).get('status'))=='2':latest['state']='finishing'
+                    c.execute('UPDATE settings SET value=%s WHERE key=%s',(Jsonb(seal(latest)),key))
+            data['poll_until']=0
         code=int(status.get('status',-9))
         if code!=2:return {'state':{0:'waiting',1:'scanned',-1:'expired',-2:'cancelled'}.get(code,'verification'),'message':{0:'等待扫码',1:'已扫码，请在 115 App 确认',-1:'二维码过期',-2:'登录已取消'}.get(code,'请在官方 App 检查账号验证提示')}
         data['state']='finishing';db.save_setting(key,seal(data))

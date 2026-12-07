@@ -3,7 +3,7 @@ window.JWExtra=(()=>{
  let H,downloads=[],accounts=[],resources=[],jobs=[],library=[],filter='pending',category='',trash=false;
  const pages=new Set(['resources','downloaders','libraries']);
  const actions=new Set(['library-bind','library-covers','library-order','resource-delete','library-sync','resource-filter','resource-selected','resource-all','resource-scan','resource-location','resource-relocate','job-attention','library-provision','torrent-stop','torrent-start','torrent-delete','torrent-delete-all','torrent-policy','torrent-cleanup','source-cleanup-retry','pt-settings','connector-delete','feed-delete','certificate-delete','add-115-qr','cloud-qr-start','cloud-qr-check','notification-bot','notification-example','provider-auth','provider-start','provider-status']);
- let qrSession='',qrReady=false,qrTimer;
+ let qrSession='',qrReady=false,qrTimer,qrBusy='';
  const btn=(a,id,text,cls='')=>`<button class="${cls}" data-action="${a}" data-id="${H.esc(id||'')}">${text}</button>`;
  const size=v=>JWFeatures.size(v);
  function storageFields(policy={},rows=accounts){
@@ -30,7 +30,7 @@ window.JWExtra=(()=>{
    return `<div class="card">${H.head('资源归类与入库','导入本地文件','import-local')}<div class="section-tools resource-filters">${H.select('resource-status','处理状态',[['pending','待刮削入库'],['unmatched','身份待确认'],['imported','已入库'],['all','全部资源']],filter)}${H.select('resource-category','媒体分类',[['','全部分类'],...library.map(x=>[x.key,x.name])],category)}${btn('resource-filter','','筛选')}${btn('resource-scan','','增量扫描')}</div><div class="resource-summary"><span>当前筛选 ${data.total||data.items.length} 项</span><div class="actions">${btn('resource-selected','','处理所选')}${btn('resource-all','','一键处理全部已确认资源','primary')}</div></div><p class="muted">未确认身份的文件先指定资料；已入库资源自动跳过。点击“地址与详情”查看网盘、SSD、STRM / NFO 与副本有效期。</p><div class="resource-cards">${data.items.map(x=>`<article class="resource-row"><div class="resource-main"><label class="resource-select"><input type="checkbox" data-resource-select="${x.id}" ${!x.identity.media_id||x.emby_item_id?'disabled':''}><strong>${H.esc(x.path.split('/').pop())}</strong></label><div class="resource-meta">${H.badge(!x.available?'blocked':x.emby_item_id?'healthy':x.identity.media_id?'blocked':'paused',!x.available?(x.labels.path_repair==='missing'?'原文件缺失 · 已撤下映射':'路径失效 · 定向核对中'):x.emby_item_id?'已入库':x.labels.library_detached?'媒体库已移除 · 待重新入库':x.identity.media_id?'待刮削入库':'身份待确认')}<span>${size(x.size)}</span><span>${H.esc(x.account||'本地')}</span><span>${H.esc(library.find(v=>v.key===(x.identity.category||x.labels.category))?.name||'待分类')}</span>${x.expires_at?'<span>副本至 '+H.fmtDate(x.expires_at)+'</span>':''}</div><small>${x.identity.media_id?H.esc(x.identity.source)+':'+H.esc(x.identity.media_id):'尚未确认影视身份'} ${x.identity.season?'S'+x.identity.season:''}${x.identity.episode?' E'+x.identity.episode:''}</small></div><div class="actions wrap">${btn('resource-location',x.id,'地址与详情')+(!H.mini&&x.connector_id?btn('resource-relocate',x.id,'修复网盘路径'):'')}${btn('resource-match',x.id,'指定资料')}${!H.mini?btn('resource-delete',x.id,'永久删除'):''}${btn(x.emby_item_id?'resource-rescrape':'resource-organize',x.id,x.emby_item_id?'重刮资料':'刮削入库')}${x.emby_item_id&&!H.mini?btn('metadata-history',x.id,'历史资料')+btn('resource-replicate',x.id,'添加副本'):''}</div></article>`).join('')||'<div class="empty"><b>当前分类没有待处理资源</b>可切换到全部资源或执行增量扫描。</div>'}</div>${H.pager()}</div>${removalHtml}`;
   }
  }
- async function action(a,id,helpers){H=helpers;
+ async function action(a,id,helpers){if(helpers)H=helpers;
   if(a==='library-covers')return H.modal('更新全部媒体库分类封面','<p>使用见微统一的彩色精选影视海报拼版与中文分类排版，独立于当前资源。覆盖分类媒体库的总览图片；影片、剧集和单集海报分别保留。</p>',async()=>H.api('libraries/covers','POST',{}));
   if(a==='library-bind'){const data=await H.api('libraries');const item=data.items.find(x=>x.key===id);const options=[['','按默认分类目录自动关联'],...data.emby.map(x=>[x.id,x.name+' · '+(x.type||'影视混合')])];if(item.explicit_library_id&&!data.emby.some(x=>x.id===item.explicit_library_id))options.push([item.explicit_library_id,'已移除的媒体库 · '+item.explicit_library_id]);return H.modal('分类与Emby媒体库绑定',H.select('library_id',item.name+' 的入库目标',options,item.explicit_library_id||'')+'<p class="field-help">目标须包含媒体管家SSD目录，并与电影/剧集/音乐类型兼容。纪录片保留混合类型，由播放入口兼容显示。保存不移动或删除现有资源。</p>',async f=>H.api('libraries/bindings','PUT',{category:id,library_id:f.get('library_id')}));}
   if(a==='library-order')return H.api('libraries/order','POST',{});
@@ -58,7 +58,7 @@ window.JWExtra=(()=>{
    const result=await H.api('cloud/oauth/'+qrSession,'POST',{});document.querySelector('#provider-stage').textContent=result.message||result.state;qrReady=result.state==='ready';if(['ready','authorization_required','failed','expired'].includes(result.state))clearInterval(qrTimer);return;
   }
   if(a==='add-115-qr'){
-   qrSession='';qrReady=false;if(qrTimer)clearInterval(qrTimer);
+   qrSession='';qrReady=false;qrBusy='';if(qrTimer)clearInterval(qrTimer);
    await prepare();const old=accounts.find(x=>x.id===id);
    return H.modal('扫码接入 115 · 完整向导',H.field('qr_name','账号名称',old?.name||'115 新账号')+H.field('qr_mount','独立挂载目录',old?.config.root||'/115-'+Date.now().toString(36))+H.select('qr_source','授权客户端',[['qandroid','115 管理客户端'],['web','115 网页端'],['ios','iOS'],['android','Android']], 'qandroid')+`<div class="auth-stages">① 生成二维码 → ② 手机确认 → ③ 加密保存 → ④ 创建挂载 → ⑤ 目录验证</div>${btn('cloud-qr-start','','显示二维码','primary')}<div id="cloud-qr-result"></div><p class="field-help">扫码确认后自动接入对应账号。相同客户端登录可能影响该账号已有会话；已验证的主账号不会被覆盖。</p>`,async()=>{if(!qrReady)throw new Error('账号尚未验证完成，请先扫码并等待目录验证通过')});
   }
@@ -68,7 +68,7 @@ window.JWExtra=(()=>{
    if(qrTimer)clearInterval(qrTimer);qrTimer=setInterval(()=>{if(!document.querySelector('#dialog').open){clearInterval(qrTimer);return}action('cloud-qr-check','',H).catch(e=>{document.querySelector('#qr-stage').textContent=e.message;clearInterval(qrTimer)})},5000);return;
   }
   if(a==='cloud-qr-check'){
-   const result=await H.api('cloud/auth/'+qrSession+'/check','POST',{});document.querySelector('#qr-stage').textContent=result.message||result.state;qrReady=result.state==='ready';if(['ready','expired','cancelled','authorization_required','verification'].includes(result.state))clearInterval(qrTimer);return;
+   const sid=qrSession;if(!sid||qrBusy===sid)return;qrBusy=sid;try{const result=await H.api('cloud/auth/'+sid+'/check','POST',{});if(qrSession!==sid)return;const stage=document.querySelector('#qr-stage');if(stage)stage.textContent=result.message||result.state;qrReady=result.state==='ready';if(['ready','expired','cancelled','authorization_required','verification'].includes(result.state))clearInterval(qrTimer);}finally{if(qrBusy===sid)qrBusy='';}return;
   }
   if(a==='notification-bot'){const result=await H.api('notifications/configure-bot','POST',{});H.toast('机器人资料已配置：@'+result.username);return}
   if(a==='notification-example'){

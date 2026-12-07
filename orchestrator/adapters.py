@@ -150,7 +150,8 @@ def _account_slot(row, scope='api'):
                 active = c.execute('SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND scope=ANY(%s) AND expires_at>now()', (row['id'],scopes)).fetchone()['n']
                 limit=int(cfg.get('transfer_concurrency',1)) if scope=='upload' else int(cfg.get('concurrency',1))
                 if active >= limit:
-                    if scope!='link':raise Deferred('账号并发已满', retry_after=20)
+                    from .mirror_runtime import active as copying
+                    if scope!='link':raise Deferred('账号并发已满', retry_after=3 if copying.get() else 20)
                     # A short background request already in flight cannot be
                     # interrupted. Keep our foreground waiter and briefly wait
                     # for it; never exceed the API concurrency or play deadline.

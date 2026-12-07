@@ -19,7 +19,9 @@ class Query(BaseModel):
     max_points:int=Field(default=0,ge=0,le=1000)
 
 @app.get('/health')
-def health():return {'ok':len(os.getenv('JW_BROWSER_TOKEN',''))>=32}
+def health():
+    from pathlib import Path
+    return {'ok':len(os.getenv('JW_BROWSER_TOKEN',''))>=32 and Path('/tmp/.X11-unix/X99').exists()}
 
 def signature(title,scope,size,author):return hashlib.sha256('\0'.join((title,scope,str(size),author)).encode()).hexdigest()
 
@@ -58,7 +60,7 @@ def cached_login_identity(values):
 async def perform(q):
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
-        browser=await p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,chromium_sandbox=True,args=['--disable-dev-shm-usage','--disable-background-networking','--disable-extensions'])
+        browser=await p.chromium.launch(executable_path='/usr/bin/chromium',headless=False,chromium_sandbox=True,args=['--disable-dev-shm-usage','--disable-background-networking','--disable-extensions'])
         context=await browser.new_context(accept_downloads=False,viewport={'width':1280,'height':900})
         try:
             values=normalize_cookies(q.cookies);await context.add_cookies(values)
@@ -138,5 +140,15 @@ async def collect(request:Request):
         except Exception:raise HTTPException(409,'页面读取未完成，请检查登录、验证码或站点页面变化；未绕过验证') from None
 
 if __name__=='__main__':
-    import uvicorn
-    uvicorn.run(app,host='0.0.0.0',port=8087,access_log=False)
+    import uvicorn,subprocess
+    from pathlib import Path
+    socket_dir=Path('/tmp/.X11-unix');socket_dir.mkdir(exist_ok=True);socket_dir.chmod(0o1777)
+    os.environ['DISPLAY']=':99'
+    display=subprocess.Popen(['Xvfb',':99','-screen','0','1280x900x24','-nolisten','tcp'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(30):
+            if Path('/tmp/.X11-unix/X99').exists():break
+            if display.poll() is not None:raise RuntimeError('Browser display startup failed')
+            time.sleep(.1)
+        uvicorn.run(app,host='0.0.0.0',port=8087,access_log=False)
+    finally:display.terminate();display.wait(timeout=5)

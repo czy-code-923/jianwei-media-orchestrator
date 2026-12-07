@@ -7,6 +7,7 @@ from . import db,replicas,cloud_mirrors
 from .feeds import Share115
 from .adapters import Deferred,UpstreamError
 from .security import seal,unseal,redacted_error
+from .mirror_runtime import timed
 
 def status(account):
     value=db.setting('share-copy:'+str(account),{})
@@ -25,13 +26,13 @@ def create(task,source,account):
     if saved:
         if not saved['secret']:raise UpstreamError('分享创建回执不确定，请在115核对后手动重试；未重复创建',permanent=True)
         return saved
-    api,fid=cloud_mirrors.file_info(source,account)
+    api,fid=timed(task,'source',cloud_mirrors.file_info,source,account)
     rid=uuid.uuid4()
     # Single task lease is already held by the caller. Persist before the POST.
     with db.tx() as c:
         c.execute("INSERT INTO cloud_share_receipts(id,owner_key,connector_id,task_id,source_id,state) VALUES(%s,%s,%s,%s,%s,'intent')",(rid,owner_key,account['id'],task.get('task_id',task['id']),source['id']))
     try:
-        result=api.request('POST','/share/send',data={'file_ids':fid,'ignore_warn':1,'is_asc':1,'order':'file_name','share_duration':1})
+        result=timed(task,'submit',api.request,'POST','/share/send',data={'file_ids':fid,'ignore_warn':1,'is_asc':1,'order':'file_name','share_duration':1})
     except Deferred:
         # account_slot rejected before sending; this is safe to attempt later.
         with db.tx() as c:c.execute("DELETE FROM cloud_share_receipts WHERE id=%s AND state='intent' AND secret=''",(rid,))
@@ -59,11 +60,16 @@ def step(task,source,origin,target):
     folder=target['config']['root'].rstrip('/')+'/见微副本/'+str(task['id'])
     name=__import__('posixpath').basename(source['path']);remote=folder+'/'+name
     if not ctx.get('target_cid'):
-        root=cloud_mirrors.directory(api,str(api.addition.get('root_folder_id') or '0'),'见微副本')
-        cid=cloud_mirrors.directory(api,root,str(task['id']));cloud_mirrors.checkpoint(task,ctx,target_cid=cid,remote=remote);return
+        from .mirror_runtime import prepare
+        cid=timed(task,'directory',prepare,task,source,target,api);cloud_mirrors.checkpoint(task,ctx,target_cid=cid,remote=remote);return
     # The exact destination is checked first on every uncertain receive replay.
     if ctx.get('share_receive_intent') or not ctx.get('share_empty_checked'):
-        entries=api.request('GET','/files',params={'aid':1,'cid':ctx['target_cid'],'offset':0,'limit':20,'format':'json'}).get('data')
+        listing=timed(task,'verify',api.request,'GET','/files',params={'aid':1,'cid':ctx['target_cid'],'offset':0,'limit':20,'format':'json'})
+        if 'path' in listing:
+            from .path_repair import native_path
+            if native_path(target,listing,name,str(api.addition.get('root_folder_id') or '0'))!=remote:
+                raise UpstreamError('副本目录位置已改变，请恢复或重新绑定；未写入猜测路径',permanent=True)
+        entries=listing.get('data')
         if not isinstance(entries,list):raise UpstreamError('副本目录快照无效')
         exact=[x for x in entries if x.get('fid') and x.get('n')==name and int(x.get('s',-1))==source['size'] and str(x.get('sha','')).lower()==source['provider_hash'].lower()]
         if len(exact)==1:
@@ -77,11 +83,10 @@ def step(task,source,origin,target):
             raise Deferred('等待网盘确认转存，保留主盘播放',retry_after=5)
         ctx['share_empty_checked']=True;cloud_mirrors.checkpoint(task,ctx)
     receipt=create(task,source,origin)
-    restrict(receipt,origin,target)
-    if receipt['state']=='created':return
+    timed(task,'submit',restrict,receipt,origin,target)
     def intent():
         ctx['share_receive_intent']=int(time.time());cloud_mirrors.checkpoint(task,ctx)
-    api.receive(unseal(receipt['secret']),receipt['file_id'],ctx['target_cid'],before_send=intent)
+    timed(task,'submit',api.receive,unseal(receipt['secret']),receipt['file_id'],ctx['target_cid'],before_send=intent)
     cloud_mirrors.checkpoint(task,ctx,share_received=True)
 
 def cleanup_one():

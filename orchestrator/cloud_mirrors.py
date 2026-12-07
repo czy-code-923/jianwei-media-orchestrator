@@ -7,13 +7,14 @@ from . import db,replicas
 from .feeds import Share115
 from .adapters import OpenList,UpstreamError,Deferred
 from .security import seal,unseal,safe_name,cloud_path
+from .mirror_runtime import timed
 
 
 def checkpoint(task,ctx,**patch):
-    ctx.update(patch);replicas.update(task,'cloud_copying',ctx,3)
+    ctx.update(patch);replicas.update(task,'cloud_copying',ctx,0)
 
 
-def file_info(source,account):
+def file_info(source,account,verify_path=True):
     api=Share115(account)
     if source['provider_file_id'].isdigit():values=api.request('GET','/files/get_info',params={'file_id':source['provider_file_id']}).get('data')
     else:values=api.request('GET','/files/search',params={'aid':7,'cid':api.addition.get('root_folder_id') or '0','format':'json','offset':0,'limit':20,'search_value':posixpath.basename(source['path']),'type':4}).get('data')
@@ -21,9 +22,10 @@ def file_info(source,account):
     values=[v for v in values if str(v.get('fid','')).isdigit() and v.get('n')==posixpath.basename(source['path']) and int(v.get('s',-1))==source['size'] and source['provider_hash'] and str(v.get('sha','')).lower()==source['provider_hash'].lower()]
     if len(values)!=1:raise UpstreamError('云端副本来源缺少唯一强散列证明，未创建分享或复制',permanent=True)
     value=values[0]
-    listing=api.request('GET','/files',params={'aid':1,'cid':value['cid'],'offset':0,'limit':1,'format':'json'})
-    from .path_repair import native_path
-    if native_path(account,listing,value['n'],str(api.addition.get('root_folder_id') or '0'))!=source['path']:raise UpstreamError('来源文件已移动，等待原映射修复；未跨目录猜测',permanent=True)
+    if verify_path:
+        listing=api.request('GET','/files',params={'aid':1,'cid':value['cid'],'offset':0,'limit':1,'format':'json'})
+        from .path_repair import native_path
+        if native_path(account,listing,value['n'],str(api.addition.get('root_folder_id') or '0'))!=source['path']:raise UpstreamError('来源文件已移动，等待原映射修复；未跨目录猜测',permanent=True)
     return api,str(value['fid'])
 
 
@@ -126,32 +128,39 @@ def step(task,source,source_account,target_account):
     remote=folder+'/'+safe_name(posixpath.basename(source['path']))
     cloud_path(remote,target_account['config']['root'])
     if not ctx.get('target_cid'):
-        root=directory(target,str(target.addition.get('root_folder_id') or '0'),'见微副本');cid=directory(target,root,str(task['id']))
+        from .mirror_runtime import prepare
+        cid=timed(task,'directory',prepare,task,source,target_account,target)
         checkpoint(task,ctx,target_cid=cid,remote=remote);return
     cid=ctx['target_cid']
-    listing=target.request('GET','/files',params={'aid':1,'cid':cid,'offset':0,'limit':20,'show_dir':1,'format':'json'})
+    inspect=not ctx.get('target_empty_checked') or ctx.get('rapid_intent') or ctx.get('rapid_confirmed')
+    listing=timed(task,'verify',target.request,'GET','/files',params={'aid':1,'cid':cid,'offset':0,'limit':20,'show_dir':1,'format':'json'}) if inspect else {'data':[]}
+    if 'path' in listing:
+        from .path_repair import native_path
+        if native_path(target_account,listing,posixpath.basename(remote),str(target.addition.get('root_folder_id') or '0'))!=remote:
+            raise UpstreamError('副本目录位置已改变，请恢复或重新绑定；未写入猜测路径',permanent=True)
     files=listing.get('data')
     if not isinstance(files,list):raise UpstreamError('目标副本目录快照未就绪')
     matched=[v for v in files if v.get('fid') and v.get('n')==safe_name(posixpath.basename(source['path'])) and int(v.get('s',-1))==source['size'] and str(v.get('sha','')).lower()==source['provider_hash'].lower()]
     if len(matched)==1:
         ctx.update(remote=remote,size=source['size'],cloud_received=True,remote_fid=str(matched[0]['fid']))
         OpenList(target_account).call('list',{'path':folder,'page':1,'per_page':20,'refresh':True})
-        replicas.update(task,'verifying',ctx,5);return
+        replicas.update(task,'verifying',ctx,0);return
     if files:raise UpstreamError('副本目标存在不一致文件，未覆盖',permanent=True)
+    ctx['target_empty_checked']=True
     if ctx.get('rapid_intent'):
         if time.time()-ctx['rapid_intent']<120:raise Deferred('等待秒传目标回执，未重复提交',retry_after=30)
         raise UpstreamError('秒传未得到目标证明，请检查账号；未重复下单',permanent=True)
     if not ctx.get('source_fid'):
-        _,fid=file_info(source,source_account);checkpoint(task,ctx,source_fid=fid);return
+        _,fid=timed(task,'source',file_info,source,source_account,False);checkpoint(task,ctx,source_fid=fid);return
     auth=upload_identity(target_account)
     payload={'filename':safe_name(posixpath.basename(source['path'])),'fileid':source['provider_hash'].upper(),'filesize':source['size'],'target':'U_1_'+cid,'userid':auth['userid'],'userkey':auth['userkey']}
     challenge=unseal(ctx.get('rapid_challenge',''))
     if challenge and time.time()-challenge.get('created_at',0)>60:challenge={}
     if challenge:
-        sign,proof_bytes=range_hash(source_account,source['path'],challenge['range'],source['size'])
+        sign,proof_bytes=timed(task,'source',range_hash,source_account,source['path'],challenge['range'],source['size'])
         payload.update(sign_key=challenge['key'],sign_val=sign);ctx['proof_bytes']=proof_bytes
     checkpoint(task,ctx,rapid_intent=int(time.time()))
-    result=init(target_account,payload);status=int(result.get('status',0))
+    result=timed(task,'submit',init,target_account,payload);status=int(result.get('status',0))
     if status==2:checkpoint(task,ctx,rapid_confirmed=True);return
     if status==7 and not challenge:
         checkpoint(task,ctx,rapid_intent=0,rapid_challenge=seal({'key':result['sign_key'],'range':result['sign_check'],'created_at':int(time.time())}));return

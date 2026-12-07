@@ -22,10 +22,11 @@ DEFAULT={'warm_on_play':False,'cloud_copy_method':'auto','redirect_only':False,'
 
 def policy():
     value=DEFAULT|db.setting('gateway_policy',{})
+    value.setdefault('baseline_enabled',False)
     for k in ('hot_retention_days','cold_retention_days'):value.setdefault(k,value['retention_days'])
     return value
 
-def enqueue(source_id,target_id,retention_days=0,dynamic=False):
+def enqueue(source_id,target_id,retention_days=0,dynamic=False,purpose='manual'):
     cfg=policy()
     with db.tx() as c:
         c.execute('SELECT pg_advisory_xact_lock(67922111)')
@@ -47,10 +48,10 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False):
         from .dynamic_mirrors import native
         method='cloud115' if source_account and native(source_account,target) and source.get('provider_hash') else 'server'
         from . import share_mirrors
-        if method=='cloud115' and cfg.get('cloud_copy_method','auto')!='rapid' and share_mirrors.ready(source_account):method='share115'
+        if method=='cloud115' and cfg.get('cloud_copy_method','auto')!='rapid' and (not dynamic or purpose=='baseline' or cfg.get('cloud_copy_method')=='share') and share_mirrors.ready(source_account):method='share115'
         if cfg.get('cloud_copy_method')=='share' and method=='cloud115':raise HTTPException(409,'来源账号尚未完成分享创建/撤销验证，请在网盘账号验证或改用自动/散列模式')
         if dynamic and method=='server' and not cfg.get('allow_server_copy'):raise HTTPException(409,'来源暂不支持已验证的同类云端转存；服务器复制未启用')
-        context={'retention_days':retention_days,'dynamic':dynamic,'method':method,'share_generation':str(uuid.uuid4())}
+        context={'retention_days':retention_days,'dynamic':dynamic,'method':method,'purpose':purpose,'share_generation':str(uuid.uuid4())}
         existing=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND connector_id=%s AND available AND verified_at IS NOT NULL',(source['emby_item_id'],source['emby_source_id'],target_id)).fetchone()
         if existing:return {'skipped':True,'resource_id':str(existing['id'])}
         old=c.execute('SELECT * FROM replica_tasks WHERE source_id=%s AND target_id=%s',(source_id,target_id)).fetchone()
@@ -58,6 +59,8 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False):
         if old:
             unresolved=c.execute("SELECT 1 FROM cloud_share_receipts WHERE task_id=%s AND state<>'revoked' LIMIT 1",(old['id'],)).fetchone()
             if unresolved:raise HTTPException(409,'上次副本分享尚未确认撤销，请先处理分享验证告警；未重复创建分享')
+            for field in ('target_cid','remote'):
+                if old['context'].get(field):context[field]=old['context'][field]
         budget=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.created_at>=date_trunc('day',now()) AND t.state<>'failed'").fetchone()['n']
         if budget+source['size']>float(cfg['daily_budget_gb'])*1024**3:raise HTTPException(409,'副本每日容量预算已满，请调整预算或次日再试')
         used=c.execute("SELECT coalesce(sum(size),0) AS n FROM resources WHERE connector_id=%s AND retired_at IS NULL AND labels->>'owned_replica'='true'",(target_id,)).fetchone()['n']
@@ -71,6 +74,7 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False):
     return {'id':str(task),'state':'queued'}
 
 def update(task,state,context,wait=3):
+    if wait==3 and context.get('method') in ('cloud115','share115'):wait=0
     with db.tx() as c:c.execute("UPDATE replica_tasks SET state=%s,context=%s,error='',updated_at=now(),next_run=now()+%s*interval '1 second' WHERE id=%s",(state,Jsonb(context),wait,task['id']))
 
 @contextmanager
@@ -226,7 +230,17 @@ def one():
         while not stop.wait(25):
             with db.tx() as c:c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
     thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
-    try:step(task)
+    from .mirror_runtime import active,phase
+    token=active.set(task['context'].get('method') in ('cloud115','share115'))
+    try:
+        started=time.monotonic()
+        for _ in range(8):
+            if task['state']=='verifying':
+                with phase(task,'verify'):step(task)
+            else:step(task)
+            if not active.get() or time.monotonic()-started>12:break
+            with db.tx() as c:task=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(task['id'],)).fetchone()
+            if task['state'] in ('completed','failed','expired') or task['next_run'].timestamp()>time.time()+.1:break
     except Exception as e:
         if isinstance(e,httpx.ReadTimeout):e=Deferred('来源读取暂慢，已保存断点；稍后继续并优先让出播放',retry_after=60)
         attempt=task['attempts']+(0 if isinstance(e,Deferred) else 1)
@@ -235,7 +249,7 @@ def one():
         if failed:db.audit('replica_error',redacted_error(e),task['id'])
         with db.tx() as c:c.execute("UPDATE replica_tasks SET state=CASE WHEN %s THEN 'failed' ELSE state END,attempts=%s,error=%s,next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(getattr(e,'permanent',False) or attempt>=8,attempt,redacted_error(e),delay,task['id']))
     finally:
-        stop.set();thread.join(timeout=1)
+        active.reset(token);stop.set();thread.join(timeout=1)
         with db.tx() as c:c.execute('UPDATE replica_tasks SET lease_until=NULL WHERE id=%s',(task['id'],))
     return True
 
@@ -261,6 +275,7 @@ def plan_hot():
             break
 
 class Policy(BaseModel):
+    baseline_enabled:bool|None=None
     warm_on_play:bool=False
     cloud_copy_method:Literal['auto','share','rapid']='auto'
     redirect_only:bool=False
@@ -285,12 +300,15 @@ class Copy(BaseModel):
     retention_days:int=Field(default=0,ge=0,le=3650)
 
 def install(app,admin):
+    from . import mirror_coverage
+    mirror_coverage.install(app,admin)
     @app.get('/api/replicas',dependencies=[Depends(admin)])
     def tasks():
-        with db.tx() as c:return {'policy':policy(),'items':c.execute("SELECT t.id,t.state,t.error,t.attempts,t.updated_at,r.path,r.size,c.name AS target,t.context->>'retention_days' AS retention_days,t.context->>'method' AS method,t.context->>'dynamic' AS dynamic,copy.expires_at,copy.retired_at FROM replica_tasks t JOIN resources r ON r.id=t.source_id JOIN connectors c ON c.id=t.target_id LEFT JOIN resources copy ON copy.id::text=t.context->>'resource_id' ORDER BY t.updated_at DESC LIMIT 50").fetchall()}
+        with db.tx() as c:return {'policy':policy(),'items':c.execute("SELECT t.id,t.state,t.error,t.attempts,t.updated_at,r.path,r.size,c.name AS target,t.context->>'retention_days' AS retention_days,t.context->>'method' AS method,t.context->>'dynamic' AS dynamic,t.context->>'purpose' AS purpose,t.context->'timings' AS timings,copy.expires_at,copy.retired_at FROM replica_tasks t JOIN resources r ON r.id=t.source_id JOIN connectors c ON c.id=t.target_id LEFT JOIN resources copy ON copy.id::text=t.context->>'resource_id' ORDER BY t.updated_at DESC LIMIT 50").fetchall()}
     @app.put('/api/gateway/policy',dependencies=[Depends(admin)])
     def save_policy(body:Policy):
         value=body.model_dump();value['target_accounts']=[str(x) for x in body.target_accounts]
+        if value['baseline_enabled'] is None:value['baseline_enabled']=policy()['baseline_enabled']
         for k in ('hot_retention_days','cold_retention_days'):
             if value[k] is None:value[k]=body.retention_days
         db.save_setting('gateway_policy',DEFAULT|value);db.audit('gateway_config','热门等价副本策略与容量、速率预算已保存')

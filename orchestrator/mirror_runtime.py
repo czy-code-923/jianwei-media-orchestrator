@@ -1,0 +1,51 @@
+"""Bounded native-copy tracing and directory preparation, separate from playback."""
+import time,uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from psycopg.types.json import Jsonb
+from . import db
+from .adapters import UpstreamError,Deferred
+
+active=ContextVar('native_mirror_operation',default=False)
+
+@contextmanager
+def phase(task,name):
+    ctx=task.setdefault('context',{});timings=ctx.setdefault('timings',{})
+    item=timings.setdefault(name,{'seconds':0,'calls':0,'wait_seconds':0})
+    item['first_at']=item.get('first_at',time.time());started=time.monotonic()
+    try:yield
+    except Exception as e:
+        if isinstance(e,Deferred):item['wait_seconds']+=max(0,e.retry_after)
+        raise
+    finally:
+        item['seconds']=round(item['seconds']+time.monotonic()-started,3);item['calls']+=1;item['last_at']=time.time()
+        with db.tx() as c:c.execute("UPDATE replica_tasks SET context=jsonb_set(context,'{timings}',%s::jsonb) WHERE id=%s",(Jsonb(timings),task['id']))
+
+def timed(task,name,fn,*args,**kwargs):
+    with phase(task,name):return fn(*args,**kwargs)
+
+def prepare(task,source,target,api):
+    from . import cloud_mirrors
+    ctx=task['context'];parent=str(api.addition.get('root_folder_id') or '0')
+    key='mirror-root:'+str(target['id'])+':'+parent
+    cached=db.setting(key,{})
+    root=cached.get('cid') if cached.get('mount')==target['config']['root'] else None
+    if not root:
+        root=cloud_mirrors.directory(api,parent,'见微副本')
+        db.save_setting(key,{'cid':root,'mount':target['config']['root']})
+    name=str(task['id']);uuid.UUID(name)
+    if ctx.get('directory_intent'):
+        # A lost mkdir response is recovered by one scoped exact-name search,
+        # never a blind second create or an unbounded scan of the mirror root.
+        values=api.request('GET','/files/search',params={'aid':7,'cid':root,'search_value':name,'offset':0,'limit':20,'format':'json'}).get('data')
+        if not isinstance(values,list):raise UpstreamError('副本目录恢复查询无效',permanent=True)
+        matches=[v for v in values if not v.get('fid') and v.get('n')==name and str(v.get('cid','')).isdigit()]
+        if len(matches)!=1:raise UpstreamError('副本目录创建回执未确认，请核对；未重复创建目录',permanent=True)
+        return str(matches[0]['cid'])
+    ctx['directory_intent']=True;cloud_mirrors.checkpoint(task,ctx)
+    try:result=api.request('POST','/files/add',data={'pid':root,'cname':name})
+    except Deferred:
+        ctx.pop('directory_intent',None);cloud_mirrors.checkpoint(task,ctx);raise
+    cid=str(result.get('cid') or (result.get('data') or {}).get('cid') or '')
+    if not cid.isdigit():raise UpstreamError('副本目录创建缺少有效回执，请核对',permanent=True)
+    return cid

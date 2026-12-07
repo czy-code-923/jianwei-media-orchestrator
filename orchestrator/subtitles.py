@@ -137,17 +137,21 @@ def process(resource,discover_missing=True):
             if not any(t in tags for t in ('chi','eng','jpn','kor','rus')) and re.search(r'[\u3400-\u9fff]',dialogue):
                 tags=['chi',*tags];dest=target.with_name(target.stem+'.'+'.'.join([*tags,track])+suffix)
         media.atomic_write(dest,raw);saved[key]={'fingerprint':f['fingerprint'],'local_path':str(dest),'source_path':f['path'],'bytes':len(raw)};changed+=1
-    with db.tx() as c:c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb({'subtitles':saved,'subtitles_checked_at':int(time.time())}),resource['id']))
-    if changed and resource['emby_item_id']:
+    patch={'subtitles':saved,'subtitles_checked_at':int(time.time())}
+    if changed:patch['subtitles_notified_at']=0
+    with db.tx() as c:c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb(patch),resource['id']))
+    if (changed or saved and not resource['labels'].get('subtitles_notified_at')) and resource['emby_item_id']:
         rows=db.connectors('emby')
-        if rows:media_refresh(rows[0],resource['emby_item_id'],target)
+        if rows:
+            media_refresh(rows[0],resource['emby_item_id'],target)
+            with db.tx() as c:c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb({'subtitles_notified_at':int(time.time())}),resource['id']))
     return changed
 
 
 def media_refresh(row,item,target):
     from .adapters import Emby
     emby=Emby(row);emby.changed([str(target).replace(str(config.ROOT/'library'),'/media/jianwei')])
-    emby.api('POST','/Items/'+item+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'Default','ImageRefreshMode':'None','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
+    emby.api('POST','/Items/'+item+'/Refresh',params={'Recursive':'false','MetadataRefreshMode':'ValidationOnly','ImageRefreshMode':'ValidationOnly','ReplaceAllMetadata':'false','ReplaceAllImages':'false'})
 
 
 def one():

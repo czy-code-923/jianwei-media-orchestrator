@@ -20,6 +20,13 @@ def identity(resource,value):
     return value|{'library_id':route['library_id'],'library_route_id':route['id']} if route else value
 
 
+def owned_paths(row,catalog=None):
+    from pathlib import PurePosixPath
+    catalog=db.setting('library_catalog_live',[]) if catalog is None else catalog
+    others=[PurePosixPath(p) for other in catalog if other['id']!=row['id'] for p in other.get('paths',[])]
+    return [p for p in row.get('paths',[]) if p.startswith('/media/jianwei/') and '..' not in p.split('/') and not any(PurePosixPath(p).is_relative_to(other) or other.is_relative_to(PurePosixPath(p)) for other in others)]
+
+
 def target(identity):
     from .adapters import Deferred
     lid=identity.get('library_id')
@@ -28,8 +35,9 @@ def target(identity):
     if not row:raise Deferred('专属入库媒体库已移除，请修改文件夹绑定；未回退公共分类库',retry_after=900)
     expected={'movie':'movies','tv':'tvshows','music':'music'}.get(identity.get('media_type'))
     if row.get('type') and row['type']!=expected:raise Deferred('专属媒体库类型与资料不符，请检查文件夹绑定',retry_after=900)
-    if not any(p.startswith('/media/jianwei/') and '..' not in p.split('/') for p in row.get('paths',[])):raise Deferred('专属媒体库需要媒体管家SSD目录，请在媒体库设置添加目录',retry_after=900)
-    return row
+    paths=owned_paths(row)
+    if not paths:raise Deferred('专属媒体库需要与其他库不重叠的媒体管家SSD目录，请检查目录绑定',retry_after=900)
+    return row|{'paths':paths}
 
 
 class Route(BaseModel):
@@ -58,7 +66,7 @@ def install(app,admin):
         emby=Emby(rows[0]);catalog=libraries.record_catalog(emby.api('GET','/Library/VirtualFolders').json())
         selected=next((x for x in catalog if x['id']==lid),None)
         if not selected:raise HTTPException(404,'媒体库已移除')
-        owned=next((p for p in selected.get('paths',[]) if p.startswith('/media/jianwei/') and '..' not in Path(p).parts),None)
+        owned=next(iter(owned_paths(selected,catalog)),None)
         if owned:return {'ok':True,'path':owned,'message':'已有媒体管家SSD目录，未重复添加'}
         path='/media/jianwei/dedicated/'+lid
         (config.ROOT/'library/dedicated'/lid).mkdir(parents=True,exist_ok=True)
@@ -81,7 +89,7 @@ def install(app,admin):
             seen.add(key)
             selected=next((l for l in db.setting('library_catalog_live',[]) if l['id']==r.library_id),None)
             if not selected:raise HTTPException(409,'目标媒体库已移除，请刷新')
-            if not any(p.startswith('/media/jianwei/') and '..' not in p.split('/') for p in selected.get('paths',[])):raise HTTPException(409,'请先给专属媒体库添加媒体管家SSD目录，例如 /media/jianwei/dedicated/'+r.library_id+'；不会将Emby直接绑定到网盘')
+            if not owned_paths(selected):raise HTTPException(409,'请先给专属媒体库添加与其他库不重叠的SSD目录，例如 /media/jianwei/dedicated/'+r.library_id+'；不会将Emby直接绑定到网盘')
             values.append(r.model_dump(mode='json')|{'path':path})
         db.save_setting('library_folder_routes',values);db.audit('library_folder_routes','专属文件夹入库绑定已保存；仅影响后续入库，不扩大观看权限')
         return {'ok':True}

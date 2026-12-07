@@ -64,6 +64,14 @@ def test_custom_library_path_wins_classification(tmp_path):
     assert libraries.location(value,{'original_language':'en'},'Film')==config.ROOT/'library/private/Film'
 
 
+def test_dedicated_library_rejects_shared_or_nested_public_paths():
+    from orchestrator.adapters import Deferred
+    db.save_setting('library_catalog_live',[{'id':'public','type':'movies','paths':['/media/jianwei/shared']},{'id':'private','type':'movies','paths':['/media/jianwei/shared/private']}])
+    with pytest.raises(Deferred):library_routes.target(IDENT|{'library_id':'private'})
+    db.save_setting('library_catalog_live',[{'id':'public','type':'movies','paths':['/media/jianwei/shared']},{'id':'private','type':'movies','paths':['/media/jianwei/shared','/media/jianwei/private']}])
+    assert library_routes.target(IDENT|{'library_id':'private'})['paths']==['/media/jianwei/private']
+
+
 def test_dedup_does_not_merge_across_library_permission_boundaries():
     a=account();one=mapped(a);two=resource('/A/second.mkv',IDENT|{'library_id':'private'},a['id'],'a'*40,100)
     assert recognition.equivalent(row(two)) is None
@@ -243,3 +251,35 @@ def test_rapid_response_trailer_is_not_passed_as_an_aes_block(monkeypatch):
     monkeypatch.setattr(p115cipher,'make_upload_payload',lambda *args:{'params':{},'data':b''})
     monkeypatch.setattr(p115cipher,'ecdh_aes_decrypt',decrypt)
     assert cloud_mirrors.init({}, {})['status']==7
+
+
+def test_emby_subtitle_refresh_uses_supported_local_validation_modes(monkeypatch):
+    from orchestrator import adapters
+    calls=[]
+    class Native:
+        def __init__(self,*args):pass
+        def changed(self,paths):calls.append(paths)
+        def api(self,method,path,**kw):
+            assert path=='/Items/7/Refresh'
+            assert kw['params']['MetadataRefreshMode']==kw['params']['ImageRefreshMode']=='ValidationOnly'
+    monkeypatch.setattr(adapters,'Emby',Native)
+    subtitles.media_refresh({},'7',config.ROOT/'library/show/episode.strm')
+    assert calls==[['/media/jianwei/show/episode.strm']]
+
+
+def test_subtitle_notification_retries_without_downloading_track_again(monkeypatch):
+    a=account();rid=mapped(a);mapping=config.ROOT/'library/Movie.strm';mapping.parent.mkdir();mapping.write_text('reference')
+    with db.tx() as c:
+        c.execute('UPDATE resources SET labels=%s WHERE id=%s',(Jsonb({'library_path':str(mapping),'subtitles_notified_at':1}),rid))
+        subtitles.observe(c,a,'/A/Movie.eng.srt',{'size':3,'modified':'one'})
+    reads=[];calls=[]
+    monkeypatch.setattr(subtitles,'read',lambda *args:reads.append(1) or b'abc')
+    monkeypatch.setattr(subtitles,'discover',lambda *args:None);source('emby')
+    def notify(*args):
+        calls.append(1)
+        if len(calls)==1:raise RuntimeError('temporary native outage')
+    monkeypatch.setattr(subtitles,'media_refresh',notify)
+    with pytest.raises(RuntimeError):subtitles.process(row(rid))
+    assert row(rid)['labels']['subtitles_notified_at']==0
+    assert subtitles.process(row(rid))==0
+    assert len(reads)==1 and len(calls)==2 and row(rid)['labels']['subtitles_notified_at']>1

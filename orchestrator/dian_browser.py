@@ -1,5 +1,5 @@
 """Isolated UI collector: no database, no media mounts, no public listener."""
-import asyncio,hashlib,hmac,json,os,re,time
+import asyncio,base64,hashlib,hmac,json,os,re,time
 from urllib.parse import urlsplit
 from fastapi import FastAPI,HTTPException,Request
 from pydantic import BaseModel,Field
@@ -45,22 +45,46 @@ def normalize_cookies(values):
         item.setdefault('path','/');out.append(item)
     return out
 
+def cached_login_identity(values):
+    # This is only the site's client-side navigation cache, never authorization.
+    # Server /me must confirm the real session before a connection test passes.
+    try:
+        token=next(v['value'] for v in values if v['name']=='portal_token')
+        part=token.split('.')[1];claims=json.loads(base64.urlsafe_b64decode(part+'='*(-len(part)%4)))
+        uid=next(claims[k] for k in ('uid','user_id','id','sub') if str(claims.get(k,'')).isdigit() and int(claims[k])>0)
+        return {'id':int(uid),'nickname':'已授权账号'}
+    except (StopIteration,KeyError,IndexError,ValueError,TypeError):raise ValueError('登录Cookie缺少导航身份，请重新授权') from None
+
 async def perform(q):
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         browser=await p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,chromium_sandbox=True,args=['--disable-dev-shm-usage','--disable-background-networking','--disable-extensions'])
         context=await browser.new_context(accept_downloads=False,viewport={'width':1280,'height':900})
         try:
-            await context.add_cookies(normalize_cookies(q.cookies))
+            values=normalize_cookies(q.cookies);await context.add_cookies(values)
+            profile=cached_login_identity(values)
+            await context.add_init_script("if(location.origin==='https://m.dian115.com')localStorage.setItem('portal_user',"+json.dumps(json.dumps(profile))+")")
             async def guard(r):
                 host=urlsplit(r.request.url).hostname
                 if r.request.resource_type in ('image','media','font') or host not in ('m.dian115.com','challenges.cloudflare.com'):await r.abort()
                 else:await r.continue_()
             await context.route('**/*',guard)
             page=await context.new_page();page.set_default_timeout(20000)
+            user_response=asyncio.get_running_loop().create_future()
+            async def observe(response):
+                if urlsplit(response.url).path=='/api/portal/auth/browser-challenge' and response.status==403 and not user_response.done():user_response.set_result(False)
+                if urlsplit(response.url).path!='/api/portal/me' or user_response.done():return
+                try:
+                    data=await response.json();valid=response.status==200 and isinstance(data.get('user'),dict) and bool(data['user'].get('id'))
+                except Exception:valid=False
+                if not user_response.done():user_response.set_result(valid)
+            page.on('response',observe)
             await page.goto(ORIGIN+'/me' if q.action in ('test','signin') else route(q.media_type,q.media_id,q.season),wait_until='domcontentloaded',timeout=35000)
             await page.get_by_role('button',name='账户菜单',exact=True).wait_for(timeout=25000)
-            if q.action=='test':return {'ok':True,'message':'网页登录有效；仅通过正常页面读取，不调用未获批OpenAPI'}
+            if q.action=='test':
+                # A cached account button alone does not prove server auth.
+                if not await asyncio.wait_for(user_response,25):raise ValueError('站点未确认登录或拒绝此服务器浏览器校验，请在正常网页核对授权；未绕过验证')
+                return {'ok':True,'message':'网页登录有效；仅通过正常页面读取，不调用未获批OpenAPI'}
             if q.action=='signin':
                 await page.get_by_role('link',name='签到',exact=True).click();await page.get_by_role('main').wait_for()
                 text=await page.locator('body').inner_text()

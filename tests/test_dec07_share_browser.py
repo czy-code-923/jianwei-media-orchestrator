@@ -57,6 +57,7 @@ def test_browser_auth_and_cookie_validation():
     with pytest.raises(HTTPException):dianying.validate_config({'url':'https://evil.test'})
     with pytest.raises(HTTPException):dianying.validate_config({'poll_seconds':1})
     assert dianying.validate_config({})['concurrency']==1
+    with pytest.raises(ValueError):dian_browser.cached_login_identity([{'name':'portal_token','value':'invalid'}])
 
 def test_card_identity_preserves_chinese_episode_range():
     v=dian_browser.card_value({'text':'Author\n仙逆 1-170集\n第1季 · 第 1-170 集\n4K\n177.92 GB','titles':['已解锁次数','解锁积分','仙逆 1-170集','115 网盘分享'],'cost':'8','unlocked':False})

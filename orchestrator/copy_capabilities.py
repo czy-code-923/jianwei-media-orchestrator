@@ -13,7 +13,7 @@ def pair(source,target):
 
 def matrix():
     rows=[r for r in db.connectors('openlist',enabled=False) if not r['config'].get('playback_helper_for') and not r['config'].get('deleted')]
-    with db.tx() as c:proofs=c.execute("SELECT s.connector_id AS source,t.target_id,t.updated_at,t.context,t.state FROM replica_tasks t JOIN resources s ON s.id=t.source_id WHERE t.state='completed' ORDER BY t.updated_at DESC").fetchall()
+    with db.tx() as c:proofs=c.execute("SELECT s.connector_id AS source,t.target_id,t.updated_at,t.context,t.state FROM replica_tasks t JOIN resources s ON s.id=t.source_id WHERE t.state IN ('completed','expired') ORDER BY t.updated_at DESC").fetchall()
     with db.tx() as c:checks=c.execute("SELECT value,updated_at FROM settings WHERE key LIKE 'copy-proof:%' ORDER BY updated_at DESC").fetchall()
     items=[]
     for a in rows:

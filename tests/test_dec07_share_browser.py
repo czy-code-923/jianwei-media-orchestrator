@@ -106,3 +106,7 @@ def test_direction_fixture_evidence_does_not_mark_other_directions():
     items=copy_capabilities.matrix()['items']
     assert next(v for v in items if v['source']==str(a['id']) and v['target']==str(b['id']))['verified']
     assert not next(v for v in items if v['source']==str(b['id']) and v['target']==str(a['id']))['verified']
+    rid=mapped(b)
+    with db.tx() as c:c.execute("INSERT INTO replica_tasks(id,source_id,target_id,state,context) VALUES(%s,%s,%s,'expired',%s)",(uuid.uuid4(),rid,a['id'],Jsonb({'method':'cloud115','verified':True})))
+    items=copy_capabilities.matrix()['items']
+    assert next(v for v in items if v['source']==str(b['id']) and v['target']==str(a['id']))['verified']

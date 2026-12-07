@@ -3,6 +3,8 @@ FROM ${PYTHON_IMAGE}
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk chromium chromium-sandbox && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml ./
+COPY LICENSE NOTICE ./
+COPY LICENSES ./LICENSES
 COPY orchestrator ./orchestrator
 RUN pip install --no-cache-dir . && useradd -u 10004 -m jianwei
 USER 10004:10004

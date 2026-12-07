@@ -166,7 +166,7 @@ def _account_slot(row, scope='api'):
         if left is not None and wait+.1>=left:raise SlowResolution()
         time.sleep(wait+0.05)
     else:
-        raise Deferred('账号限速队列繁忙',retry_after=30)
+        raise Deferred('账号并发已满，等待后仍繁忙' if scope=='link' else '账号限速队列繁忙',retry_after=2 if scope=='link' else 30)
     started = time.monotonic()
     stopped=threading.Event()
     def heartbeat():

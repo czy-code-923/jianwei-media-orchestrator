@@ -19,13 +19,23 @@ from .security import digest,local_path,cloud_path,safe_name,endpoint,redacted_e
 
 DEFAULT={'redirect_only':False,'dynamic_enabled':False,'pressure_ratio':.8,'auto_targets':True,'allow_server_copy':False,'retention_days':3,'min_free_gb':20,'mirror_budget_gb':2000,'auto_replicate':False,'hot_threshold':2,'max_replicas':3,'target_accounts':[],'daily_budget_gb':5000,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
 
-def policy():return DEFAULT|db.setting('gateway_policy',{})
+def policy():
+    value=DEFAULT|db.setting('gateway_policy',{})
+    for k in ('hot_retention_days','cold_retention_days'):value.setdefault(k,value['retention_days'])
+    return value
 
 def enqueue(source_id,target_id,retention_days=0,dynamic=False):
     cfg=policy()
     with db.tx() as c:
         c.execute('SELECT pg_advisory_xact_lock(67922111)')
         source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL',(source_id,)).fetchone()
+        if source and source['labels'].get('owned_replica'):
+            anchor=source['labels'].get('strm_anchor') or source['labels'].get('replica_of')
+            try:anchor=uuid.UUID(str(anchor))
+            except ValueError:raise HTTPException(409,'副本缺少原始主盘凭证，请先恢复主盘映射') from None
+            primary=c.execute('SELECT * FROM resources WHERE id=%s AND available AND retired_at IS NULL AND verified_at IS NOT NULL',(anchor,)).fetchone()
+            if not primary or primary['labels'].get('owned_replica') or any(primary[k]!=source[k] for k in ('emby_item_id','emby_source_id','size','provider_hash')):raise HTTPException(409,'原始主盘凭证暂不可用，保留现有副本播放；请先恢复或重新绑定主盘')
+            source=primary;source_id=primary['id']
         target=c.execute("SELECT * FROM connectors WHERE id=%s AND kind='openlist' AND enabled",(target_id,)).fetchone()
         if not source or not source['connector_id'] or not source['emby_item_id']:raise HTTPException(409,'请选择已校验并映射至 Emby 的网盘资源')
         if not target or target['config'].get('provider_capabilities',{}).get('no_upload') or not target['config'].get('redirect_compatible'):
@@ -226,13 +236,17 @@ def plan_hot():
         hot=c.execute("SELECT item_id,media_source_id,count(DISTINCT viewer) AS n FROM playback_leases WHERE state='playing' AND expires_at>now() GROUP BY item_id,media_source_id HAVING count(DISTINCT viewer)>=%s ORDER BY n DESC LIMIT 10",(int(cfg['hot_threshold']),)).fetchall()
     for item in hot:
         with db.tx() as c:
-            resources=c.execute('SELECT * FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND available AND verified_at IS NOT NULL ORDER BY mapping_version DESC',(item['item_id'],item['media_source_id'])).fetchall()
+            resources=c.execute("SELECT * FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND (expires_at IS NULL OR expires_at>now()) ORDER BY coalesce((labels->>'owned_replica')::boolean,false),mapping_version DESC",(item['item_id'],item['media_source_id'])).fetchall()
         if not resources:continue
         source=resources[0];existing={str(x['connector_id']) for x in resources if x['emby_source_id']==source['emby_source_id']}
         if len(existing)>=int(cfg['max_replicas']):continue
-        for target in cfg['target_accounts']:
-            if target in existing:continue
-            try:enqueue(source['id'],uuid.UUID(target),int(cfg['retention_days']))
+        from . import dynamic_mirrors
+        accounts=db.connectors('openlist');origin=next((a for a in accounts if a['id']==source['connector_id']),None)
+        if not origin:continue
+        targets=dynamic_mirrors.targets(source|{'config':origin['config']},accounts,cfg)
+        for target in targets:
+            if not (dynamic_mirrors.native(origin,target) and source['provider_hash']) and not cfg['allow_server_copy']:continue
+            try:enqueue(source['id'],target['id'],int(cfg['hot_retention_days']))
             except HTTPException as e:db.audit('replica_budget',str(e.detail),source['id'])
             break
 
@@ -243,6 +257,8 @@ class Policy(BaseModel):
     auto_targets:bool=True
     allow_server_copy:bool=False
     retention_days:int=Field(default=3,ge=1,le=3650)
+    hot_retention_days:int|None=Field(default=None,ge=1,le=3650)
+    cold_retention_days:int|None=Field(default=None,ge=1,le=3650)
     min_free_gb:int=Field(default=20,ge=0,le=100000)
     mirror_budget_gb:int=Field(default=2000,ge=1,le=1000000)
     auto_replicate:bool=False
@@ -263,6 +279,8 @@ def install(app,admin):
     @app.put('/api/gateway/policy',dependencies=[Depends(admin)])
     def save_policy(body:Policy):
         value=body.model_dump();value['target_accounts']=[str(x) for x in body.target_accounts]
+        for k in ('hot_retention_days','cold_retention_days'):
+            if value[k] is None:value[k]=body.retention_days
         db.save_setting('gateway_policy',DEFAULT|value);db.audit('gateway_config','热门等价副本策略与容量、速率预算已保存')
         return {'ok':True}
     @app.post('/api/resources/{rid}/replicate',dependencies=[Depends(admin)])

@@ -1,0 +1,32 @@
+import hashlib,json,importlib.util
+from pathlib import Path
+import pytest
+spec=importlib.util.spec_from_file_location('storage_maintenance',Path(__file__).parents[1]/'scripts/storage_maintenance.py')
+maintenance=importlib.util.module_from_spec(spec);spec.loader.exec_module(maintenance)
+
+def test_backup_plan_keeps_two_latest_rollback_and_an_older_day():
+    gib=1024**3
+    values=[{'name':x+'.tar.age','size':5*gib} for x in ['20261207-030000','20261207-020000','20261207-010000','20261206-030000','20261205-030000']]
+    removed=maintenance.plan(values,maintenance.DEFAULT,['20261207-020000.tar.age'])
+    assert {x['name'] for x in removed}=={'20261207-010000.tar.age','20261205-030000.tar.age'}
+
+def test_retention_does_not_delete_without_proven_recovery_or_when_corrupt(tmp_path):
+    folder=tmp_path/'backups';folder.mkdir();(tmp_path/'runtime/host').mkdir(parents=True)
+    for name in ['20261207-030000','20261207-020000','20261207-010000']:(folder/(name+'.tar.age')).write_bytes(b'fixture')
+    with pytest.raises(ValueError,match='恢复点'):maintenance.prune(tmp_path,maintenance.DEFAULT)
+    newest=folder/'20261207-030000.tar.age';newest.with_name(newest.name+'.sha256').write_text('a'*64)
+    with pytest.raises(ValueError,match='完整性'):maintenance.prune(tmp_path,maintenance.DEFAULT)
+    assert len(list(folder.glob('*.tar.age')))==3
+
+def test_retention_preserves_unknown_files_and_symlinks(tmp_path):
+    folder=tmp_path/'backups';folder.mkdir();(tmp_path/'runtime/host').mkdir(parents=True)
+    for n in range(1,5):
+        p=folder/('20261207-0'+str(n)+'0000.tar.age');p.write_bytes(b'fixture');p.with_name(p.name+'.sha256').write_text(hashlib.sha256(b'fixture').hexdigest())
+    (folder/'important.txt').write_text('preserve');outside=tmp_path/'outside';outside.write_bytes(b'preserve')
+    (folder/'20261101-010000.tar.age').symlink_to(outside)
+    result=maintenance.prune(tmp_path,maintenance.DEFAULT)
+    assert result['removed']==1 and outside.read_bytes()==b'preserve' and (folder/'important.txt').exists()
+
+def test_backup_count_and_capacity_boundaries():
+    for value in [{'backup_count':1},{'backup_budget_gb':1},{'enabled':'true'}]:
+        with pytest.raises(ValueError):maintenance.options(value)

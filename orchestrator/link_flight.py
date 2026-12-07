@@ -38,6 +38,11 @@ def get(key,connector,version,ttl,build):
         from .play_deadline import remaining
         remaining();time.sleep(.08)
     try:
+        # A waiter may read the cache before the prior owner commits, then win
+        # its insert just after that owner publishes and releases the lease.
+        # Recheck after ownership: otherwise the same link is resolved twice.
+        with db.tx() as c:value=cached(c,key)
+        if value is not None:return value,True
         value=build()
         with db.tx() as c:
             own=c.execute('SELECT 1 FROM operation_leases WHERE key=%s AND owner=%s AND expires_at>now() FOR UPDATE',(operation,owner)).fetchone()

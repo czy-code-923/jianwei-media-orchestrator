@@ -7,7 +7,7 @@ STATE=ROOT/'runtime/host'
 SOCKET=pathlib.Path('/run/jianwei/control.sock')
 REPO='czy-code-923/jianwei-media-orchestrator'
 lock=threading.Lock()
-HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh')
+HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py')
 
 def run(args,timeout=600,input=None):
     r=subprocess.run(args,cwd=ROOT,capture_output=True,input=input,timeout=timeout)
@@ -40,15 +40,60 @@ def fetch(url, asset=False):
 def check():
     with fetch('https://api.github.com/repos/'+REPO+'/releases/latest') as r:d=json.load(r)
     return {'tag':d['tag_name'],'url':d['html_url'],'current':(ROOT/'VERSION').read_text().strip()}
+
+def storage_status():
+    from storage_maintenance import options
+    files=[p for p in (ROOT/'backups').glob('*.tar.age') if p.is_file() and not p.is_symlink()]
+    return {'policy':options(read('storage-policy.json')),'backup_count':len(files),'backup_bytes':sum(p.stat().st_size for p in files),'last_cleanup':read('backup-retention.json'),'warning':read('storage-warning.json')}
+
+def prune_images():
+    # Only this application's version tags. Never Docker volume/system prune.
+    ids=run(['docker','ps','-aq']).decode().split()
+    live=json.loads(run(['docker','inspect',*ids])) if ids else []
+    protected={x['Image'] for x in live}
+    previous=read('previous.json').get('env',{}).get('JW_IMAGE')
+    if previous:
+        try:protected.add(json.loads(run(['docker','image','inspect',previous]))[0]['Id'])
+        except RuntimeError:pass
+    tags=run(['docker','image','ls','jianwei-media','--format','{{.Tag}}']).decode().split()
+    tags=sorted([t for t in tags if re.fullmatch(r'\d+\.\d+\.\d+',t)],key=lambda t:tuple(map(int,t.split('.'))),reverse=True)
+    removed=[]
+    for tag in tags[2:]:
+        ref='jianwei-media:'+tag
+        image=json.loads(run(['docker','image','inspect',ref]))[0]['Id']
+        if image in protected:continue
+        run(['docker','image','rm',ref]);removed.append(tag)
+    return removed
+
+def maintain_storage():
+    from storage_maintenance import prune,options
+    try:
+        result=prune(ROOT,options(read('storage-policy.json')),read('previous.json').get('backup'))
+        result['image_tags_removed']=len(prune_images());(STATE/'storage-warning.json').unlink(missing_ok=True);return result
+    except (ValueError,RuntimeError,OSError):
+        # Maintenance failure must not discard a valid backup or roll back a
+        # healthy application. Unsafe deletion always stops without widening it.
+        write('storage-warning.json',{'at':int(time.time()),'message':'磁盘维护未完成，恢复点和现有服务保留，请检查备份校验与Docker状态'})
+        return {'warning':'磁盘维护未完成；备份和服务保持，请检查系统状态'}
 def backup():
+    STATE.mkdir(parents=True,exist_ok=True)
+    with (STATE/'backup-io.lock').open('a') as guard:
+        fcntl.flock(guard,fcntl.LOCK_EX)
+        return _backup()
+
+def _backup():
     dst=ROOT/'backups';dst.mkdir(exist_ok=True,mode=0o700)
     identity=STATE/'backup.agekey'
     if not identity.exists():run(['age-keygen','-o',str(identity)]);identity.chmod(0o600)
     recipient=run(['age-keygen','-y',str(identity)]).decode().strip()
     stamp=time.strftime('%Y%m%d-%H%M%S')
+    out=dst/(stamp+'.tar.age');partial=out.with_name(out.name+'.partial')
+    if out.exists() or partial.exists():raise ValueError('同秒备份已存在，请稍后再试')
     with tempfile.TemporaryDirectory(dir=STATE) as temp:
         t=pathlib.Path(temp);(t/'database.sql').write_bytes(dc('exec','-T','database','pg_dump','-U','jianwei','--clean','--if-exists','jianwei'))
-        with tarfile.open(t/'backup.tar','w') as a:
+        encrypt=subprocess.Popen(['nice','-n','10','age','-r',recipient,'-o',str(partial)],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        try:
+          with tarfile.open(fileobj=encrypt.stdin,mode='w|') as a:
             a.add(t/'database.sql',arcname='database.sql')
             a.add(ROOT/'.env',arcname='.env')
             for name in ['master.key','metadata']:
@@ -77,10 +122,15 @@ def backup():
                     a.add(p,arcname='data/quarantine/mappings/'+str(p.relative_to(quarantine)),recursive=False)
             raw=json.dumps({'schema':1,'version':(ROOT/'VERSION').read_text().strip(),'video_files_included':False,'library_sidecars_included':True}).encode()
             entry=tarfile.TarInfo('backup-manifest.json');entry.size=len(raw);a.addfile(entry,__import__('io').BytesIO(raw))
-        out=dst/(stamp+'.tar.age')
-        run(['age','-r',recipient,'-o',str(out)+'.partial',str(t/'backup.tar')])
-    pathlib.Path(str(out)+'.partial').replace(out)
-    return {'file':out.name,'sha256':hashlib.file_digest(out.open('rb'),'sha256').hexdigest()}
+          encrypt.stdin.close()
+          if encrypt.wait(timeout=600):raise RuntimeError('加密备份未完成')
+        except Exception:
+          encrypt.kill();encrypt.wait();partial.unlink(missing_ok=True);raise
+    partial.replace(out);checksum=hashlib.file_digest(out.open('rb'),'sha256').hexdigest()
+    side=out.with_name(out.name+'.sha256');side.write_text(checksum+'\n');side.chmod(0o600)
+    result={'file':out.name,'sha256':checksum}
+    result['retention']=maintain_storage()
+    return result
 def health():
     for _ in range(30):
         try:
@@ -142,6 +192,8 @@ def upgrade(body):
             releases=ROOT/'releases';releases.mkdir(exist_ok=True)
             shutil.copyfile(temp/source,releases/source)
             progress('completed',version=version)
+            try:prune_images()
+            except (RuntimeError,OSError):write('storage-warning.json',{'at':int(time.time()),'message':'应用健康，历史镜像维护待重试'})
         except Exception:rollback();raise
     return {'message':'版本已更新'}
 def certificate(body,renew=False):
@@ -192,7 +244,12 @@ def certificate_status():
                 'issuer':dict(x[0] for x in data.get('issuer',())).get('organizationName',''),'serial':data.get('serialNumber','')}
     return result
 def execute(action,body):
-    if action=='status':return read('status.json',{'phase':'idle'})|{'domain':read('domain.json'),'certificate':certificate_status(),'scheduled':read('scheduled.json')}
+    if action=='status':return read('status.json',{'phase':'idle'})|{'domain':read('domain.json'),'certificate':certificate_status(),'scheduled':read('scheduled.json'),'storage':storage_status()}
+    if action=='storage_policy':
+        from storage_maintenance import options
+        value=options(body);write('storage-policy.json',value);return {'message':'备份保留预算已保存；至少保留最近两份与当前回滚引用，清理在成功备份后执行'}
+    if action=='storage_cleanup':
+        return maintain_storage()
     if action=='check':return check()
     if action=='credentials':write('github.json',{'token':body.get('token','')});return {'message':'只读仓库凭据已保存'}
     if action=='backup':return backup()

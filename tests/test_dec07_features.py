@@ -299,3 +299,35 @@ def test_foreground_link_waits_for_inflight_background_without_overbooking():
                 active=c.execute("SELECT scope FROM account_leases WHERE connector_id=%s AND scope IN ('api','link') AND expires_at>now()",(a['id'],)).fetchall()
                 assert [x['scope'] for x in active]==['link']
     finally:timer.join()
+
+
+def test_hot_and_cold_retention_are_independent_and_legacy_compatible():
+    db.save_setting('gateway_policy',{'retention_days':7})
+    assert replicas.policy()['hot_retention_days']==replicas.policy()['cold_retention_days']==7
+    db.save_setting('gateway_policy',{'retention_days':3,'hot_retention_days':5,'cold_retention_days':1})
+    assert replicas.policy()['hot_retention_days']==5 and replicas.policy()['cold_retention_days']==1
+
+
+def test_owned_replica_tree_is_never_discovered_as_new_media(monkeypatch):
+    from orchestrator import indexer,scan_schedule
+    a=account('A')
+    with db.tx() as c:
+        c.execute("INSERT INTO index_cursors(connector_id,path) VALUES(%s,'/A')",(a['id'],))
+        cursor=c.execute("SELECT * FROM index_cursors WHERE connector_id=%s AND path='/A'",(a['id'],)).fetchone()
+    class Drive:
+        def __init__(self,*args):pass
+        def list(self,*args):return {'total':1,'content':[{'name':'见微副本','is_dir':True}]}
+    monkeypatch.setattr(scan_schedule,'claim',lambda:(a,cursor));monkeypatch.setattr(indexer,'OpenList',Drive)
+    assert indexer.one()
+    with db.tx() as c:
+        assert c.execute('SELECT count(*) AS n FROM index_cursors').fetchone()['n']==1
+        assert c.execute('SELECT count(*) AS n FROM resources').fetchone()['n']==0
+
+
+def test_copy_of_temporary_replica_is_anchored_to_original_not_expiring_parent():
+    a=account('A');b=account('B');c=account('C');primary=mapped(a);copy=mapped(b)
+    with db.tx() as conn:conn.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb({'owned_replica':True,'strm_anchor':str(primary),'replica_of':str(primary)}),copy))
+    task=replicas.enqueue(copy,c['id'],1,dynamic=True)
+    with db.tx() as conn:
+        saved=conn.execute('SELECT * FROM replica_tasks WHERE id=%s',(uuid.UUID(task['id']),)).fetchone()
+    assert saved['source_id']==primary and saved['context']['retention_days']==1

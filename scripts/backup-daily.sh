@@ -1,5 +1,5 @@
 #!/bin/sh
-# Private encrypted backups. Does not delete existing backups or source media.
+# Private encrypted backups; verified bounded retention never deletes media.
 set -eu
 cd "$(dirname "$0")/.."
 exec 9>runtime/host/backup.lock

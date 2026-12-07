@@ -70,7 +70,7 @@ def one():
     selected=targets(demand|{'config':source['config']},accounts,cfg)
     queued=False
     if selected:
-        try:replicas.enqueue(demand['id'],selected[0]['id'],int(cfg['retention_days']),dynamic=True);queued=True
+        try:replicas.enqueue(demand['id'],selected[0]['id'],int(cfg['cold_retention_days']),dynamic=True);queued=True
         except HTTPException as error:
             db.audit('mirror_wait',str(error.detail),demand['id'])
     # No burst retry when all eligible accounts are full / unavailable.

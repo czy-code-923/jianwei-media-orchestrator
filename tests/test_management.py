@@ -174,6 +174,9 @@ def test_hot_replica_planning_keeps_media_version(monkeypatch):
         for source_id,version in [(rid,'watched-version'),(uuid.uuid4(),'newer-other-version')]:
             c.execute("INSERT INTO resources(id,asset_key,connector_id,path,size,emby_item_id,emby_source_id,verified_at) VALUES(%s,'fixture',%s,%s,100,'13',%s,now())",(source_id,cid1,'/drive/'+version,version))
         for viewer in ('one','two'):c.execute("INSERT INTO playback_leases(viewer,item_id,connector_id,media_source_id,state,expires_at) VALUES(%s,'13',%s,'watched-version','playing',now()+interval '1 minute')",(viewer,cid1))
+    with db.tx() as c:
+        c.execute('UPDATE connectors SET config=config||%s WHERE id=ANY(%s)',(Jsonb({'driver':'115 Cloud','redirect_compatible':True}),[cid1,cid2]))
+        c.execute("UPDATE resources SET provider_hash=%s WHERE id=%s",('a'*40,rid))
     db.save_setting('gateway_policy',{'auto_replicate':True,'hot_threshold':2,'target_accounts':[str(cid2)]})
     copied=[];monkeypatch.setattr(replicas,'enqueue',lambda source,target,retention_days=0:copied.append((source,target)))
     replicas.plan_hot();assert copied==[(rid,cid2)]

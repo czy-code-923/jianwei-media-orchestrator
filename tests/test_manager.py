@@ -14,7 +14,7 @@ def test_backup_covers_shared_strm_tree_but_rejects_unrelated_and_symlink_paths(
     state.mkdir(parents=True)
     monkeypatch.setattr(manager,'ROOT',root);monkeypatch.setattr(manager,'LEGACY',legacy);monkeypatch.setattr(manager,'STATE',state)
     library=legacy/'runtime/media/jianwei';library.mkdir(parents=True)
-    for name in ['episode.strm','episode.nfo','poster.jpg','source.mkv']:(library/name).write_text('fixture')
+    for name in ['episode.strm','episode.nfo','episode.chi.ass','poster.jpg','source.mkv']:(library/name).write_text('fixture')
     quarantined=root/'runtime/data/quarantine/mappings/resource';quarantined.mkdir(parents=True)
     (quarantined/'missing.strm').write_text('recoverable mapping')
     (quarantined/'must-not-backup.mkv').write_text('video')
@@ -22,17 +22,27 @@ def test_backup_covers_shared_strm_tree_but_rejects_unrelated_and_symlink_paths(
     (root/'.env').write_text('JW_LIBRARY='+str(library)+'\n')
     monkeypatch.setattr(manager,'dc',lambda *args:b'-- disposable SQL')
     archives=[]
+    import itertools
+    stamps=iter(range(100000,100020));monkeypatch.setattr(manager.time,'strftime',lambda *args:'20261207-'+str(next(stamps)))
     def run(args,**kwargs):
         if args[0]=='age-keygen':return b'age1fixture'
-        assert args[0]=='age'
-        with tarfile.open(args[-1]) as archive:archives.append(archive.getnames())
-        Path(args[args.index('-o')+1]).write_bytes(b'encrypted fixture')
-        return b''
+        raise AssertionError(args)
+    class Sink(io.BytesIO):
+        def close(self):
+            with tarfile.open(fileobj=io.BytesIO(self.getvalue())) as a:archives.append(a.getnames())
+            Path(self.out).write_bytes(b'encrypted fixture');super().close()
+    class Encrypt:
+        def __init__(self,args,**kwargs):self.stdin=Sink();self.stdin.out=args[args.index('-o')+1]
+        def wait(self,**kwargs):return 0
+        def kill(self):pass
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]/'scripts'))
     monkeypatch.setattr(manager,'run',run)
+    monkeypatch.setattr(manager.subprocess,'Popen',Encrypt);monkeypatch.setattr(manager,'prune_images',lambda:[])
     result=manager.backup()
     assert (root/'backups'/result['file']).exists()
     assert {'database.sql','library/episode.strm','library/episode.nfo','library/poster.jpg','backup-manifest.json'}<=set(archives[0])
     assert 'library/source.mkv' not in archives[0]
+    assert 'library/episode.chi.ass' in archives[0]
     assert 'data/quarantine/mappings/resource/missing.strm' in archives[0]
     assert 'data/quarantine/mappings/resource/must-not-backup.mkv' not in archives[0]
     for invalid in [legacy/'runtime/media',tmp_path/'unrelated']:
@@ -98,6 +108,7 @@ def test_verified_upgrade_loads_image_and_rolls_back_source(tmp_path,monkeypatch
         raise AssertionError(args)
     monkeypatch.setattr(manager,'run',run)
     monkeypatch.setattr(manager,'backup',lambda:{'file':'verified.age'})
+    monkeypatch.setattr(manager,'prune_images',lambda:[])
     monkeypatch.setattr(manager,'dc',lambda *args:b'')
     monkeypatch.setattr(manager,'health',lambda:None)
     ownership=[]

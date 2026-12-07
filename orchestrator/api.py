@@ -535,7 +535,7 @@ class HostAction(BaseModel):
 
 @app.post('/api/system/action',dependencies=[Depends(admin)])
 def host_action(body:HostAction):
-    if body.action not in ('check','upgrade','backup','rollback','domain_apply','domain_disable','certificate_renew','certificate_delete','credentials'):
+    if body.action not in ('check','upgrade','backup','rollback','domain_apply','domain_disable','certificate_renew','certificate_delete','credentials','storage_policy','storage_cleanup'):
         raise HTTPException(400,'未开放的主机操作')
     result=control(body.action,body.body)
     db.audit('host_action','已提交主机操作：'+body.action)

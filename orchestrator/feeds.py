@@ -229,7 +229,11 @@ def scan(feed):
                 display=posixpath.join(cursor.get('path',''),title)
                 share_title=(data.get('shareinfo') or {}).get('share_title','')
                 if not cursor.get('path') and share_title and Path(share_title).suffix.lower() not in media.VIDEO:display=posixpath.join(share_title,display)
-                record_entry(feed,{'title':title,'size':size},{'fid':str(entry['fid']),'source_name':display,'source_hash':entry.get('sha1') or entry.get('sha') or '',**link},entry_identity(feed,display))
+                ident=entry_identity(feed,display)
+                # A single-episode task can select from a large share, without
+                # queuing other episodes for recognition or transfer.
+                if cfg.get('collection_only') and not ident.get('episode'):continue
+                record_entry(feed,{'title':title,'size':size},{'fid':str(entry['fid']),'source_name':display,'source_hash':entry.get('sha1') or entry.get('sha') or '',**link},ident)
         elif str(entry.get('cid','')).isdigit() and len(queue)<200:
             queue.append({'cid':str(entry['cid']),'offset':0,'path':posixpath.join(cursor.get('path',''),entry.get('n',''))})
     if cursor['offset']+len(entries)<int(data.get('count',0)) and entries:queue.insert(0,{'cid':cursor['cid'],'offset':cursor['offset']+len(entries),'path':cursor.get('path','')})
@@ -238,6 +242,12 @@ def scan(feed):
 
 def transfer_entry(entry):
     cfg=entry['config']
+    if entry['kind']=='share' and cfg.get('collection_only'):
+        source_name=unseal(entry['secret']).get('source_name') or entry['title']
+        permitted=entry_identity({'kind':'share','config':cfg,'name':entry['feed_name']},source_name)
+        if not permitted or not permitted.get('episode'):
+            with db.tx() as c:c.execute("UPDATE feed_entries SET state='filtered',error='不符合指定季集范围；未匹配资料、未转存' WHERE id=%s",(entry['id'],))
+            return True
     if entry['kind']=='share' and cfg.get('auto_recognize') and not entry['identity'].get('media_id'):
         from .share_intake import resolve_entry
         identity,reason=resolve_entry(entry)

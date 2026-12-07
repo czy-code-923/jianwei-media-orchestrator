@@ -21,7 +21,8 @@ def snapshot():
         primary=next((r for r in rows if not r['labels'].get('owned_replica')),rows[0])
         items.append({'resource_id':str(primary['id']),'path':primary['path'],'item':item,'version':version,'accounts':len({r['connector_id'] for r in rows}),'desired_accounts':desired,'ready':len({r['connector_id'] for r in rows})>=max(2,desired)})
     from .play_capacity import limits
-    return {'total':len(items),'ready':sum(r['ready'] for r in items),'items':items[:500],
+    from . import hot_pool
+    return {'total':len(items),'ready':sum(r['ready'] for r in items),'items':items[:500],'pool':hot_pool.snapshot(),
             'eligible_accounts':len(eligible),'play_slots':sum(limits(a['config'])[1] for a in accounts if a['id'] in eligible),
             'note':'常备副本在观看前准备；热冷临时副本仍按各自期限处理。缺少就绪副本时不能承诺超出主盘容量的瞬时起播。'}
 

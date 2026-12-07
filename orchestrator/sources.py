@@ -82,7 +82,7 @@ def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=Fal
         return rank([selected] if media.matches(selected,identity,titles) else [],scoped,rows,rejected)
     cached=[x for x in rss_rules.candidates(identity) if media.matches(x,identity,titles)]
     single_auto=bool(identity.get('episode') and not force_api)
-    candidates=rank([x for x in cached if not single_auto or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)
+    candidates=rank([x for x in cached if not single_auto or x.get('kind')=='cloud_share' or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)
     # A suitable already-fetched release avoids extra PT search requests. If it
     # fails or misses requested quality, search all allowed APIs with rate limits.
     if not force_api and candidates and media.quality(candidates[0]['title'])['resolution']==policy.get('quality','2160p'):
@@ -94,4 +94,4 @@ def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=Fal
         try:candidates.extend(x for x in query(row,identity,title,policy,force_api) if media.matches(x,identity,titles))
         except Deferred:continue
         except UpstreamError as e:db.audit('source_error',redacted_error(e),row['id'])
-    return rank([x for x in candidates if not single_auto or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)
+    return rank([x for x in candidates if not single_auto or x.get('kind')=='cloud_share' or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)

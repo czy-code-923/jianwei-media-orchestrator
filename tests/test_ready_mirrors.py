@@ -137,13 +137,13 @@ def test_baseline_is_offline_and_persistent_without_extending_temporary_copy(mon
     assert t['context']['purpose']=='baseline' and t['context']['retention_days']==0
     assert not mirror_coverage.one()
 
-def test_realtime_auto_prefers_rapid_and_manual_can_use_share():
+def test_realtime_auto_uses_verified_share():
     a,b=account('A'),account('B');rid=mapped(a)
     db.save_setting('share-copy:'+str(a['id']),{'state':'ready'})
     db.save_setting('gateway_policy',{'cloud_copy_method':'auto'})
     result=replicas.enqueue(rid,b['id'],1,dynamic=True)
     with db.tx() as c:t=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(uuid.UUID(result['id']),)).fetchone()
-    assert t['context']['method']=='cloud115'
+    assert t['context']['method']=='share115'
 
 def test_directory_deferral_clears_only_unsent_intent(monkeypatch):
     a=account();rid=mapped(a);tid=uuid.uuid4();ctx={'method':'cloud115'}

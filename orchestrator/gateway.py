@@ -274,7 +274,9 @@ def playback(body:PlaybackEvent,x_jw_resolver:str=Header(default='')):
         if body.event=='stop':
             c.execute("DELETE FROM playback_leases l WHERE viewer=%s AND (item_id=%s OR media_source_id IN (SELECT emby_source_id FROM resources WHERE emby_item_id=%s AND emby_source_id<>''))",(body.viewer,body.item_id,body.item_id))
         else:
-            c.execute("UPDATE playback_leases SET state='playing',updated_at=now(),expires_at=now()+interval '180 seconds' WHERE viewer=%s AND (item_id=%s OR media_source_id IN (SELECT emby_source_id FROM resources WHERE emby_item_id=%s AND emby_source_id<>'')) AND expires_at>now()",(body.viewer,body.item_id,body.item_id))
+            confirmed=c.execute("UPDATE playback_leases SET state='playing',updated_at=now(),expires_at=now()+interval '180 seconds' WHERE viewer=%s AND (item_id=%s OR media_source_id IN (SELECT emby_source_id FROM resources WHERE emby_item_id=%s AND emby_source_id<>'')) AND expires_at>now() RETURNING item_id,media_source_id",(body.viewer,body.item_id,body.item_id)).fetchall()
+            from . import hot_pool
+            for row in confirmed:hot_pool.record(c,body.viewer,row['item_id'],row['media_source_id'])
     return {'ok':True}
 
 class MediaInfo(BaseModel):

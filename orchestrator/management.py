@@ -330,7 +330,7 @@ def install(app,admin):
             linked=c.execute('SELECT status FROM requests WHERE job_id=%s',(jid,)).fetchall()
             if linked and not any(x['status'] in ('accepted','downloading') for x in linked):raise HTTPException(409,'用户管理系统已结束或撤回此求片，不能继续执行')
             state=job['context'].get('_resume_state','searching') if job['state']=='blocked' else job['state']
-            c.execute('UPDATE jobs SET state=%s,next_run=now(),attempt=0,last_error=%s,context=context||%s WHERE id=%s',(state,'',Jsonb({'manual_run':True,'dispatch_hold':False}),jid))
+            c.execute('UPDATE jobs SET state=%s,next_run=now(),attempt=0,last_error=%s,context=context||%s WHERE id=%s',(state,'',Jsonb({'manual_run':True,'dispatch_hold':False,'execution_confirmed':True}),jid))
         db.audit('manual_execute','已提交立即执行，仍遵守账号限速和容量限制',jid)
         return {'ok':True}
 

@@ -12,6 +12,7 @@ from .security import seal,unseal,cloud_path
 def storage_policy(value):
     from .sources import normalize
     value=normalize(value)
+    if value.get('execution_mode') not in (None,'auto','manual'):raise HTTPException(400,'执行方式必须是自动或人工确认')
     primary=value.get('primary_account') or next(iter(value.get('account_ids',[])),None)
     second=value.get('secondary_accounts',[])
     if second and not primary:

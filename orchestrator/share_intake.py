@@ -1,5 +1,6 @@
 """Explicit share intake reuses the durable feed queue, never the playback path."""
 import re
+import json
 import uuid
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit,parse_qs,urlencode,urlunsplit
@@ -72,11 +73,15 @@ def submit(body):
          'target_account':str(body.account_id),'primary_account':str(body.account_id),
          'destination_path':path,'title_hint':body.title_hint.strip(),'season_hint':body.season_hint,
          'identity':media.normalize_identity(body.identity) if body.identity else {},
+         'collection_only':bool(body.identity.get('episode_start') or body.identity.get('episode_end')),
          'interval_seconds':body.interval_seconds,'max_size_gb':policy.get('max_size_gb',1000),
          'daily_budget_gb':10000,'quality':policy.get('quality','2160p'),
          'source_account':str(body.source_account) if body.source_account else '',
          'source_path':body.source_path,'allow_server_copy':body.allow_server_copy}
-    key=digest(url+'\0'+str(body.account_id)+'\0'+path)
+    scope=''
+    if cfg['collection_only']:
+        scope='\0'+json.dumps(cfg['identity'],sort_keys=True,separators=(',',':'))
+    key=digest(url+'\0'+str(body.account_id)+'\0'+path+scope)
     cfg['intake_key']=key
     fid=uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-share:'+key)
     with db.tx() as c:

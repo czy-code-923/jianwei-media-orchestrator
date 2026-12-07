@@ -23,6 +23,7 @@ DEFAULT={'warm_on_play':False,'cloud_copy_method':'auto','redirect_only':False,'
 def policy():
     value=DEFAULT|db.setting('gateway_policy',{})
     value.setdefault('baseline_enabled',False)
+    for key,default in {'hot_pool_enabled':False,'hot_pool_limit':20,'hot_pool_budget_gb':500,'hot_pool_window_days':7}.items():value.setdefault(key,default)
     for k in ('hot_retention_days','cold_retention_days'):value.setdefault(k,value['retention_days'])
     return value
 
@@ -48,7 +49,7 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False,purpose='manual')
         from .dynamic_mirrors import native
         method='cloud115' if source_account and native(source_account,target) and source.get('provider_hash') else 'server'
         from . import share_mirrors
-        if method=='cloud115' and cfg.get('cloud_copy_method','auto')!='rapid' and (not dynamic or purpose=='baseline' or cfg.get('cloud_copy_method')=='share') and share_mirrors.ready(source_account):method='share115'
+        if method=='cloud115' and cfg.get('cloud_copy_method','auto')!='rapid' and share_mirrors.ready(source_account):method='share115'
         if cfg.get('cloud_copy_method')=='share' and method=='cloud115':raise HTTPException(409,'来源账号尚未完成分享创建/撤销验证，请在网盘账号验证或改用自动/散列模式')
         if dynamic and method=='server' and not cfg.get('allow_server_copy'):raise HTTPException(409,'来源暂不支持已验证的同类云端转存；服务器复制未启用')
         context={'retention_days':retention_days,'dynamic':dynamic,'method':method,'purpose':purpose,'share_generation':str(uuid.uuid4())}
@@ -63,6 +64,15 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False,purpose='manual')
                 if old['context'].get(field):context[field]=old['context'][field]
         budget=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.created_at>=date_trunc('day',now()) AND t.state<>'failed'").fetchone()['n']
         if budget+source['size']>float(cfg['daily_budget_gb'])*1024**3:raise HTTPException(409,'副本每日容量预算已满，请调整预算或次日再试')
+        if purpose=='hot_pool':
+            # Serialized with every other enqueue; retained, expired-but-not-
+            # deleted and in-flight pool copies all consume the same hard cap.
+            occupied=c.execute("""SELECT coalesce(sum(r.size),0) AS n FROM resources r JOIN replica_tasks t
+              ON t.id::text=r.labels->>'replica_task' WHERE r.retired_at IS NULL AND r.labels->>'owned_replica'='true'
+              AND t.context->>'purpose' IN ('hot_pool','baseline')""").fetchone()['n']
+            pending_pool=c.execute("""SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id
+              WHERE t.context->>'purpose' IN ('hot_pool','baseline') AND t.state NOT IN ('completed','failed','expired')""").fetchone()['n']
+            if occupied+pending_pool+source['size']>int(cfg['hot_pool_budget_gb'])*1024**3:raise HTTPException(409,'热门轮换池容量已满，等待旧副本到期回收；不继续铺满网盘')
         used=c.execute("SELECT coalesce(sum(size),0) AS n FROM resources WHERE connector_id=%s AND retired_at IS NULL AND labels->>'owned_replica'='true'",(target_id,)).fetchone()['n']
         pending=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.target_id=%s AND t.state NOT IN ('completed','failed','expired')",(target_id,)).fetchone()['n']
         if used+pending+source['size']>int(cfg['mirror_budget_gb'])*1024**3:raise HTTPException(409,'目标盘的本地副本容量预算已满；等待到期回收或调整副本预算')
@@ -275,6 +285,10 @@ def plan_hot():
             break
 
 class Policy(BaseModel):
+    hot_pool_enabled:bool|None=None
+    hot_pool_limit:int=Field(default=20,ge=1,le=200)
+    hot_pool_budget_gb:int=Field(default=500,ge=1,le=100000)
+    hot_pool_window_days:int=Field(default=7,ge=1,le=30)
     baseline_enabled:bool|None=None
     warm_on_play:bool=False
     cloud_copy_method:Literal['auto','share','rapid']='auto'
@@ -309,6 +323,7 @@ def install(app,admin):
     def save_policy(body:Policy):
         value=body.model_dump();value['target_accounts']=[str(x) for x in body.target_accounts]
         if value['baseline_enabled'] is None:value['baseline_enabled']=policy()['baseline_enabled']
+        if value['hot_pool_enabled'] is None:value['hot_pool_enabled']=policy()['hot_pool_enabled']
         for k in ('hot_retention_days','cold_retention_days'):
             if value[k] is None:value[k]=body.retention_days
         db.save_setting('gateway_policy',DEFAULT|value);db.audit('gateway_config','热门等价副本策略与容量、速率预算已保存')

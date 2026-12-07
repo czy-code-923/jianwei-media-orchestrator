@@ -43,7 +43,7 @@ def ingest(item, c):
         quota=int(db.system()['user_active_quota'])
         active_count=c.execute("SELECT count(*) AS n FROM requests WHERE requester=%s AND status IN ('accepted','downloading') AND job_id IS NOT NULL AND require_key<>%s",(requester,key)).fetchone()['n']
         if not job and (quota<=0 or active_count<quota):
-            job=workflow.create_job(item['title'],identity,conn=c,hold_for_dispatch=dispatch_policy()['mode']=='manual')
+            job=workflow.create_job(item['title'],identity,{'execution_mode':'auto','_request_origin':True},conn=c,hold_for_dispatch=dispatch_policy()['mode']=='manual')
         elif not job:
             db.audit('quota','用户活动求片配额已满，等待前序任务结束',key,conn=c)
     c.execute('INSERT INTO requests(require_key,job_id,revision,sequence,remote_job,requester,status,payload) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(require_key) DO UPDATE SET job_id=COALESCE(excluded.job_id,requests.job_id),revision=greatest(requests.revision,excluded.revision),remote_job=excluded.remote_job,status=excluded.status,payload=excluded.payload,updated_at=now()',

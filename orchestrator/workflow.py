@@ -212,6 +212,11 @@ def step(job):
         ctx['candidate']=dict(candidates[0])
         if ctx['candidate'].get('url'):
             ctx['candidate']['url_secret']=seal({'url':ctx['candidate'].pop('url')})
+        if job['policy'].get('execution_mode')=='manual' and not ctx.get('execution_confirmed'):
+            ctx.update(dispatch_hold=True,_resume_state='searching',candidate_confirmation=True,selected_candidate=dict(ctx['candidate']))
+            transition(job,'blocked',0,ctx)
+            with db.tx() as c:emit(c,job,'searching',0,'已匹配资源，等待管理员确认执行；尚未下载或转存')
+            return
         if ctx['candidate'].get('kind')=='cloud_share':
             from . import share_intake
             site=next((r for r in db.connectors('dianying') if str(r['id'])==ctx['candidate']['source']),None)

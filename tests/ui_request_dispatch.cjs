@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 
-async function open(policy){
+async function open(policy,action='sync-dispatch'){
  const root=path.join(__dirname,'../orchestrator/static');
  const app=fs.readFileSync(path.join(root,'app.js'),'utf8');
  const helpers=app.split('\n').filter(line=>/^function (field|select|check)\(/.test(line)).join('\n');
@@ -14,9 +14,9 @@ async function open(policy){
  vm.runInContext(fs.readFileSync(path.join(root,'features.js'),'utf8'),ctx);
  const calls=[];let modal;
  const h={field:ctx.field,select:ctx.select,check:ctx.check,
-  api:async(...args)=>{calls.push(args);return {dispatch_policy:policy};},
+  api:async(...args)=>{calls.push(args);return action==='subscription-dispatch'?policy:{dispatch_policy:policy};},
   modal:(title,html,save)=>{modal={title,html,save};return modal;}};
- await ctx.window.JWFeatures.action('sync-dispatch','',h);
+ await ctx.window.JWFeatures.action(action,'',h);
  return {modal,calls};
 }
 
@@ -29,6 +29,17 @@ test('dispatch dialog uses real form controls and preserves configured values',a
  assert.equal(calls[1][0],'sync/dispatch');assert.equal(calls[1][1],'PUT');
  const payload=JSON.parse(JSON.stringify(calls[1][2]));
  assert.deepEqual(payload,{mode:'manual',hold_unstarted:false,reconcile_enabled:false,reconcile_seconds:300});
+});
+
+test('subscription confirmation default saves independently from request dispatch',async()=>{
+ const {modal,calls}=await open({mode:'auto'},'subscription-dispatch');
+ assert.match(modal.html,/与求片同步策略独立/);
+ assert.match(modal.html,/value="auto" selected/);
+ await modal.save(new Map([['mode','manual']]));
+ assert.equal(calls[0][0],'subscriptions/dispatch-policy');
+ assert.equal(calls[1][0],'subscriptions/dispatch-policy');
+ assert.equal(calls[1][2].mode,'manual');
+ assert.ok(!calls.some(c=>c[0]==='sync/dispatch'));
 });
 
 test('default local reconciliation is visible and can be submitted',async()=>{

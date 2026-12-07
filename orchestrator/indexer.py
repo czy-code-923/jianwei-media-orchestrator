@@ -108,6 +108,8 @@ def subscriptions(manual_only=False):
                 last=c.execute('SELECT state FROM jobs WHERE asset_key=%s ORDER BY generation DESC LIMIT 1',(media.asset_key(ident),)).fetchone()
                 if last and last['state']=='cancelled':continue
                 policy=dict(row['policy'])|{'_subscription_id':str(row['id'])}
+                from . import subscription_dispatch
+                policy['execution_mode']=subscription_dispatch.mode(row['policy'])
                 if policy.get('upgrade_quality'):
                     versions=c.execute('SELECT labels FROM resources WHERE asset_key=%s AND available AND verified_at IS NOT NULL',(media.asset_key(ident),)).fetchall()
                     desired=media.resolution_rank(policy.get('quality','2160p'))
@@ -181,6 +183,8 @@ def main():
                 background('dynamic-mirror-demand',dynamic_mirrors.one)
                 from . import mirror_coverage
                 background('baseline-mirror',mirror_coverage.one)
+                from . import hot_pool
+                background('hot-pool',hot_pool.one)
                 from . import dianying
                 background('dian-signin',dianying.signin_one)
                 background('cloud-mirror-cleanup',cloud_mirrors.cleanup_one)

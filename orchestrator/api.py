@@ -250,7 +250,7 @@ def test_connector(cid:uuid.UUID):
 def jobs(page:int=1,state:str='',archived:bool=False,q:str=''):
     page=max(1,min(page,100000));where="(%s='' OR state=%s) AND (archived_at IS NOT NULL)=%s AND (title ILIKE %s OR asset_key ILIKE %s)";args=(state,state,archived,'%'+q[:200]+'%','%'+q[:200]+'%')
     with db.tx() as c:
-        rows=c.execute("SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at,coalesce(context->>'dispatch_hold','false')='true' AS awaiting_dispatch,EXISTS(SELECT 1 FROM requests r WHERE r.job_id=jobs.id) AS request_linked FROM jobs WHERE "+where+' ORDER BY created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
+        rows=c.execute("SELECT id,asset_key,title,identity,policy,state,progress,attempt,last_error,cancel_requested,created_at,updated_at,coalesce(context->>'dispatch_hold','false')='true' AS awaiting_dispatch,coalesce(context->>'_waiting_sources','false')='true' AS waiting_sources,next_run,EXISTS(SELECT 1 FROM requests r WHERE r.job_id=jobs.id) AS request_linked FROM jobs WHERE "+where+' ORDER BY created_at DESC LIMIT 30 OFFSET %s',args+((page-1)*30,)).fetchall()
         total=c.execute('SELECT count(*) AS n FROM jobs WHERE '+where,args).fetchone()['n']
     return {'items':rows,'total':total,'page':page,'page_size':30}
 
@@ -400,6 +400,9 @@ def rescrape(body:Rescrape):
 class Subscription(Job):
     enabled:bool=False
     interval_seconds:int=Field(default=900,ge=600,le=604800)
+
+from . import subscription_dispatch
+subscription_dispatch.install(app,admin)
 
 @app.get('/api/subscriptions',dependencies=[Depends(admin)])
 def subscriptions(page:int=1,q:str='',state:str='',archived:bool=False):

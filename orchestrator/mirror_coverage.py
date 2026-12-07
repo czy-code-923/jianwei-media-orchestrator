@@ -28,6 +28,8 @@ def snapshot():
 def one():
     cfg=replicas.policy()
     if not cfg.get('baseline_enabled'):return False
+    from . import automation
+    if not automation.in_window():return False
     from .background_budget import busy
     if busy():return False
     with db.tx() as c:

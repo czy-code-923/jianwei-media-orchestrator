@@ -7,6 +7,15 @@ from test_workflow import isolated
 from test_dec07_features import account,mapped
 
 
+def test_baseline_waits_for_configured_automation_window(monkeypatch):
+    from orchestrator import automation
+    a,b=account('A'),account('B');mapped(a)
+    db.save_setting('gateway_policy',{'baseline_enabled':True})
+    monkeypatch.setattr(automation,'in_window',lambda:False)
+    assert not mirror_coverage.one()
+    with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM replica_tasks').fetchone()['n']==0
+
+
 def test_background_slot_can_yield_after_two_seconds_without_overbooking():
     from concurrent.futures import ThreadPoolExecutor
     a=account(slots=1);rid=mapped(a);lease=uuid.uuid4()

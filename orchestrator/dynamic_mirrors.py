@@ -1,0 +1,80 @@
+"""Local pressure signals enqueue bounded cloud copies; never copy in resolve()."""
+import math,time,uuid
+from fastapi import HTTPException
+from psycopg.types.json import Jsonb
+from . import db,replicas,play_capacity,scheduling
+
+
+def family(row):return scheduling.profile(row['config'].get('driver',''))['provider']
+
+def native(a,b):return a['config'].get('driver')==b['config'].get('driver')=='115 Cloud'
+
+
+def request(rows,viewer):
+    cfg=replicas.policy()
+    if not cfg.get('dynamic_enabled') or not rows:return False
+    ids=list({r['connector_id'] for r in rows});chosen=None
+    with db.tx() as c:
+        own=c.execute('SELECT 1 FROM playback_leases WHERE viewer=%s AND connector_id=ANY(%s) AND expires_at>now()',(viewer,ids)).fetchone()
+        if own:return False
+        for r in rows:
+            if r['config'].get('playback_enabled') is False:continue
+            total,limit,_=play_capacity.limits(r['config']);used=play_capacity.usage(c,r['connector_id'])
+            # A ready low-load equivalent replica is always preferred to copying.
+            trigger=max(1,min(limit,int(r['config'].get('mirror_trigger') or math.ceil(limit*float(cfg.get('pressure_ratio',.8))))))
+            if used['playing']<trigger:return False
+            if chosen is None or used['playing']/limit>chosen[0]:chosen=(used['playing']/limit,r)
+        if not chosen:return False
+        source=chosen[1]
+        c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,'account_pressure',now()+interval '10 minutes') ON CONFLICT(source_id) DO UPDATE SET expires_at=excluded.expires_at",(source['id'],))
+    return True
+
+
+def targets(source,accounts,cfg):
+    existing=set();ranked=[]
+    with db.tx() as c:
+        rows=c.execute("SELECT connector_id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND (expires_at IS NULL OR expires_at>now())",(source['emby_item_id'],source['emby_source_id'])).fetchall();existing={r['connector_id'] for r in rows}
+        if len(existing)>=int(cfg['max_replicas']):return []
+        for account in accounts:
+            a=account['config'];cid=account['id']
+            if cid in existing or a.get('playback_helper_for') or a.get('playback_enabled') is False or a.get('receive_mirror') is False or a.get('read_only') or a.get('deleting'):continue
+            from .drive_capabilities import mode
+            if mode(a) not in ('direct','auto') or not a.get('redirect_compatible') or a.get('provider_capabilities',{}).get('no_upload'):continue
+            if not cfg.get('auto_targets',True) and str(cid) not in cfg['target_accounts']:continue
+            if account.get('circuit_until') and account['circuit_until'].timestamp()>time.time():continue
+            cloud=native(source,account)
+            if not cloud and not cfg.get('allow_server_copy',False):continue
+            free=account.get('health',{}).get('free_bytes')
+            if free is not None and free<source['size']+int(cfg.get('min_free_gb',20))*1024**3:continue
+            total,limit,_=play_capacity.limits(a);used=play_capacity.usage(c,cid)
+            trigger=max(1,min(limit,int(a.get('mirror_trigger') or math.ceil(limit*float(cfg.get('pressure_ratio',.8))))))
+            if used['playing']>=trigger:continue
+            pending=c.execute("SELECT count(*) AS n FROM replica_tasks WHERE target_id=%s AND state NOT IN ('completed','failed','expired')",(cid,)).fetchone()['n']
+            owned=c.execute("SELECT coalesce(sum(size),0) AS n FROM resources WHERE connector_id=%s AND retired_at IS NULL AND labels->>'owned_replica'='true'",(cid,)).fetchone()['n']
+            pending_bytes=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.target_id=%s AND t.state NOT IN ('completed','failed','expired')",(cid,)).fetchone()['n']
+            if owned+pending_bytes+source['size']>int(cfg.get('mirror_budget_gb',2000))*1024**3:continue
+            ranked.append(((not cloud,family(source)!=family(account),(used['playing']+pending)/limit,-float(a.get('weight',1)),str(cid)),account))
+    return [a for _,a in sorted(ranked,key=lambda x:x[0])]
+
+
+def one():
+    cfg=replicas.policy()
+    if not cfg.get('dynamic_enabled'):return False
+    from .background_budget import busy
+    if busy():return False
+    with db.tx() as c:
+        demand=c.execute("SELECT d.*,r.* FROM mirror_demands d JOIN resources r ON r.id=d.source_id WHERE d.expires_at>now() AND d.next_run<=now() AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND r.emby_item_id<>'' ORDER BY d.created_at LIMIT 1").fetchone()
+    if not demand:return False
+    accounts=db.connectors('openlist');source=next((a for a in accounts if a['id']==demand['connector_id']),None)
+    if not source:return False
+    selected=targets(demand|{'config':source['config']},accounts,cfg)
+    queued=False
+    if selected:
+        try:replicas.enqueue(demand['id'],selected[0]['id'],int(cfg['retention_days']),dynamic=True);queued=True
+        except HTTPException as error:
+            db.audit('mirror_wait',str(error.detail),demand['id'])
+    # No burst retry when all eligible accounts are full / unavailable.
+    with db.tx() as c:
+        if queued:c.execute('DELETE FROM mirror_demands WHERE source_id=%s',(demand['id'],))
+        else:c.execute("UPDATE mirror_demands SET next_run=now()+interval '5 minutes' WHERE source_id=%s",(demand['id'],))
+    return True

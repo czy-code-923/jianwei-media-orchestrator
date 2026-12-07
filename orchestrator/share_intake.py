@@ -116,7 +116,7 @@ def resolve_entry(entry):
     meta=media.metadata(ident,parsed['title'])
     entry['display_title']=meta['_title']
     aliases={catalog.normalized(x) for x in [meta.get('_title',''),meta.get('name',''),meta.get('title',''),meta.get('original_name',''),meta.get('original_title',''),*meta.get('_aliases',[])] if x}
-    if not hint and parsed.get('file_title') and not parsed['file_title'].isdigit() and parsed['file_title']!=parsed['title'] and catalog.normalized(parsed['file_title']) not in aliases:return None,'文件名与目录的剧名不一致，请补充作品名核对'
+    if not hint and parsed.get('file_title') and not parsed['file_title'].isdigit() and parsed['file_title']!=parsed['title'] and not __import__('orchestrator.title_identity',fromlist=['compatible']).compatible(parsed['file_title'],meta,ident):return None,'文件名与目录的剧名不一致，请补充作品名核对'
     if parsed['media_type']=='tv':
         episode=parsed.get('episode')
         if not episode:return None,'已匹配剧名，但文件没有明确单集编号，请补充资料；不会按第一集猜测'

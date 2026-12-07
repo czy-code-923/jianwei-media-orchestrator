@@ -29,7 +29,7 @@ def present(row,definition=None,native=None):
     needs_auth=bool(cfg.get('managed_cloud') and native is None or native is not None and native.get('status')!='work')
     connection='authorization_required' if needs_auth else 'paused' if not row['enabled'] else 'ready' if row.get('health',{}).get('ok') or native is not None and native.get('status')=='work' else 'unchecked'
     state='both' if direct and proxy else 'direct' if direct else 'proxy' if proxy else 'off'
-    if connection not in ('ready','unchecked'):state='off'
+    if connection not in ('ready','unchecked') or cfg.get('playback_enabled') is False:state='off'
     if cfg.get('playback_helper_for') and not needs_auth:connection='paired';state='helper'
     health=row.get('health',{});probes=health.get('playback_probes',{})
     legacy=health.get('playback_probe',{})

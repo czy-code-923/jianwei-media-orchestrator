@@ -56,6 +56,10 @@ def identify(resource,options=None):
         season=meta.get('_season') or next((s for s in meta.get('_seasons',[]) if int(s.get('season_number',0))==int(identity['season'])),{})
         if not any(int(e.get('episode_number',0))==identity['episode'] for e in season.get('episodes',[])):
             return mark(resource,'manual','资料源没有该季集，保留原名并等待人工核实',parsed=parsed)
+    if not options.get('identity',{}).get('category') and any(meta.get(k) for k in ('genres','origin_country','production_countries','original_language')):
+        identity['category']=libraries.classify({k:v for k,v in identity.items() if k!='category'},meta)
+    from . import library_routes
+    identity=library_routes.identity(resource,identity)
     proposed=naming.standard_name(meta,identity,Path(resource['path']).name)
     if not proposed:return mark(resource,'manual','无法生成明确季集的标准整理名，请手动指定')
     with db.tx() as c:
@@ -72,6 +76,7 @@ def equivalent(resource):
           AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.state NOT IN ('completed','cancelled')
             AND j.context->'files' @> jsonb_build_array(jsonb_build_object('id',r.id::text)))
           ORDER BY (labels ? 'owned_replica'),updated_at LIMIT 100""",(resource['id'],resource['provider_hash'],resource['size'],resource['asset_key'])).fetchall()
+    rows=[r for r in rows if r['identity'].get('library_id')==resource['identity'].get('library_id')]
     return rows[0] if rows and len({(x['emby_item_id'],x['emby_source_id']) for x in rows})==1 else None
 
 def alias_one():
@@ -87,6 +92,9 @@ def alias_one():
         if not row:return False
         c.execute('UPDATE resources SET labels=labels||%s WHERE id=%s',(Jsonb({'alias_retry_at':int(time.time())+3600}),row['id']))
         copies=c.execute("SELECT identity,asset_key,emby_item_id,emby_source_id FROM resources WHERE id<>%s AND provider_hash=%s AND size=%s AND available AND retired_at IS NULL AND verified_at IS NOT NULL AND emby_item_id<>'' AND (expires_at IS NULL OR expires_at>now())",(row['id'],row['provider_hash'],row['size'])).fetchall()
+        from . import library_routes
+        effective=library_routes.identity(row,row['identity'])
+        copies=[x for x in copies if x['identity'].get('library_id')==effective.get('library_id')]
         identities={(x['asset_key'],x['emby_item_id'],x['emby_source_id']) for x in copies}
         if len(identities)!=1:return True
         canonical=copies[0]
@@ -106,7 +114,11 @@ def queue_resource(rid,merge_only=False):
     if resource['emby_item_id'] and resource['verified_at']:return {'ok':True,'skipped':True,'message':'资源已入库，未重复刮削或生成STRM'}
     if not resource['connector_id']:raise HTTPException(409,'本地文件请使用导入入口')
     if not resource['identity'].get('media_id'):raise HTTPException(409,'请先自动识别或手动指定资料')
-    identity=media.normalize_identity(resource['identity'])
+    from . import library_routes
+    identity=media.normalize_identity(library_routes.identity(resource,resource['identity']))
+    if identity!=resource['identity']:
+        with db.tx() as c:c.execute('UPDATE resources SET identity=%s WHERE id=%s',(Jsonb(identity),rid))
+        resource['identity']=identity
     other=equivalent(resource)
     if other:
         from .reconcile import fingerprint

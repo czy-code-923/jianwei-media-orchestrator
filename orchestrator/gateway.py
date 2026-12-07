@@ -44,7 +44,7 @@ def _reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
         account=c.execute('SELECT config,enabled,circuit_until FROM connectors WHERE id=%s FOR UPDATE',(connector,)).fetchone()
         # choose() may hold a snapshot taken just before an administrator starts
         # removing an account. Check the locked current row before leasing it.
-        if not account or not account['enabled'] or account['config'].get('deleting') or account['config'].get('deleted'):
+        if not account or not account['enabled'] or account['config'].get('deleting') or account['config'].get('deleted') or account['config'].get('playback_enabled') is False:
             return False
         if account['circuit_until'] and account['circuit_until'].timestamp()>time.time():return False
         if resource_id and not c.execute('SELECT 1 FROM resources WHERE id=%s AND connector_id=%s AND available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE',(resource_id,connector)).fetchone():return False
@@ -133,10 +133,13 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
     if connector_id is not None:rows=[r for r in rows if r['connector_id']==connector_id]
     if not media_source_id and any(r['labels'].get('primary_source') for r in rows):
         rows=[r for r in rows if r['labels'].get('primary_source')]
+    if enforce and method!='HEAD' and connector_id is None:
+        from . import dynamic_mirrors
+        dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer)
     candidates=[]
     with db.tx() as c:sticky=c.execute('SELECT connector_id FROM playback_leases WHERE item_id=%s AND viewer=%s AND expires_at>now()',(item_id,viewer)).fetchone()
     for row in rows:
-        if row['config'].get('playback_helper_for'):continue
+        if row['config'].get('playback_helper_for') or row['config'].get('playback_enabled') is False:continue
         policy=drive_capabilities.mode(row['config'])
         direct=policy in ('direct','auto') and row['config'].get('redirect_compatible',False) and not only_proxy(row['config']) and row['health'].get('direct_backoff_until',0)<=time.time()
         proxy=delivery and not redirect_only and policy in ('proxy','auto') and row['config'].get('stream_proxy_enabled',False)

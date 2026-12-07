@@ -17,11 +17,11 @@ from . import db,config,workflow
 from .adapters import OpenList,UpstreamError,Deferred
 from .security import digest,local_path,cloud_path,safe_name,endpoint,redacted_error
 
-DEFAULT={'auto_replicate':False,'hot_threshold':2,'max_replicas':3,'target_accounts':[],'daily_budget_gb':5000,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
+DEFAULT={'redirect_only':False,'dynamic_enabled':False,'pressure_ratio':.8,'auto_targets':True,'allow_server_copy':False,'retention_days':3,'min_free_gb':20,'mirror_budget_gb':2000,'auto_replicate':False,'hot_threshold':2,'max_replicas':3,'target_accounts':[],'daily_budget_gb':5000,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
 
 def policy():return DEFAULT|db.setting('gateway_policy',{})
 
-def enqueue(source_id,target_id,retention_days=0):
+def enqueue(source_id,target_id,retention_days=0,dynamic=False):
     cfg=policy()
     with db.tx() as c:
         c.execute('SELECT pg_advisory_xact_lock(67922111)')
@@ -31,16 +31,25 @@ def enqueue(source_id,target_id,retention_days=0):
         if not target or target['config'].get('provider_capabilities',{}).get('no_upload') or not target['config'].get('redirect_compatible'):
             raise HTTPException(409,'目标账号需可上传并通过 302 直链能力验证')
         if source['connector_id']==target_id:raise HTTPException(409,'源账号与目标账号相同，无需复制')
+        if target['config'].get('playback_enabled') is False or target['config'].get('receive_mirror') is False:raise HTTPException(409,'目标账号已关闭播放或接收副本')
+        source_account=c.execute('SELECT * FROM connectors WHERE id=%s',(source['connector_id'],)).fetchone()
+        from .dynamic_mirrors import native
+        method='cloud115' if source_account and native(source_account,target) and source.get('provider_hash') else 'server'
+        if dynamic and method=='server' and not cfg.get('allow_server_copy'):raise HTTPException(409,'来源暂不支持已验证的同类云端转存；服务器复制未启用')
+        context={'retention_days':retention_days,'dynamic':dynamic,'method':method}
         existing=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND connector_id=%s AND available AND verified_at IS NOT NULL',(source['emby_item_id'],source['emby_source_id'],target_id)).fetchone()
         if existing:return {'skipped':True,'resource_id':str(existing['id'])}
         old=c.execute('SELECT * FROM replica_tasks WHERE source_id=%s AND target_id=%s',(source_id,target_id)).fetchone()
         if old and old['state'] not in ('failed','expired'):return {'id':str(old['id']),'state':old['state']}
         budget=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.created_at>=date_trunc('day',now()) AND t.state<>'failed'").fetchone()['n']
         if budget+source['size']>float(cfg['daily_budget_gb'])*1024**3:raise HTTPException(409,'副本每日容量预算已满，请调整预算或次日再试')
+        used=c.execute("SELECT coalesce(sum(size),0) AS n FROM resources WHERE connector_id=%s AND retired_at IS NULL AND labels->>'owned_replica'='true'",(target_id,)).fetchone()['n']
+        pending=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.target_id=%s AND t.state NOT IN ('completed','failed','expired')",(target_id,)).fetchone()['n']
+        if used+pending+source['size']>int(cfg['mirror_budget_gb'])*1024**3:raise HTTPException(409,'目标盘的本地副本容量预算已满；等待到期回收或调整副本预算')
         task=uuid.uuid4()
         if old:
-            task=old['id'];c.execute("UPDATE replica_tasks SET state='queued',attempts=0,error='',context=%s,next_run=now() WHERE id=%s",(Jsonb({'retention_days':retention_days}),task))
-        else:c.execute('INSERT INTO replica_tasks(id,source_id,target_id,context) VALUES(%s,%s,%s,%s)',(task,source_id,target_id,Jsonb({'retention_days':retention_days})))
+            task=old['id'];c.execute("UPDATE replica_tasks SET state='queued',attempts=0,error='',context=%s,next_run=now(),created_at=now() WHERE id=%s",(Jsonb(context),task))
+        else:c.execute('INSERT INTO replica_tasks(id,source_id,target_id,context) VALUES(%s,%s,%s,%s)',(task,source_id,target_id,Jsonb(context)))
         db.audit('replica','已提交等价副本复制，保持 Emby 媒体与版本编号不变',task,{'size':source['size']},conn=c)
     return {'id':str(task),'state':'queued'}
 
@@ -116,6 +125,9 @@ def step(task):
     source_account=next((x for x in db.connectors('openlist') if x['id']==source['connector_id']),None)
     target_account=next((x for x in db.connectors('openlist') if x['id']==task['target_id']),None)
     if not source_account or not target_account:raise Deferred('副本账号暂未启用',retry_after=600)
+    if ctx.get('method')=='cloud115' and task['state'] in ('queued','cloud_copying'):
+        from . import cloud_mirrors
+        cloud_mirrors.step(task,source,source_account,target_account);return
     path=config.ROOT/'staging'/'replicas'/str(task['id'])/'payload.part'
     target=OpenList(target_account)
     folder=target_account['config']['root'].rstrip('/')+'/见微副本/'+str(task['id'])
@@ -147,6 +159,9 @@ def step(task):
     if task['state']=='verifying':
         info=target.stat(remote)
         if int(info.get('size',-1))!=source['size'] or info.get('is_dir'):raise UpstreamError('副本远端大小尚未通过校验')
+        from .reconcile import fingerprint
+        fid,sha=fingerprint(info)
+        if ctx.get('method')=='cloud115' and sha and sha.lower()!=source['provider_hash'].lower():raise UpstreamError('云端副本强散列不一致',permanent=True)
         link=target.link(remote,'JianweiReplica/1');endpoint(link)
         with httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
             with client.stream('GET',link,headers={'User-Agent':'JianweiReplica/1','Range':'bytes=0-0'}) as response:
@@ -158,13 +173,14 @@ def step(task):
             labels={k:v for k,v in source['labels'].items() if k not in ('owned_replica','replica_task','replica_of','replica_verified_at','retention_days')}|{'replica_of':str(source['id']),'strm_anchor':source['labels'].get('strm_anchor') or str(source['id'])}
             saved=c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,emby_item_id,emby_source_id,verified_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now()) ON CONFLICT(COALESCE(connector_id,\'00000000-0000-0000-0000-000000000000\'::uuid),path) DO UPDATE SET available=true,verified_at=now() RETURNING id',
                             (resource_id,source['asset_key'],target_account['id'],remote,source['size'],Jsonb(source['identity']),Jsonb(labels),source['emby_item_id'],source['emby_source_id'])).fetchone()
+            c.execute('UPDATE resources SET provider_hash=%s,provider_file_id=%s WHERE id=%s',(source['provider_hash'],ctx.get('remote_fid') or fid or '',saved['id']))
             ctx['resource_id']=str(saved['id']);ctx['verified']=True
             days=int(ctx.get('retention_days',0))
             # Replaying verification after a crash must not extend an already
             # committed retention deadline.
             prior=c.execute('SELECT expires_at,retired_at,labels FROM resources WHERE id=%s FOR UPDATE',(saved['id'],)).fetchone()
             first=bool(prior['retired_at']) or not prior['labels'].get('replica_verified_at')
-            c.execute("UPDATE resources SET available=true,retired_at=NULL,expires_at=CASE WHEN %s THEN CASE WHEN %s>0 THEN now()+%s*interval '1 day' ELSE NULL END ELSE expires_at END,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s",(first,days,days,Jsonb({'owned_replica':True,'replica_task':str(task['id']),'replica_of':str(source['id']),'retention_days':days,'replica_verified_at':prior['labels'].get('replica_verified_at') or int(time.time())}),saved['id']))
+            c.execute("UPDATE resources SET available=true,retired_at=NULL,expires_at=CASE WHEN %s THEN CASE WHEN %s>0 THEN now()+%s*interval '1 day' ELSE NULL END ELSE expires_at END,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s",(first,days,days,Jsonb({'owned_replica':True,'replica_task':str(task['id']),'replica_of':str(source['id']),'retention_days':days,'dynamic_mirror':bool(ctx.get('dynamic')),'replica_method':ctx.get('method','server'),'replica_verified_at':prior['labels'].get('replica_verified_at') or int(time.time())}),saved['id']))
             c.execute('DELETE FROM remote_delete_receipts WHERE resource_id=%s',(saved['id'],))
         update(task,'cleaning',ctx);return
     if task['state']=='cleaning':
@@ -195,6 +211,8 @@ def one():
         if isinstance(e,httpx.ReadTimeout):e=Deferred('来源读取暂慢，已保存断点；稍后继续并优先让出播放',retry_after=60)
         attempt=task['attempts']+(0 if isinstance(e,Deferred) else 1)
         delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))
+        failed=getattr(e,'permanent',False) or attempt>=8
+        if failed:db.audit('replica_error',redacted_error(e),task['id'])
         with db.tx() as c:c.execute("UPDATE replica_tasks SET state=CASE WHEN %s THEN 'failed' ELSE state END,attempts=%s,error=%s,next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(getattr(e,'permanent',False) or attempt>=8,attempt,redacted_error(e),delay,task['id']))
     finally:
         stop.set();thread.join(timeout=1)
@@ -214,12 +232,19 @@ def plan_hot():
         if len(existing)>=int(cfg['max_replicas']):continue
         for target in cfg['target_accounts']:
             if target in existing:continue
-            try:enqueue(source['id'],uuid.UUID(target))
+            try:enqueue(source['id'],uuid.UUID(target),int(cfg['retention_days']))
             except HTTPException as e:db.audit('replica_budget',str(e.detail),source['id'])
             break
 
 class Policy(BaseModel):
     redirect_only:bool=False
+    dynamic_enabled:bool=False
+    pressure_ratio:float=Field(default=.8,ge=.25,le=1)
+    auto_targets:bool=True
+    allow_server_copy:bool=False
+    retention_days:int=Field(default=3,ge=1,le=3650)
+    min_free_gb:int=Field(default=20,ge=0,le=100000)
+    mirror_budget_gb:int=Field(default=2000,ge=1,le=1000000)
     auto_replicate:bool=False
     hot_threshold:int=Field(default=2,ge=2,le=100)
     max_replicas:int=Field(default=3,ge=1,le=10)
@@ -234,7 +259,7 @@ class Copy(BaseModel):
 def install(app,admin):
     @app.get('/api/replicas',dependencies=[Depends(admin)])
     def tasks():
-        with db.tx() as c:return {'policy':policy(),'items':c.execute("SELECT t.id,t.state,t.error,t.attempts,t.updated_at,r.path,r.size,c.name AS target,t.context->>'retention_days' AS retention_days,copy.expires_at,copy.retired_at FROM replica_tasks t JOIN resources r ON r.id=t.source_id JOIN connectors c ON c.id=t.target_id LEFT JOIN resources copy ON copy.id::text=t.context->>'resource_id' ORDER BY t.updated_at DESC LIMIT 50").fetchall()}
+        with db.tx() as c:return {'policy':policy(),'items':c.execute("SELECT t.id,t.state,t.error,t.attempts,t.updated_at,r.path,r.size,c.name AS target,t.context->>'retention_days' AS retention_days,t.context->>'method' AS method,t.context->>'dynamic' AS dynamic,copy.expires_at,copy.retired_at FROM replica_tasks t JOIN resources r ON r.id=t.source_id JOIN connectors c ON c.id=t.target_id LEFT JOIN resources copy ON copy.id::text=t.context->>'resource_id' ORDER BY t.updated_at DESC LIMIT 50").fetchall()}
     @app.put('/api/gateway/policy',dependencies=[Depends(admin)])
     def save_policy(body:Policy):
         value=body.model_dump();value['target_accounts']=[str(x) for x in body.target_accounts]

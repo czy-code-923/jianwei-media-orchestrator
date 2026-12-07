@@ -47,6 +47,11 @@ def absent(cloud,path):
 def remove_exclusive_sidecars(mapping):
     """Remove only images named for this file; keep season/series artwork."""
     path=Path(mapping);removed=[]
+    with db.tx() as c:records=c.execute("SELECT labels->'subtitles' AS sidecars FROM resources WHERE labels->>'library_path'=%s",(mapping,)).fetchall()
+    for record in records:
+        for item in (record['sidecars'] or {}).values():
+            p=Path(item['local_path'])
+            if p.parent==path.parent and p.is_file():local_path(p,[config.ROOT/'library']).unlink();removed.append(p.name)
     for suffix in ('.jpg','.jpeg','.png','.webp','-thumb.jpg','-thumb.png','-landscape.jpg','-poster.jpg'):
         image=path.with_name(path.stem+suffix)
         if image.is_file():

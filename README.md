@@ -6,9 +6,9 @@
 
 求片追新与多网盘调度工作空间。独立管理界面与播放解析服务，通过限定权限的 API 与 [见微用户后台](https://github.com/czy-code-923/emby-cloud-runtime) 同步，不共享业务数据库。
 
-## 当前版本 v0.14.14
+## 当前版本 v0.15.0
 
-本轮完善大文件解析等待、重复文件归并、可控高峰避让及人物图片预算，详见[操作说明](docs/播放加速与保种源策略.md)。受控回源与严格302保持；既有网盘授权与账号设置保留。
+新增[邮箱恢复、专属文件夹入库、外挂字幕与动态副本](docs/邮箱恢复专属入库与动态副本.md)：独立恢复邮箱、指定目录只入专属库、稳定折叠与多选、SSD字幕、账号启停以及按整盘压力触发的115原生秒传分流。副本期限与原Emby身份保持，其他驱动明确降级；受控回源与严格302保持，既有网盘授权与账号设置保留。
 
 [当前双后台操作手册](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/当前部署与操作手册.md) · [网盘与PT配置](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/网盘与PT配置手册.md) · [主机运维](https://github.com/czy-code-923/emby-cloud-plan/blob/main/docs/生产安全与运维手册.md)
 

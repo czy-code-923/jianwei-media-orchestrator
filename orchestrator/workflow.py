@@ -358,6 +358,8 @@ def step(job):
             raise UpstreamError('资源覆盖不完整，未标记完成',permanent=True)
         transition(job,'importing',80,ctx)
     elif job['state']=='importing':
+        from . import library_routes
+        identity.update(library_routes.apply_job(job))
         meta=media.metadata(identity,job['title'])
         from . import libraries
         libraries.refresh_for_import(emby)

@@ -380,6 +380,8 @@ def organize(job, files, meta):
     merged={f.get('id') or f['name']:f for f in previous}
     merged.update({f['id']:{'id':f['id'],'name':f['name'],'size':int(f['size']),'labels':quality(f['name'])} for f in files})
     atomic_write(manifest,json.dumps({'identity':{k:v for k,v in identity.items() if k!='episode'},'files':list(merged.values())},ensure_ascii=False,indent=2).encode())
+    from . import subtitles
+    for entry in files:subtitles.enqueue(uuid.UUID(entry['id']))
     return paths
 
 def cleanup(job, source, remote, resource_id, adapter):

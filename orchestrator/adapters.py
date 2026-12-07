@@ -178,7 +178,7 @@ def _account_slot(row, scope='api'):
     except UpstreamError as e:
         with db.tx() as c:
             c.execute("UPDATE connectors SET failures=failures+1, circuit_until=CASE WHEN %s THEN now()+interval '365 days' WHEN failures>=2 OR %s=429 THEN now()+%s*interval '1 second' ELSE circuit_until END,health=health||%s WHERE id=%s",
-                      (e.permanent, e.status, min(86400, max(60, e.retry_after)), Jsonb({'status': e.status, 'message': e.safe_message}), row['id']))
+                      (e.permanent and e.status in (401,403), e.status, min(86400, max(60, e.retry_after)), Jsonb({'status': e.status, 'message': e.safe_message}), row['id']))
         db.audit('upstream', e.safe_message, row['id'], {'status': e.status})
         raise
     else:
@@ -543,6 +543,10 @@ class Emby(Adapter):
                                               'Fields':'ProviderIds,Path,MediaSources','Limit':20}).json()
         found=[]
         for x in data.get('Items',[]):
+            if identity.get('library_id'):
+                from . import library_routes
+                target=library_routes.target(identity)
+                if not any(x.get('Path','').startswith(p.rstrip('/')+'/') for p in target['paths']):continue
             ids={k.lower():str(v) for k,v in x.get('ProviderIds',{}).items()}
             if ids.get(provider.lower()) != str(identity['media_id']):
                 continue

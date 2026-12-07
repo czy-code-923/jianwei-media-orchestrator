@@ -35,6 +35,8 @@ def tracked(kind):
 def maintain():
     with db.tx() as c:
         c.execute('DELETE FROM sessions WHERE expires_at<now()')
+        c.execute('DELETE FROM recovery_codes WHERE expires_at<now()')
+        c.execute('DELETE FROM mirror_demands WHERE expires_at<now()')
         c.execute("DELETE FROM rate_limits WHERE reset_at<now()-interval '1 day'")
         c.execute('DELETE FROM link_cache WHERE expires_at<now()')
         c.execute('DELETE FROM playback_demands WHERE expires_at<now()')

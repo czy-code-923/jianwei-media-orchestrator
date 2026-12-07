@@ -9,7 +9,8 @@ def before_import(job):
         r=c.execute('SELECT * FROM resources WHERE id=%s AND available AND retired_at IS NULL',(files[0]['id'],)).fetchone()
         if not r or not r['provider_hash'] or r['emby_item_id'] and r['verified_at']:return False
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,57))',(r['asset_key']+':'+r['provider_hash']+':'+str(r['size']),))
-        twins=c.execute("SELECT id,emby_item_id,verified_at FROM resources WHERE id<>%s AND asset_key=%s AND provider_hash=%s AND size=%s AND available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now())",(r['id'],r['asset_key'],r['provider_hash'],r['size'])).fetchall()
+        twins=c.execute("SELECT id,emby_item_id,verified_at,identity FROM resources WHERE id<>%s AND asset_key=%s AND provider_hash=%s AND size=%s AND available AND retired_at IS NULL AND (expires_at IS NULL OR expires_at>now())",(r['id'],r['asset_key'],r['provider_hash'],r['size'])).fetchall()
+        twins=[t for t in twins if t['identity'].get('library_id')==r['identity'].get('library_id')]
         from . import recognition
         canonical=recognition.equivalent(r)
         if not canonical and any(t['emby_item_id'] for t in twins):raise Deferred('等价文件已有待核实的入库映射，未新建重复STRM；请先处理原任务',retry_after=300)

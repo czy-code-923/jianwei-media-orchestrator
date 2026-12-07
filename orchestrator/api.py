@@ -233,8 +233,7 @@ def test_connector(cid:uuid.UUID):
         if row:row=c.execute('UPDATE connectors SET circuit_until=NULL,failures=0,next_allowed=now() WHERE id=%s RETURNING *',(cid,)).fetchone()
     if not row:
         raise HTTPException(404,'连接不存在')
-    if not row['enabled'] and not row['config'].get('playback_helper_for'):
-        with db.tx() as c:row=c.execute('UPDATE connectors SET enabled=true WHERE id=%s RETURNING *',(cid,)).fetchone()
+    # A connectivity test must never override the administrator's disabled state.
     try:
         result=adapter(row).test()
         with db.tx() as c:
@@ -580,3 +579,15 @@ from . import storage_inspection
 storage_inspection.install(app,admin)
 from . import share_intake
 share_intake.install(app,admin)
+
+from . import recovery
+recovery.install(app,admin)
+
+from . import library_routes
+library_routes.install(app,admin)
+
+from . import account_pool
+account_pool.install(app,admin)
+
+from . import subtitles
+subtitles.install(app,admin)

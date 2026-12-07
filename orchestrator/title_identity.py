@@ -94,7 +94,8 @@ def compatible(value,meta,identity):
 
 def sample(path):
     from pathlib import PurePosixPath
-    return bool(re.fullmatch(r'(?i)(?:sample|trailer|preview|样片|预告片)(?:[ ._-]*\d+)?',PurePosixPath(path).stem))
+    p=PurePosixPath(path)
+    return bool(re.fullmatch(r'(?i)(?:sample|trailer|preview|样片|预告片)(?:[ ._-]*\d+)?',p.stem) or p.parent.name.casefold() in ('sample','samples','trailers','样片','预告片') or re.search(r'(?i)(?:^|[ ._-])sample$',p.stem))
 
 
 def notice(resource,reason):

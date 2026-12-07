@@ -105,6 +105,9 @@ def detach_removed_paths(previous,live):
 
 def binding(identity,meta=None):
     from .adapters import Deferred
+    from . import library_routes
+    dedicated=library_routes.target(identity)
+    if dedicated:return dedicated
     key=classify(identity,meta);catalog=db.setting('library_catalog_live',None)
     if catalog is None:return None  # Legacy/bootstrap installation, before first catalog sync.
     explicit=db.setting('library_bindings',{}).get(key)
@@ -239,6 +242,10 @@ def cloud_directory(account,identity,meta,title):
     from .security import safe_name
     key=classify(identity,meta);target=binding(identity,meta);name=target['name'] if target else next(n for k,n,t in CATALOG if k==key)
     prefix=account['config']['root'].rstrip('/')+'/见微媒体库/'+safe_name(name)+'/'
+    if identity.get('library_route_id'):
+        from . import library_routes
+        route=next((x for x in library_routes.rules() if x['id']==identity['library_route_id'] and x['account_id']==str(account['id']) and x.get('enabled',True)),None)
+        if route:prefix=route['path'].rstrip('/')+'/'
     if identity.get('media_type')=='tv' and account.get('id'):
         import posixpath,re
         from collections import Counter

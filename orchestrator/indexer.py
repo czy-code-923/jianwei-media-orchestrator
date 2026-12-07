@@ -60,12 +60,16 @@ def one():
             if not name or '/' in name or '\\' in name or name in ('.','..'):
                 continue
             path=posixpath.join(cursor['path'],name)
+            if '/见微副本/' in path or path.endswith('/见微副本'):continue
             if entry.get('is_dir'):
                 count=c.execute('SELECT count(*) AS n FROM index_cursors WHERE connector_id=%s',(row['id'],)).fetchone()['n']
                 if count<int(db.system()['index_max_dirs']):
                     c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],path))
             elif Path(name).suffix.lower() in media.VIDEO:
                 reconcile.observed(c,row,path,entry)
+            else:
+                from . import subtitles
+                subtitles.observe(c,row,path,entry)
         total=int(data.get('total',len(content)))
         more=cursor['page']*100<total and bool(content)
         if not more:reconcile.missing(c,row['id'],cursor['path'],started)
@@ -169,6 +173,9 @@ def main():
             background('feed-scan',lambda flag=manual_only: feeds.one(manual_only=flag))
             background('feed-transfer',lambda flag=manual_only: feeds.transfer_one(manual_only=flag))
             if not paused:
+                from . import dynamic_mirrors,cloud_mirrors
+                background('dynamic-mirror-demand',dynamic_mirrors.one)
+                background('cloud-mirror-cleanup',cloud_mirrors.cleanup_one)
                 background('replica',replicas.one)
                 background('replica-expiry',replicas.expire_one)
                 from . import libraries
@@ -179,6 +186,8 @@ def main():
             background('download-source-cleanup',seed_sources.one)
             from . import mappings
             background('mapping-check',mappings.one)
+            from . import subtitles
+            background('subtitle-sidecars',subtitles.one)
             # Passive local evidence reconciliation is safe during a download
             # hold, global pause or peak window. It never dispatches transfers.
             from . import request_inventory

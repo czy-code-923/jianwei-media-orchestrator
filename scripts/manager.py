@@ -67,7 +67,7 @@ def backup():
             if library.is_symlink() or not (inside_root or shared_library):raise ValueError('Library backup path is outside approved media roots')
             for p in sorted(library.rglob('*')) if library.exists() else []:
                 if p.is_symlink():raise ValueError('Library backup rejects symlinks')
-                if p.is_file() and p.suffix.lower() in ('.strm','.nfo','.jpg','.jpeg','.png','.json'):
+                if p.is_file() and p.suffix.lower() in ('.strm','.nfo','.jpg','.jpeg','.png','.json','.srt','.ass','.ssa','.vtt','.sub','.idx'):
                     a.add(p,arcname='library/'+str(p.relative_to(library)),recursive=False)
             quarantine=ROOT/'runtime/data/quarantine/mappings'
             if quarantine.is_symlink():raise ValueError('Mapping quarantine rejects symlinks')

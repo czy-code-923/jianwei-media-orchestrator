@@ -15,16 +15,23 @@ def supports(kind,source):
 def exact(values,parsed,source):
     from . import title_identity
     matches=[]
+    exact_count=sum(title_identity.matches_names(parsed['title'],[v.get(k,'') for k in ('title','name','original_title','original_name')],parsed.get('year')) for v in values)
     for value in values:
         date=str(value.get('first_air_date') or value.get('release_date') or '')
-        if parsed.get('year') and not date.startswith(str(parsed['year'])):continue
+        season_year_check=bool(parsed.get('year') and not date.startswith(str(parsed['year'])) and parsed['media_type']=='tv' and parsed.get('season'))
+        if parsed.get('year') and not date.startswith(str(parsed['year'])) and not season_year_check:continue
         names=[value.get(k,'') for k in ('title','name','original_title','original_name')]
         hit=title_identity.matches_names(parsed['title'],names,parsed.get('year'))
-        if not hit and source in ('tmdb','tvdb') and len(values)<=3:
+        metadata=None
+        if source in ('tmdb','tvdb') and (not hit and len(values)<=3 or hit and season_year_check and exact_count<=3):
             metadata=media.metadata({'source':source,'media_id':int(value['id']),'media_type':parsed['media_type'],**({'season':parsed['season']} if parsed.get('season') is not None else {})},parsed['title'])
             hit=title_identity.compatible(parsed['title'],metadata,{'source':source,'media_id':int(value['id']),'media_type':parsed['media_type']})
         date=str(value.get('first_air_date') or value.get('release_date') or '')
-        if hit and (not parsed.get('year') or date.startswith(str(parsed['year']))):matches.append(value)
+        valid_year=not parsed.get('year') or date.startswith(str(parsed['year']))
+        if season_year_check and metadata:
+            season=metadata.get('_season') or next((x for x in metadata.get('_seasons',[]) if int(x.get('season_number',0))==int(parsed['season'])),{})
+            valid_year=valid_year or str(season.get('air_date','')).startswith(str(parsed['year']))
+        if hit and valid_year:matches.append(value)
     return matches
 
 def match(parsed,source=''):

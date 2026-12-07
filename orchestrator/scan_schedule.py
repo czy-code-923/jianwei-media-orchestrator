@@ -21,6 +21,7 @@ def claim():
         gates=c.execute("SELECT value FROM settings WHERE key='scan_account_budget'").fetchone()
         gates=dict(gates['value']) if gates else {}
         for cursor in candidates:
+            if '/见微副本/' in cursor['path'] or cursor['path'].endswith('/见微副本'):continue
             key=str(cursor['connector_id']);gate=gates.get(key,{})
             if now-int(gate.get('window',0))>=3600:gate={'window':now,'pages':0,'next':0}
             if gate.get('next',0)>now or gate['pages']>=cfg['scan_pages_per_hour']:continue

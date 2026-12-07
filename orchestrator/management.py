@@ -78,6 +78,7 @@ class Attach(BaseModel):
     identity:dict=Field(default_factory=dict)
 
 class GatewaySettings(BaseModel):
+    mirror_trigger:int=Field(default=0,ge=0,le=100)
     background_reserved_slots:int=Field(default=1,ge=0,le=100)
     playback_limit:int|None=Field(default=None,ge=1,le=100)
     background_limit:int|None=Field(default=None,ge=1,le=100)
@@ -218,9 +219,14 @@ def install(app,admin):
                 with db.tx() as c:c.execute('UPDATE administrators SET password_hash=%s WHERE username=%s',(password_hash(body.new_password),name))
         else:
             if body.username!=name and admin_accounts.credential(body.username):raise HTTPException(409,'该管理员用户名已存在')
+            if body.username!=name:
+                previous_email=db.setting('recovery_email:'+name,'')
+                if previous_email:db.save_setting('recovery_email:'+body.username,previous_email)
             db.save_setting('admin_username',body.username)
             if body.new_password:db.save_setting('admin_hash',password_hash(body.new_password))
-        with db.tx() as c:c.execute('DELETE FROM sessions')
+        with db.tx() as c:
+            c.execute('DELETE FROM sessions')
+            c.execute('DELETE FROM recovery_codes WHERE username=ANY(%s)',([name,body.username],))
         db.audit('security','管理账号已更新，已有管理会话已撤销')
         return {'ok':True}
 
@@ -413,7 +419,7 @@ def install(app,admin):
             from . import cloud
             try:proxy_result=cloud.sync_stream_proxy(cid,body.stream_proxy_enabled)
             except Exception:raise HTTPException(409,'未能同步挂载的原生代理能力，账号开关未保存；请检查授权和挂载') from None
-        cfg={'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'background_reserved_slots':body.background_reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
+        cfg={'mirror_trigger':body.mirror_trigger,'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'background_reserved_slots':body.background_reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
         cfg|={'playback_limit':body.playback_limit or min(total,int(current['config'].get('playback_limit',total))),'background_limit':body.background_limit or min(total,int(current['config'].get('background_limit',1)))}
         for key in ('interval_seconds','concurrency'):
             if getattr(body,key) is not None:cfg[key]=getattr(body,key)

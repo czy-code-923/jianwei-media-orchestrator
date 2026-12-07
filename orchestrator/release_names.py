@@ -51,6 +51,7 @@ def scope(text):
 def titles(text):
     """Keep bracketed Chinese names; remove technical/group wrappers, not keywords."""
     text=normalize(text)
+    text=re.sub(r'(?i)[\[【](?:1080[pi]|2160[pi]|720[pi]|[48]K)(?:重编码|重編碼|重压|重壓|中字|字幕|简繁|簡繁|内封|內封|內嵌|内嵌)+[\]】]','',text)
     text=re.sub(r'(?i)[\[{](?:tmdb|tvdb)(?:id)?[=:-]\d+[\]}]','',text)
     # Only a trailing extension is removed; release dots remain word separators.
     text=re.sub(r'(?i)\.(?:mkv|mp4|m4v|avi|ts|m2ts|mov|torrent)$','',text)
@@ -62,6 +63,8 @@ def titles(text):
     years=[m for m in re.finditer(r'(?<!\d)(?:19|20)\d{2}(?!\d)',text) if m.start()>0 and int(m[0])<=date.today().year+1]
     if years:text=text[:years[-1].start()]
     text=re.split(r'\[(?:\d{1,3})(?:v\d)?\]|\s-\s\d{1,3}(?:v\d)?(?:$|\s)',text)[0]
+    text=text.strip(' ._-')
+    text=re.sub(r'(?i)[ ._-]+(?:the[ ._-]+)?complete[ ._-]+(?:series|collection|seasons?)$|[ ._-]+(?:全集|全系列)$','',text)
     chunks=re.split(r'\s*[/|]\s*|[\[\]【】]',text)
     result=[]
     for chunk in chunks:

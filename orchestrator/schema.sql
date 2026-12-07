@@ -170,3 +170,10 @@ CREATE INDEX IF NOT EXISTS resource_repairs_due ON resource_repairs(next_run) WH
 CREATE TABLE IF NOT EXISTS account_task_waiters(
  id uuid PRIMARY KEY,connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,expires_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS account_task_waiters_live ON account_task_waiters(connector_id,expires_at);
+
+CREATE TABLE IF NOT EXISTS recovery_codes(key text PRIMARY KEY,username text NOT NULL,purpose text NOT NULL,code_hash text NOT NULL,address_hash text NOT NULL,attempts integer NOT NULL DEFAULT 0,expires_at timestamptz NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS subtitle_files(connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,path text NOT NULL,size bigint NOT NULL,fingerprint text NOT NULL,seen_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(connector_id,path));
+CREATE TABLE IF NOT EXISTS subtitle_jobs(resource_id uuid PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,state text NOT NULL DEFAULT 'queued',error text NOT NULL DEFAULT '',attempts integer NOT NULL DEFAULT 0,next_run timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS mirror_demands(source_id uuid PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,reason text NOT NULL,expires_at timestamptz NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+
+ALTER TABLE mirror_demands ADD COLUMN IF NOT EXISTS next_run timestamptz NOT NULL DEFAULT now();

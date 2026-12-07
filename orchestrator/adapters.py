@@ -131,7 +131,7 @@ def _account_slot(row, scope='api',waiter=None):
     link_deadline=time.monotonic()+min(12,remaining() or 12) if scope=='link' else None
     for trial in range(256 if scope=='link' else 4):
         if link_deadline is not None and time.monotonic()>=link_deadline:
-            raise Deferred('账号直链签发队列暂忙，请稍后重试',retry_after=2)
+            raise Deferred('账号并发已满，直链签发队列暂忙，请稍后重试',retry_after=2)
         wait=0
         with db.tx() as c:
             live = c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE', (row['id'],)).fetchone()
@@ -144,6 +144,8 @@ def _account_slot(row, scope='api',waiter=None):
                 raise Deferred('前台播放正在申请槽位，后台请求稍后继续',retry_after=10)
             if scope!='link' and c.execute('SELECT 1 FROM account_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
                 raise Deferred('播放直链正在排队，后台扫描与传输稍后继续',retry_after=10)
+            if scope!='link' and c.execute("SELECT 1 FROM account_leases WHERE connector_id=%s AND scope='link' AND expires_at>now() LIMIT 1",(row['id'],)).fetchone():
+                raise Deferred('播放直链正在签发，后台扫描与传输稍后继续',retry_after=10)
             if scope!='link' and not manual.get() and c.execute('SELECT 1 FROM account_task_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
                 raise Deferred('手动订阅或路径核对优先，自动化任务稍后继续',retry_after=10)
             wait=max(0,float(flags['delay']))

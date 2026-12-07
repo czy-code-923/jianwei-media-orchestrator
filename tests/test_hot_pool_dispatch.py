@@ -204,3 +204,40 @@ def test_same_growing_share_can_target_different_episodes_without_whole_pack():
     assert first['id']!=second['id']
     assert share_intake.submit(share_intake.Intake(url=url,account_id=a['id'],identity=one))['skipped']
     with db.tx() as c:assert all(r['config']['collection_only'] for r in c.execute('SELECT config FROM feeds').fetchall())
+
+
+def test_automatic_subscription_handoff_scans_and_transfers_once_without_manual_override(monkeypatch):
+    from test_sources_and_retention import source
+    from types import SimpleNamespace
+    a=account();source('emby');site=source('dianying',target_account=str(a['id']))
+    identity={'source':'tmdb','media_id':223911,'media_type':'tv','season':1,'episode':170}
+    meta={'_title':'仙逆','_season':{'season_number':1,'episodes':[{'episode_number':170}]}}
+    candidate={'source':site,'id':'release','title':'仙逆 1-170集 2160p','kind':'cloud_share','size':191040145326,'seeders':1}
+    monkeypatch.setattr(media,'metadata',lambda *a,**k:meta)
+    monkeypatch.setattr(sources,'collect',lambda *a,**kw:[candidate])
+    monkeypatch.setattr(workflow,'adapter',lambda row:SimpleNamespace(find=lambda *a:[],acquire=lambda *a:'https://115cdn.com/s/test?password=test'))
+    job=workflow.create_job('仙逆',identity,{'execution_mode':'auto','primary_account':str(a['id'])})
+    workflow.step(workflow.claim('auto'))
+    with db.tx() as c:f=c.execute('SELECT * FROM feeds').fetchone()
+    assert f['config']['automatic_intake'] and not f['enabled'] and not f['manual_requested']
+    assert f['config']['identity']['episode_start']==170 and f['config']['identity']['episode_end']==170
+    assert not feeds.one(manual_only=True)
+    with db.tx() as c:c.execute('UPDATE jobs SET cancel_requested=true WHERE id=%s',(job['id'],))
+    assert not feeds.one()
+    with db.tx() as c:c.execute('UPDATE jobs SET cancel_requested=false WHERE id=%s',(job['id'],))
+    def scan(feed):
+        feeds.record_entry(feed,{'title':'170 4K.mkv','size':123},{'fid':'170','source_name':'170 4K.mkv'},identity)
+        return 600
+    monkeypatch.setattr(feeds,'scan',scan)
+    assert feeds.one() and not feeds.one()
+    assert not feeds.transfer_one(manual_only=True)
+    with db.tx() as c:c.execute('UPDATE jobs SET cancel_requested=true WHERE id=%s',(job['id'],))
+    assert not feeds.transfer_one()
+    with db.tx() as c:c.execute('UPDATE jobs SET cancel_requested=false WHERE id=%s',(job['id'],))
+    calls=[]
+    def transfer(e):
+        calls.append(e)
+        with db.tx() as c:c.execute("UPDATE feed_entries SET state='transferred' WHERE id=%s",(e['id'],))
+    monkeypatch.setattr(feeds,'transfer_entry',transfer)
+    assert feeds.transfer_one() and len(calls)==1 and not calls[0]['manual_run']
+    assert not feeds.transfer_one()

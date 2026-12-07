@@ -393,7 +393,7 @@ def transfer_entry(entry):
 
 def transfer_one(manual_only=False):
     with db.tx() as c:
-        entry=c.execute("SELECT e.*,f.config,f.secret AS feed_secret,f.name AS feed_name,f.provider,f.kind FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE (e.manual_run OR (NOT %s AND f.enabled AND f.config->>'auto_transfer'='true')) AND e.state IN ('pending','transferring') AND e.next_run<=now() AND (e.lease_until IS NULL OR e.lease_until<now()) ORDER BY e.next_run FOR UPDATE OF e SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
+        entry=c.execute("SELECT e.*,f.config,f.secret AS feed_secret,f.name AS feed_name,f.provider,f.kind FROM feed_entries e JOIN feeds f ON f.id=e.feed_id WHERE f.config->>'deleted' IS DISTINCT FROM 'true' AND (f.config->>'automatic_intake' IS DISTINCT FROM 'true' OR EXISTS(SELECT 1 FROM jobs j WHERE j.id::text=f.config->>'intake_job_id' AND NOT j.cancel_requested AND j.state NOT IN ('failed','cancelled','blocked','completed'))) AND (e.manual_run OR (NOT %s AND (f.enabled OR f.config->>'automatic_intake'='true') AND f.config->>'auto_transfer'='true')) AND e.state IN ('pending','transferring') AND e.next_run<=now() AND (e.lease_until IS NULL OR e.lease_until<now()) ORDER BY e.next_run FOR UPDATE OF e SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not entry:return False
         used=c.execute("SELECT coalesce(sum(size),0) AS n FROM feed_entries WHERE feed_id=%s AND transferred_at>=date_trunc('day',now())",(entry['feed_id'],)).fetchone()['n']
         if used+entry['size']>float(entry['config'].get('daily_budget_gb',10000))*1024**3:
@@ -407,7 +407,7 @@ def transfer_one(manual_only=False):
     thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
     try:
         from .task_priority import operation
-        with operation(entry['manual_run'] or entry['config'].get('share_intake',False)):
+        with operation(entry['manual_run'] or (entry['config'].get('share_intake',False) and not entry['config'].get('automatic_intake'))):
             transfer_entry(entry)
         with db.tx() as c:c.execute("UPDATE feed_entries SET lease_until=NULL,next_run=now()+%s*interval '1 second' WHERE id=%s",(15 if entry['config'].get('share_intake') else 60,entry['id']))
     except Deferred as e:
@@ -423,16 +423,18 @@ def transfer_one(manual_only=False):
 
 def one(manual_only=False):
     with db.tx() as c:
-        feed=c.execute("SELECT * FROM feeds WHERE config->>'deleted' IS DISTINCT FROM 'true' AND (manual_requested OR (enabled AND NOT %s)) AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
+        feed=c.execute("SELECT * FROM feeds WHERE config->>'deleted' IS DISTINCT FROM 'true' AND (config->>'automatic_intake' IS DISTINCT FROM 'true' OR EXISTS(SELECT 1 FROM jobs j WHERE j.id::text=feeds.config->>'intake_job_id' AND NOT j.cancel_requested AND j.state NOT IN ('failed','cancelled','blocked','completed'))) AND (manual_requested OR ((enabled OR (config->>'automatic_intake'='true' AND config->>'intake_scan_complete' IS DISTINCT FROM 'true')) AND NOT %s)) AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not feed:return False
         c.execute("UPDATE feeds SET lease_until=now()+interval '5 minutes',manual_requested=false WHERE id=%s",(feed['id'],))
     try:
         from .task_priority import operation
-        with operation(feed['manual_requested'] or feed['config'].get('share_intake',False)):
+        with operation(feed['manual_requested'] or (feed['config'].get('share_intake',False) and not feed['config'].get('automatic_intake'))):
             delay=scan(feed)
         with db.tx() as c:
             updated=c.execute('SELECT config FROM feeds WHERE id=%s',(feed['id'],)).fetchone()
             more=bool(updated['config'].get('scan_queue')) and feed['manual_requested']
+            if feed['config'].get('automatic_intake') and not updated['config'].get('scan_queue'):
+                c.execute("UPDATE feeds SET config=config||'{\"intake_scan_complete\":true}'::jsonb WHERE id=%s",(feed['id'],))
             c.execute("UPDATE feeds SET next_run=now()+%s*interval '1 second',manual_requested=%s,lease_until=NULL,failures=0,last_error='',last_success=now() WHERE id=%s",(delay,more,feed['id']))
     except Deferred as e:
         with db.tx() as c:c.execute("UPDATE feeds SET lease_until=NULL,manual_requested=%s,next_run=now()+%s*interval '1 second',last_error=%s WHERE id=%s",(feed['manual_requested'],max(10,e.retry_after),e.safe_message,feed['id']))

@@ -331,6 +331,10 @@ def install(app,admin):
             if linked and not any(x['status'] in ('accepted','downloading') for x in linked):raise HTTPException(409,'用户管理系统已结束或撤回此求片，不能继续执行')
             state=job['context'].get('_resume_state','searching') if job['state']=='blocked' else job['state']
             c.execute('UPDATE jobs SET state=%s,next_run=now(),attempt=0,last_error=%s,context=context||%s WHERE id=%s',(state,'',Jsonb({'manual_run':True,'dispatch_hold':False,'execution_confirmed':True}),jid))
+            if job['context'].get('dian_feed_id'):
+                fid=uuid.UUID(job['context']['dian_feed_id'])
+                c.execute("UPDATE feeds SET manual_requested=(config->>'intake_scan_complete' IS DISTINCT FROM 'true'),next_run=now() WHERE id=%s AND config->>'deleted' IS DISTINCT FROM 'true'",(fid,))
+                c.execute("UPDATE feed_entries SET manual_run=true,next_run=now() WHERE feed_id=%s AND state IN ('pending','transferring')",(fid,))
         db.audit('manual_execute','已提交立即执行，仍遵守账号限速和容量限制',jid)
         return {'ok':True}
 

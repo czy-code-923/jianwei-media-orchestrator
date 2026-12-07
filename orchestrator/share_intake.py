@@ -78,6 +78,12 @@ def submit(body):
          'daily_budget_gb':10000,'quality':policy.get('quality','2160p'),
          'source_account':str(body.source_account) if body.source_account else '',
          'source_path':body.source_path,'allow_server_copy':body.allow_server_copy}
+    # Job identities normalize a single episode by dropping range fields.
+    # A share scanner instead needs an explicit range to reject other files.
+    if cfg['identity'].get('media_type')=='tv' and cfg['identity'].get('episode'):
+        episode=int(cfg['identity'].pop('episode'))
+        cfg['identity'].update(episode_start=episode,episode_end=episode)
+        cfg['collection_only']=True
     scope=''
     if cfg['collection_only']:
         scope='\0'+json.dumps(cfg['identity'],sort_keys=True,separators=(',',':'))

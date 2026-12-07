@@ -191,8 +191,11 @@ def step(job):
             return
         titles=[job['title'],meta.get('original_title',''),meta.get('original_name',''),meta.get('_title',''),*meta.get('_aliases',[])]
         if ctx.get('dian_feed_id'):
-            with db.tx() as c:failed=c.execute("SELECT error FROM feed_entries WHERE feed_id=%s AND state='review' LIMIT 1",(uuid.UUID(ctx['dian_feed_id']),)).fetchone()
+            with db.tx() as c:
+                failed=c.execute("SELECT error FROM feed_entries WHERE feed_id=%s AND state='review' LIMIT 1",(uuid.UUID(ctx['dian_feed_id']),)).fetchone()
+                missing=c.execute("SELECT 1 FROM feeds f WHERE f.id=%s AND f.config->>'intake_scan_complete'='true' AND NOT EXISTS(SELECT 1 FROM feed_entries e WHERE e.feed_id=f.id) LIMIT 1",(uuid.UUID(ctx['dian_feed_id']),)).fetchone()
             if failed:raise UpstreamError('癫影分享转存需要处理，请到网盘分享记录查看错误；未重复解锁',permanent=True)
+            if missing:raise UpstreamError('分享已读取，但没有可确认的目标季集；未转存其他集，请核对来源或在处理问题中更换资源',permanent=True)
             transition(job,'searching',10,ctx,30);return
         from . import sources
         if ctx.get('source_retry_at') and time.time()>=ctx['source_retry_at']:
@@ -231,7 +234,10 @@ def step(job):
             feed_id=result.get('id') or result.get('feed_id')
             if not feed_id:raise UpstreamError('分享队列没有返回任务凭证；未重复解锁',permanent=True)
             with db.tx() as c:
-                c.execute('UPDATE feeds SET manual_requested=%s,config=config||%s WHERE id=%s',(bool(ctx.get('manual_run')),Jsonb({k:v for k,v in job['policy'].items() if k in ('primary_account','secondary_accounts','quality','max_size_gb')}),uuid.UUID(feed_id)))
+                options={k:v for k,v in job['policy'].items() if k in ('primary_account','secondary_accounts','quality','max_size_gb')}
+                options['automatic_intake']=not bool(ctx.get('manual_run'))
+                options['intake_job_id']=str(job['id'])
+                c.execute('UPDATE feeds SET manual_requested=%s,config=config||%s WHERE id=%s',(bool(ctx.get('manual_run')),Jsonb(options),uuid.UUID(feed_id)))
             ctx['dian_feed_id']=str(feed_id);transition(job,'searching',10,ctx,30);return
         if job['policy']['mode']=='cloud_direct':
             raise UpstreamError('直存网盘需驱动提供官方转存/离线下载能力；当前候选为种子，未降级到本地下载',permanent=True)

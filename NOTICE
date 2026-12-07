@@ -30,3 +30,7 @@ No tracker scraping implementations are copied into this catalog.
 https://github.com/ChenyangGao/p115client/tree/main/modules/p115cipher
 Distributed under the upstream package license; source declares GPLv3.
 Only bounded upload-init and ownership range proofs are used; no full video upload fallback.
+
+Chromium seccomp profile: Microsoft Playwright v1.64.1, Apache-2.0.
+Source: https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json
+License: LICENSES/Playwright-Apache-2.0.txt

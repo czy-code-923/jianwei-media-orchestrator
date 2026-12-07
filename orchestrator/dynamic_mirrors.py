@@ -17,16 +17,17 @@ def request(rows,viewer):
     with db.tx() as c:
         own=c.execute('SELECT 1 FROM playback_leases WHERE viewer=%s AND connector_id=ANY(%s) AND expires_at>now()',(viewer,ids)).fetchone()
         if own:return False
+        warming=bool(cfg.get('warm_on_play') and len(ids)==1)
         for r in rows:
             if r['config'].get('playback_enabled') is False:continue
             total,limit,_=play_capacity.limits(r['config']);used=play_capacity.usage(c,r['connector_id'])
             # A ready low-load equivalent replica is always preferred to copying.
             trigger=max(1,min(limit,int(r['config'].get('mirror_trigger') or math.ceil(limit*float(cfg.get('pressure_ratio',.8))))))
-            if used['playing']<trigger:return False
+            if used['playing']<trigger and not warming:return False
             if chosen is None or used['playing']/limit>chosen[0]:chosen=(used['playing']/limit,r)
         if not chosen:return False
         source=chosen[1]
-        c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,'account_pressure',now()+interval '10 minutes') ON CONFLICT(source_id) DO UPDATE SET expires_at=excluded.expires_at",(source['id'],))
+        c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,%s,now()+interval '10 minutes') ON CONFLICT(source_id) DO UPDATE SET expires_at=excluded.expires_at",(source['id'],'start_warmup' if warming else 'account_pressure'))
     return True
 
 

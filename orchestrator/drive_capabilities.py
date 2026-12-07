@@ -33,7 +33,18 @@ def present(row,definition=None,native=None):
     if cfg.get('playback_helper_for') and not needs_auth:connection='paired';state='helper'
     health=row.get('health',{});probes=health.get('playback_probes',{})
     legacy=health.get('playback_probe',{})
+    probes=dict(probes)
+    if legacy:
+        key=legacy.get('kind') or ('proxy' if legacy.get('proxy_verified') else 'playback')
+        if key in ('playback','proxy','directory') and legacy.get('tested_at',0)>probes.get(key,{}).get('tested_at',0):probes[key]=legacy
+    # Old and paired records use HEAD metadata compatibility rather than CDN
+    # HEAD. Preserve that successful proof instead of showing "unverified".
     if not probes and legacy:probes={'proxy' if legacy.get('proxy_verified') else 'playback':legacy}
+    for key,value in list(probes.items()):
+        v=dict(value)
+        if key=='playback' and v.get('range') and v.get('direct_link') and (v.get('head') or v.get('head_compat')):v['state']='passed'
+        if key=='proxy' and v.get('proxy_verified'):v['state']='passed'
+        probes[key]=v
     return {'policy':policy,'policy_label':'与主账号共用' if state=='helper' else MODES[policy],'state':state,'label':{'both':'直链 + 代理','direct':'302直链','proxy':'VPS代理','off':'不参与播放','helper':'已配对读取通道'}[state],'connection':connection,'direct_enabled':direct,'proxy_enabled':proxy,'declaration':decl,'probes':probes,'direct_backoff':health.get('direct_backoff_until',0)>time.time()}
 
 def snapshot():

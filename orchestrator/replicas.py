@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from typing import Literal
 from pathlib import Path
 from urllib.parse import urljoin
 import httpx
@@ -17,7 +18,7 @@ from . import db,config,workflow
 from .adapters import OpenList,UpstreamError,Deferred
 from .security import digest,local_path,cloud_path,safe_name,endpoint,redacted_error
 
-DEFAULT={'redirect_only':False,'dynamic_enabled':False,'pressure_ratio':.8,'auto_targets':True,'allow_server_copy':False,'retention_days':3,'min_free_gb':20,'mirror_budget_gb':2000,'auto_replicate':False,'hot_threshold':2,'max_replicas':3,'target_accounts':[],'daily_budget_gb':5000,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
+DEFAULT={'warm_on_play':False,'cloud_copy_method':'auto','redirect_only':False,'dynamic_enabled':False,'pressure_ratio':.8,'auto_targets':True,'allow_server_copy':False,'retention_days':3,'min_free_gb':20,'mirror_budget_gb':2000,'auto_replicate':False,'hot_threshold':2,'max_replicas':3,'target_accounts':[],'daily_budget_gb':5000,'copy_limit_kib':4096,'overflow':'retry','retry_after':10}
 
 def policy():
     value=DEFAULT|db.setting('gateway_policy',{})
@@ -45,6 +46,9 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False):
         source_account=c.execute('SELECT * FROM connectors WHERE id=%s',(source['connector_id'],)).fetchone()
         from .dynamic_mirrors import native
         method='cloud115' if source_account and native(source_account,target) and source.get('provider_hash') else 'server'
+        from . import share_mirrors
+        if method=='cloud115' and cfg.get('cloud_copy_method','auto')!='rapid' and share_mirrors.ready(source_account):method='share115'
+        if cfg.get('cloud_copy_method')=='share' and method=='cloud115':raise HTTPException(409,'来源账号尚未完成分享创建/撤销验证，请在网盘账号验证或改用自动/散列模式')
         if dynamic and method=='server' and not cfg.get('allow_server_copy'):raise HTTPException(409,'来源暂不支持已验证的同类云端转存；服务器复制未启用')
         context={'retention_days':retention_days,'dynamic':dynamic,'method':method}
         existing=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND connector_id=%s AND available AND verified_at IS NOT NULL',(source['emby_item_id'],source['emby_source_id'],target_id)).fetchone()
@@ -135,7 +139,10 @@ def step(task):
     source_account=next((x for x in db.connectors('openlist') if x['id']==source['connector_id']),None)
     target_account=next((x for x in db.connectors('openlist') if x['id']==task['target_id']),None)
     if not source_account or not target_account:raise Deferred('副本账号暂未启用',retry_after=600)
-    if ctx.get('method')=='cloud115' and task['state'] in ('queued','cloud_copying'):
+    if ctx.get('method') in ('cloud115','share115') and task['state'] in ('queued','cloud_copying'):
+        if ctx.get('method')=='share115':
+            from . import share_mirrors
+            share_mirrors.step(task,source,source_account,target_account);return
         from . import cloud_mirrors
         cloud_mirrors.step(task,source,source_account,target_account);return
     path=config.ROOT/'staging'/'replicas'/str(task['id'])/'payload.part'
@@ -171,7 +178,7 @@ def step(task):
         if int(info.get('size',-1))!=source['size'] or info.get('is_dir'):raise UpstreamError('副本远端大小尚未通过校验')
         from .reconcile import fingerprint
         fid,sha=fingerprint(info)
-        if ctx.get('method')=='cloud115' and sha and sha.lower()!=source['provider_hash'].lower():raise UpstreamError('云端副本强散列不一致',permanent=True)
+        if ctx.get('method') in ('cloud115','share115') and sha and sha.lower()!=source['provider_hash'].lower():raise UpstreamError('云端副本强散列不一致',permanent=True)
         link=target.link(remote,'JianweiReplica/1');endpoint(link)
         with httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
             with client.stream('GET',link,headers={'User-Agent':'JianweiReplica/1','Range':'bytes=0-0'}) as response:
@@ -220,7 +227,7 @@ def one():
     except Exception as e:
         if isinstance(e,httpx.ReadTimeout):e=Deferred('来源读取暂慢，已保存断点；稍后继续并优先让出播放',retry_after=60)
         attempt=task['attempts']+(0 if isinstance(e,Deferred) else 1)
-        delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))
+        delay=max(1,e.retry_after) if isinstance(e,Deferred) else max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))
         failed=getattr(e,'permanent',False) or attempt>=8
         if failed:db.audit('replica_error',redacted_error(e),task['id'])
         with db.tx() as c:c.execute("UPDATE replica_tasks SET state=CASE WHEN %s THEN 'failed' ELSE state END,attempts=%s,error=%s,next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(getattr(e,'permanent',False) or attempt>=8,attempt,redacted_error(e),delay,task['id']))
@@ -251,6 +258,8 @@ def plan_hot():
             break
 
 class Policy(BaseModel):
+    warm_on_play:bool=False
+    cloud_copy_method:Literal['auto','share','rapid']='auto'
     redirect_only:bool=False
     dynamic_enabled:bool=False
     pressure_ratio:float=Field(default=.8,ge=.25,le=1)

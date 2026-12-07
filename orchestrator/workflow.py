@@ -190,6 +190,10 @@ def step(job):
             transition(job,'searching',min(75,10+len(chosen if existing else [])*60//max(1,len(ctx['expected']))),ctx,300)
             return
         titles=[job['title'],meta.get('original_title',''),meta.get('original_name',''),meta.get('_title',''),*meta.get('_aliases',[])]
+        if ctx.get('dian_feed_id'):
+            with db.tx() as c:failed=c.execute("SELECT error FROM feed_entries WHERE feed_id=%s AND state='review' LIMIT 1",(uuid.UUID(ctx['dian_feed_id']),)).fetchone()
+            if failed:raise UpstreamError('癫影分享转存需要处理，请到网盘分享记录查看错误；未重复解锁',permanent=True)
+            transition(job,'searching',10,ctx,30);return
         from . import sources
         if ctx.get('source_retry_at') and time.time()>=ctx['source_retry_at']:
             ctx.pop('rejected_candidates',None);ctx.pop('source_retry_at',None)
@@ -208,6 +212,22 @@ def step(job):
         ctx['candidate']=dict(candidates[0])
         if ctx['candidate'].get('url'):
             ctx['candidate']['url_secret']=seal({'url':ctx['candidate'].pop('url')})
+        if ctx['candidate'].get('kind')=='cloud_share':
+            from . import share_intake
+            site=next((r for r in db.connectors('dianying') if str(r['id'])==ctx['candidate']['source']),None)
+            if not site:raise UpstreamError('癫影网页来源已停用',permanent=True)
+            choices=share_intake.account_options();target=job['policy'].get('primary_account') or next(iter(job['policy'].get('account_ids') or []),None) or site['config'].get('target_account')
+            choice=next((a for a in choices if a['id']==target and a['native_share']),None)
+            if not choice:raise UpstreamError('请为癫影任务指定已授权的115主盘，未消耗解锁额度',permanent=True)
+            url=adapter(site).acquire(ctx['candidate'],identity)
+            bound=dict(identity)
+            if identity.get('episode'):bound.update(episode_start=identity['episode'],episode_end=identity['episode'])
+            result=share_intake.submit(share_intake.Intake(url=url,account_id=uuid.UUID(target),title_hint=job['title'],identity=bound))
+            feed_id=result.get('id') or result.get('feed_id')
+            if not feed_id:raise UpstreamError('分享队列没有返回任务凭证；未重复解锁',permanent=True)
+            with db.tx() as c:
+                c.execute('UPDATE feeds SET manual_requested=%s,config=config||%s WHERE id=%s',(bool(ctx.get('manual_run')),Jsonb({k:v for k,v in job['policy'].items() if k in ('primary_account','secondary_accounts','quality','max_size_gb')}),uuid.UUID(feed_id)))
+            ctx['dian_feed_id']=str(feed_id);transition(job,'searching',10,ctx,30);return
         if job['policy']['mode']=='cloud_direct':
             raise UpstreamError('直存网盘需驱动提供官方转存/离线下载能力；当前候选为种子，未降级到本地下载',permanent=True)
         transition(job,'downloading',10,ctx)

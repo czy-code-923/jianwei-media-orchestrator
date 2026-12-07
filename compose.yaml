@@ -72,9 +72,13 @@ services:
     healthcheck: {test: [CMD-SHELL, pg_isready -U jianwei -d jianwei], interval: 5s, timeout: 3s, retries: 20}
   api:
     <<: *app
+    environment:
+      <<: *env
+      JW_BROWSER_TOKEN: ${JW_BROWSER_TOKEN:-}
     networks:
       default: {}
       media: {aliases: [jianwei-manager-api]}
+      dian: {}
     ports: [127.0.0.1:13100:8080]
     volumes:
       - ./runtime/data:/data
@@ -84,6 +88,10 @@ services:
     healthcheck: {test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"], interval: 20s, timeout: 5s, retries: 6}
   worker:
     <<: *app
+    environment:
+      <<: *env
+      JW_BROWSER_TOKEN: ${JW_BROWSER_TOKEN:-}
+    networks: [default, media, dian]
     cpus: 0.65
     cpu_shares: 128
     command: [python, -m, orchestrator.indexer]
@@ -94,7 +102,24 @@ services:
     networks:
       default: {}
       media: {aliases: [jianwei-scheduler]}
+  collector:
+    <<: *app
+    command: [python, -m, orchestrator.dian_browser]
+    environment:
+      JW_BROWSER_TOKEN: ${JW_BROWSER_TOKEN:-}
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: '1'
+    volumes: []
+    networks: [dian]
+    cpus: 0.45
+    mem_limit: 512m
+    pids_limit: 192
+    init: true
+    tmpfs: ["/tmp:size=134217728,mode=1777"]
+    security_opt: ["no-new-privileges:true", "seccomp:./deploy/chromium-seccomp.json"]
+    healthcheck: {test: [CMD, python, -c, "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:8087/health'))['ok']"], interval: 20s, timeout: 5s, retries: 6}
 networks:
+  dian: {}
   media:
     external: true
     name: ${JW_MEDIA_NETWORK:-emby-cloud_default}

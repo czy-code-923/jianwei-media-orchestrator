@@ -1,7 +1,7 @@
 ARG PYTHON_IMAGE=python:3.13-slim
 FROM ${PYTHON_IMAGE}
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk chromium chromium-sandbox && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml ./
 COPY orchestrator ./orchestrator
 RUN pip install --no-cache-dir . && useradd -u 10004 -m jianwei

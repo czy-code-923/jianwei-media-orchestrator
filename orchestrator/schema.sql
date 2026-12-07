@@ -177,3 +177,6 @@ CREATE TABLE IF NOT EXISTS subtitle_jobs(resource_id uuid PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS mirror_demands(source_id uuid PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,reason text NOT NULL,expires_at timestamptz NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
 
 ALTER TABLE mirror_demands ADD COLUMN IF NOT EXISTS next_run timestamptz NOT NULL DEFAULT now();
+CREATE TABLE IF NOT EXISTS cloud_share_receipts(id uuid PRIMARY KEY,owner_key text UNIQUE NOT NULL,connector_id uuid REFERENCES connectors(id) ON DELETE SET NULL,task_id uuid REFERENCES replica_tasks(id) ON DELETE SET NULL,source_id uuid REFERENCES resources(id) ON DELETE SET NULL,secret text NOT NULL DEFAULT '',file_id text NOT NULL DEFAULT '',state text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),expires_at timestamptz NOT NULL DEFAULT now()+interval '1 day',next_run timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,attempts integer NOT NULL DEFAULT 0,error text NOT NULL DEFAULT '');
+
+CREATE TABLE IF NOT EXISTS dian_unlocks(connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,candidate text NOT NULL,day date NOT NULL,cost integer NOT NULL CHECK(cost>=0),state text NOT NULL,secret text NOT NULL DEFAULT '',PRIMARY KEY(connector_id,candidate));

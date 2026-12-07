@@ -2,10 +2,10 @@
 import time,uuid
 from fastapi import HTTPException
 from . import db,media
-from .adapters import adapter,UpstreamError
+from .adapters import adapter,UpstreamError,Deferred
 from .security import digest,redacted_error
 
-KINDS={'mteam','torznab','rss'}
+KINDS={'mteam','torznab','rss','dianying'}
 
 def normalize(policy):
     p=dict(policy)
@@ -62,7 +62,9 @@ def query(row,identity,title,policy,force=False):
     cfg=settings();rss=row['kind']=='rss'
     interval=int(policy.get('rss_interval_seconds',cfg['rss_seconds']) if rss else policy.get('api_interval_seconds',cfg['api_seconds']))
     interval=max(600 if rss else 3600,min(604800,interval))
-    key=digest('source-poll:'+str(row['id'])+':'+('rss' if rss else title))
+    if row['kind']=='dianying':interval=max(900,min(86400,int(row['config'].get('poll_seconds',1800))))
+    scope=(str(identity.get('media_type'))+':'+str(identity.get('media_id'))+':'+str(identity.get('season',0))) if row['kind']=='dianying' else title
+    key=digest('source-poll:'+str(row['id'])+':'+('rss' if rss else scope))
     with db.tx() as c:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,52))',(key,))
         cached=c.execute('SELECT value FROM source_search_cache WHERE key=%s AND expires_at>now()',(key,)).fetchone()
@@ -90,5 +92,6 @@ def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=Fal
     for row in rows.values():
         if not eligible(row,policy,rows) or row['config'].get('subscription_only'):continue
         try:candidates.extend(x for x in query(row,identity,title,policy,force_api) if media.matches(x,identity,titles))
+        except Deferred:continue
         except UpstreamError as e:db.audit('source_error',redacted_error(e),row['id'])
     return rank([x for x in candidates if not single_auto or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)

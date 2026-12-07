@@ -177,8 +177,7 @@ def connectors():
     for r in rows:
         r['configured']=bool(r.pop('secret'))
         r['capabilities']=CAPABILITIES.get(r['kind'],{})
-    return {'items':rows,'kinds':list(REGISTRY),'dianying':{'status':'requires_approved_sdk','url':'https://m.dian115.com/openapiv2',
-            'message':'癫影必须使用审批通过的开发者应用 SDK。未装载正式 SDK 时不模拟请求、不解锁、不扣积分。'}}
+    return {'items':rows,'kinds':list(REGISTRY),'dianying':{'status':'browser_ui','url':'https://m.dian115.com/announcements','message':'癫影使用TMDB作品路由和正常网页采集；OpenAPI仍需要站方批准的SDK，不模拟其认证。'}}
 
 class Connector(BaseModel):
     kind:str=Field(max_length=30)
@@ -192,6 +191,9 @@ def save_connector(cid:uuid.UUID,body:Connector):
     if body.kind not in REGISTRY:
         raise HTTPException(400,'未支持的接口类型')
     cfg=body.config
+    if body.kind=='dianying':
+        from .dianying import validate_config
+        cfg=validate_config(cfg)
     from urllib.parse import urlsplit,parse_qs
     if any(x.lower() in ('apikey','api_key','token','password','cookie','secret') for x in parse_qs(urlsplit(cfg.get('url','')).query)):
         raise HTTPException(400,'请将地址中的密钥移到凭据栏，避免在页面回显')
@@ -591,3 +593,8 @@ account_pool.install(app,admin)
 
 from . import subtitles
 subtitles.install(app,admin)
+
+from . import share_mirrors
+share_mirrors.install(app,admin)
+from . import copy_capabilities
+copy_capabilities.install(app,admin)

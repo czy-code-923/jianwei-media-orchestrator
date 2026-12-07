@@ -7,7 +7,7 @@ STATE=ROOT/'runtime/host'
 SOCKET=pathlib.Path('/run/jianwei/control.sock')
 REPO='czy-code-923/jianwei-media-orchestrator'
 lock=threading.Lock()
-HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py')
+HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py','deploy/chromium-seccomp.json')
 
 def run(args,timeout=600,input=None):
     r=subprocess.run(args,cwd=ROOT,capture_output=True,input=input,timeout=timeout)
@@ -23,6 +23,9 @@ def progress(phase,**kw):write('status.json',{'phase':phase,'at':int(time.time()
 def dc(*args):return run(['docker','compose','--env-file',str(ROOT/'.env'),'-f',str(ROOT/'compose.yaml'),*args])
 
 def transfer_directory():
+    env=environ()
+    if not env.get('JW_BROWSER_TOKEN'):
+        env['JW_BROWSER_TOKEN']=secrets.token_urlsafe(32);saveenv(env)
     directory=ROOT/'runtime/openlist-transfer'
     if directory.is_symlink():raise ValueError('OpenList temporary directory must not be a symlink')
     directory.mkdir(parents=True,exist_ok=True)
@@ -142,6 +145,9 @@ def health():
 def rollback():
     previous=read('previous.json')
     if not previous:raise ValueError('没有可回滚版本')
+    old_compose=STATE/'previous-source'/'compose.yaml'
+    if old_compose.exists() and '  collector:' not in old_compose.read_text() and '  collector:' in (ROOT/'compose.yaml').read_text():
+        dc('rm','--stop','--force','collector')
     for name in HOST_FILES:
         source=STATE/'previous-source'/name
         if source.exists():shutil.copyfile(source,ROOT/name)
@@ -186,9 +192,11 @@ def upgrade(body):
         image=run(['docker','image','inspect','jianwei-media:'+version,'--format','{{.Id}}']).decode().strip()
         try:
             for name in HOST_FILES:
-                if (tree/name).exists():shutil.copyfile(tree/name,ROOT/name)
+                if (tree/name).exists():
+                    (ROOT/name).parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(tree/name,ROOT/name)
             transfer_directory()
-            saveenv(old|{'JW_IMAGE':image});dc('up','-d','--no-deps','openlist','api','worker','scheduler');health()
+            saveenv(old|{'JW_IMAGE':image,'JW_BROWSER_TOKEN':environ().get('JW_BROWSER_TOKEN') or secrets.token_urlsafe(32)})
+            dc('up','-d','--no-deps','openlist','collector','api','worker','scheduler');health()
             releases=ROOT/'releases';releases.mkdir(exist_ok=True)
             shutil.copyfile(temp/source,releases/source)
             progress('completed',version=version)

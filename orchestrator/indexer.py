@@ -172,9 +172,14 @@ def main():
             background('workflow',lambda flag=manual_only: workflow.work_once(owner,manual_only=flag))
             background('feed-scan',lambda flag=manual_only: feeds.one(manual_only=flag))
             background('feed-transfer',lambda flag=manual_only: feeds.transfer_one(manual_only=flag))
+            from . import share_mirrors
+            background('share-probe',share_mirrors.probe_one)
+            background('share-revoke',share_mirrors.cleanup_one)
             if not paused:
                 from . import dynamic_mirrors,cloud_mirrors
                 background('dynamic-mirror-demand',dynamic_mirrors.one)
+                from . import dianying
+                background('dian-signin',dianying.signin_one)
                 background('cloud-mirror-cleanup',cloud_mirrors.cleanup_one)
                 background('replica',replicas.one)
                 background('replica-expiry',replicas.expire_one)

@@ -592,7 +592,12 @@ class Twilight(Adapter):
         data=self.api('GET','/api/v2/integrations/media-requests',params={'page':1})
         return {'ok':True,'protocol':data.get('protocol'),'capabilities':CAPABILITIES['twilight']}
 
-REGISTRY = {'mteam':MTeam,'torznab':Torznab,'rss':RSS,'openlist':OpenList,'qbittorrent':QBittorrent,'emby':Emby,'twilight':Twilight}
+def dian_adapter(row):
+    from .dianying import Dianying
+    return Dianying(row)
+
+REGISTRY = {'mteam':MTeam,'torznab':Torznab,'rss':RSS,'dianying':dian_adapter,'openlist':OpenList,'qbittorrent':QBittorrent,'emby':Emby,'twilight':Twilight}
+CAPABILITIES['dianying']={'search':True,'share_intake':True,'browser_ui':True,'tmdb_identity':True,'torrent':False}
 
 def adapter(row):
     return REGISTRY[row['kind']](row)

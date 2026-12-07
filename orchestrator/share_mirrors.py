@@ -18,8 +18,10 @@ def ready(account):return status(account['id'])['state']=='ready'
 
 def create(task,source,account):
     """A committed intent prevents blind re-creation after an uncertain POST."""
+    generation=task.get('context',{}).get('share_generation')
+    owner_key=str(task['id'])+(':'+generation if generation else '')
     with db.tx() as c:
-        saved=c.execute('SELECT * FROM cloud_share_receipts WHERE owner_key=%s',(str(task['id']),)).fetchone()
+        saved=c.execute('SELECT * FROM cloud_share_receipts WHERE owner_key=%s',(owner_key,)).fetchone()
     if saved:
         if not saved['secret']:raise UpstreamError('分享创建回执不确定，请在115核对后手动重试；未重复创建',permanent=True)
         return saved
@@ -27,7 +29,7 @@ def create(task,source,account):
     rid=uuid.uuid4()
     # Single task lease is already held by the caller. Persist before the POST.
     with db.tx() as c:
-        c.execute("INSERT INTO cloud_share_receipts(id,owner_key,connector_id,task_id,source_id,state) VALUES(%s,%s,%s,%s,%s,'intent')",(rid,str(task['id']),account['id'],task.get('task_id',task['id']),source['id']))
+        c.execute("INSERT INTO cloud_share_receipts(id,owner_key,connector_id,task_id,source_id,state) VALUES(%s,%s,%s,%s,%s,'intent')",(rid,owner_key,account['id'],task.get('task_id',task['id']),source['id']))
     try:
         result=api.request('POST','/share/send',data={'file_ids':fid,'ignore_warn':1,'is_asc':1,'order':'file_name','share_duration':1})
     except Deferred:

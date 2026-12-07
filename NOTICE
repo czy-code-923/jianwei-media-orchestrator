@@ -34,3 +34,10 @@ Only bounded upload-init and ownership range proofs are used; no full video uplo
 Chromium seccomp profile: Microsoft Playwright v1.64.1, Apache-2.0.
 Source: https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json
 License: LICENSES/Playwright-Apache-2.0.txt
+Modified for a non-root, all-capabilities-dropped collector: allow chroot for
+Chromium's inner user-namespace sandbox. Host capabilities remain dropped.
+
+Collector AppArmor profile derived from the Moby default profile, Apache-2.0.
+Copyright The Moby Authors. Source: https://github.com/moby/profiles/blob/main/apparmor/template.go
+Adds userns for this collector only and restricts network families; no host-wide
+AppArmor or namespace setting is disabled. License text: LICENSES/Playwright-Apache-2.0.txt

@@ -7,7 +7,7 @@ STATE=ROOT/'runtime/host'
 SOCKET=pathlib.Path('/run/jianwei/control.sock')
 REPO='czy-code-923/jianwei-media-orchestrator'
 lock=threading.Lock()
-HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py','deploy/chromium-seccomp.json')
+HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py','deploy/chromium-seccomp.json','deploy/chromium.apparmor')
 
 def run(args,timeout=600,input=None):
     r=subprocess.run(args,cwd=ROOT,capture_output=True,input=input,timeout=timeout)
@@ -30,6 +30,21 @@ def transfer_directory():
     if directory.is_symlink():raise ValueError('OpenList temporary directory must not be a symlink')
     directory.mkdir(parents=True,exist_ok=True)
     os.chown(directory,10004,10004);directory.chmod(0o700)
+    browser_security()
+
+def browser_security():
+    source=ROOT/'deploy/chromium.apparmor'
+    if not source.exists():return
+    env=environ();enabled=pathlib.Path('/sys/module/apparmor/parameters/enabled')
+    if enabled.exists() and enabled.read_text().strip()=='Y':
+        if not shutil.which('apparmor_parser'):raise ValueError('AppArmor is enabled; install its parser before starting the sandboxed collector')
+        target=pathlib.Path('/etc/apparmor.d/jianwei-collector')
+        if target.is_symlink():raise ValueError('Collector AppArmor profile must not be a symlink')
+        target.write_bytes(source.read_bytes().replace(b'\r\n',b'\n'));target.chmod(0o644)
+        run(['apparmor_parser','-r',str(target)])
+        env['JW_BROWSER_APPARMOR']='jianwei-collector'
+    else:env['JW_BROWSER_APPARMOR']='unconfined'  # No host AppArmor LSM to configure.
+    saveenv(env)
 def environ():return dict(line.split('=',1) for line in (ROOT/'.env').read_text().splitlines() if '=' in line and not line.startswith('#'))
 def saveenv(values):
     text='\n'.join(k+'='+str(v) for k,v in values.items())+'\n'
@@ -195,7 +210,7 @@ def upgrade(body):
                 if (tree/name).exists():
                     (ROOT/name).parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(tree/name,ROOT/name)
             transfer_directory()
-            saveenv(old|{'JW_IMAGE':image,'JW_BROWSER_TOKEN':environ().get('JW_BROWSER_TOKEN') or secrets.token_urlsafe(32)})
+            saveenv(old|{'JW_IMAGE':image,'JW_BROWSER_TOKEN':environ().get('JW_BROWSER_TOKEN') or secrets.token_urlsafe(32),'JW_BROWSER_APPARMOR':environ().get('JW_BROWSER_APPARMOR','docker-default')})
             dc('up','-d','--no-deps','openlist','collector','api','worker','scheduler');health()
             releases=ROOT/'releases';releases.mkdir(exist_ok=True)
             shutil.copyfile(temp/source,releases/source)

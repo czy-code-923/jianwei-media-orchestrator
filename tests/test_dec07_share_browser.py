@@ -83,3 +83,25 @@ def test_play_warmup_only_enqueues_and_obeys_current_switch():
     with db.tx() as c:
         assert c.execute('SELECT reason FROM mirror_demands').fetchone()['reason']=='start_warmup'
         assert c.execute('SELECT count(*) AS n FROM replica_tasks').fetchone()['n']==0
+
+def test_replica_recreation_uses_new_receipt_generation_and_rejects_uncertain_prior():
+    a,b=account('A'),account('B');rid=mapped(a)
+    result=replicas.enqueue(rid,b['id'],1);tid=uuid.UUID(result['id'])
+    with db.tx() as c:
+        old=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(tid,)).fetchone()
+        c.execute("UPDATE replica_tasks SET state='expired' WHERE id=%s",(tid,))
+        receipt=uuid.uuid4()
+        c.execute("INSERT INTO cloud_share_receipts(id,owner_key,connector_id,task_id,source_id,state) VALUES(%s,%s,%s,%s,%s,'intent')",(receipt,str(tid),a['id'],tid,rid))
+    with pytest.raises(HTTPException):replicas.enqueue(rid,b['id'],3)
+    with db.tx() as c:c.execute("UPDATE cloud_share_receipts SET state='revoked' WHERE id=%s",(receipt,))
+    assert replicas.enqueue(rid,b['id'],3)['id']==str(tid)
+    with db.tx() as c:new=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(tid,)).fetchone()
+    assert new['context']['share_generation']!=old['context']['share_generation']
+    assert new['context']['retention_days']==3
+
+def test_direction_fixture_evidence_does_not_mark_other_directions():
+    a,b=account('A'),account('B')
+    db.save_setting('copy-proof:'+str(a['id'])+':'+str(b['id']),{'source':str(a['id']),'target':str(b['id']),'method':'share115','range_verified':True,'hash_verified':True})
+    items=copy_capabilities.matrix()['items']
+    assert next(v for v in items if v['source']==str(a['id']) and v['target']==str(b['id']))['verified']
+    assert not next(v for v in items if v['source']==str(b['id']) and v['target']==str(a['id']))['verified']

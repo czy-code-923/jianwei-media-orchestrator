@@ -50,11 +50,14 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False):
         if method=='cloud115' and cfg.get('cloud_copy_method','auto')!='rapid' and share_mirrors.ready(source_account):method='share115'
         if cfg.get('cloud_copy_method')=='share' and method=='cloud115':raise HTTPException(409,'来源账号尚未完成分享创建/撤销验证，请在网盘账号验证或改用自动/散列模式')
         if dynamic and method=='server' and not cfg.get('allow_server_copy'):raise HTTPException(409,'来源暂不支持已验证的同类云端转存；服务器复制未启用')
-        context={'retention_days':retention_days,'dynamic':dynamic,'method':method}
+        context={'retention_days':retention_days,'dynamic':dynamic,'method':method,'share_generation':str(uuid.uuid4())}
         existing=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND connector_id=%s AND available AND verified_at IS NOT NULL',(source['emby_item_id'],source['emby_source_id'],target_id)).fetchone()
         if existing:return {'skipped':True,'resource_id':str(existing['id'])}
         old=c.execute('SELECT * FROM replica_tasks WHERE source_id=%s AND target_id=%s',(source_id,target_id)).fetchone()
         if old and old['state'] not in ('failed','expired'):return {'id':str(old['id']),'state':old['state']}
+        if old:
+            unresolved=c.execute("SELECT 1 FROM cloud_share_receipts WHERE task_id=%s AND state<>'revoked' LIMIT 1",(old['id'],)).fetchone()
+            if unresolved:raise HTTPException(409,'上次副本分享尚未确认撤销，请先处理分享验证告警；未重复创建分享')
         budget=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.created_at>=date_trunc('day',now()) AND t.state<>'failed'").fetchone()['n']
         if budget+source['size']>float(cfg['daily_budget_gb'])*1024**3:raise HTTPException(409,'副本每日容量预算已满，请调整预算或次日再试')
         used=c.execute("SELECT coalesce(sum(size),0) AS n FROM resources WHERE connector_id=%s AND retired_at IS NULL AND labels->>'owned_replica'='true'",(target_id,)).fetchone()['n']

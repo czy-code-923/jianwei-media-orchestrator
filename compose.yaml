@@ -109,6 +109,9 @@ services:
       JW_BROWSER_TOKEN: ${JW_BROWSER_TOKEN:-}
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: '1'
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp/chromium-config
+      XDG_CACHE_HOME: /tmp/chromium-cache
     volumes: []
     networks: [dian]
     cpus: 0.45
@@ -116,7 +119,7 @@ services:
     pids_limit: 192
     init: true
     tmpfs: ["/tmp:size=134217728,mode=1777"]
-    security_opt: ["no-new-privileges:true", "seccomp:./deploy/chromium-seccomp.json"]
+    security_opt: ["no-new-privileges:true", "seccomp:./deploy/chromium-seccomp.json", "apparmor:${JW_BROWSER_APPARMOR:-docker-default}"]
     healthcheck: {test: [CMD, python, -c, "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:8087/health'))['ok']"], interval: 20s, timeout: 5s, retries: 6}
 networks:
   dian: {}

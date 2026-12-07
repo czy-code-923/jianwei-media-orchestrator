@@ -7,6 +7,44 @@ from test_workflow import isolated
 from test_dec07_features import account,mapped
 
 
+def test_background_slot_can_yield_after_two_seconds_without_overbooking():
+    from concurrent.futures import ThreadPoolExecutor
+    a=account(slots=1);rid=mapped(a);lease=uuid.uuid4()
+    with db.tx() as c:c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'download',now()+interval '1 minute')",(lease,a['id']))
+    def finish():
+        time.sleep(2.3)
+        with db.tx() as c:c.execute('DELETE FROM account_leases WHERE id=%s',(lease,))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        done=pool.submit(finish)
+        assert gateway.reserve(a['id'],'native','foreground','version',rid)
+        done.result(timeout=5)
+    with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM playback_leases').fetchone()['n']==1
+
+
+def test_slow_inflight_api_does_not_exhaust_short_link_retry_counter():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from orchestrator.adapters import account_slot
+    from orchestrator.play_deadline import budget
+    a=account();a['config']['interval_seconds']=1;entered=Event();order=[]
+    def holding():
+        with account_slot(a):entered.set();time.sleep(4)
+    def link(n):
+        with budget(12),account_slot(a,'link'):order.append(n)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        background=pool.submit(holding);assert entered.wait(5)
+        first=pool.submit(link,1)
+        for _ in range(50):
+            with db.tx() as c:n=c.execute('SELECT count(*) AS n FROM account_waiters').fetchone()['n']
+            if n:break
+            time.sleep(.02)
+        assert n==1
+        second=pool.submit(link,2)
+        background.result(timeout=10);first.result(timeout=10);second.result(timeout=10)
+    assert order==[1,2]
+    with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM account_waiters').fetchone()['n']==0
+
+
 def test_twenty_four_simultaneous_starts_do_not_overbook_three_accounts(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier

@@ -110,7 +110,7 @@ def account_slot(row, scope='api'):
             c.execute('DELETE FROM account_task_waiters WHERE expires_at<now()')
             c.execute("INSERT INTO account_task_waiters VALUES(%s,%s,now()+interval '2 minutes')",(waiter,row['id']))
     try:
-        with _account_slot(row,scope):yield
+        with _account_slot(row,scope,waiter if scope=='link' else None):yield
     except Deferred as error:
         if foreground:
             keep_waiter=True
@@ -123,11 +123,15 @@ def account_slot(row, scope='api'):
             with db.tx() as c:c.execute('DELETE FROM account_task_waiters WHERE id=%s',(waiter,))
 
 @contextmanager
-def _account_slot(row, scope='api'):
+def _account_slot(row, scope='api',waiter=None):
     from .task_priority import manual
     lease = uuid.uuid4()
     cfg = row['config']
-    for trial in range(12 if scope=='link' else 4):
+    from .play_deadline import remaining,SlowResolution
+    link_deadline=time.monotonic()+min(12,remaining() or 12) if scope=='link' else None
+    for trial in range(256 if scope=='link' else 4):
+        if link_deadline is not None and time.monotonic()>=link_deadline:
+            raise Deferred('账号直链签发队列暂忙，请稍后重试',retry_after=2)
         wait=0
         with db.tx() as c:
             live = c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE', (row['id'],)).fetchone()
@@ -143,6 +147,9 @@ def _account_slot(row, scope='api'):
             if scope!='link' and not manual.get() and c.execute('SELECT 1 FROM account_task_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
                 raise Deferred('手动订阅或路径核对优先，自动化任务稍后继续',retry_after=10)
             wait=max(0,float(flags['delay']))
+            if scope=='link' and waiter:
+                first=c.execute('SELECT id FROM account_waiters WHERE connector_id=%s AND expires_at>now() ORDER BY expires_at,id LIMIT 1',(row['id'],)).fetchone()
+                if first and first['id']!=waiter:wait=max(wait,.15)
             if wait>30:
                 raise Deferred('账号正在限速退避',retry_after=int(wait)+1)
             if wait<=0:
@@ -161,8 +168,8 @@ def _account_slot(row, scope='api'):
                     local=row.get('kind') in ('emby','qbittorrent') and cfg.get('allow_private') and urlsplit(cfg.get('url','')).hostname in ('emby','emby-cloud-emby-1','downloader','jianwei-media-downloader-1','127.0.0.1','localhost')
                     spacing=.05 if local else max(1,int(cfg.get('interval_seconds',5)))
                     c.execute("UPDATE connectors SET next_allowed=now()+%s*interval '1 second' WHERE id=%s", (spacing,row['id']))
+                    if waiter:c.execute('DELETE FROM account_waiters WHERE id=%s',(waiter,))
                     break
-        from .play_deadline import remaining,SlowResolution
         left=remaining()
         if left is not None and wait+.1>=left:raise SlowResolution()
         time.sleep(wait+0.05)

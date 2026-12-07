@@ -76,7 +76,9 @@ def _reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
 def reserve(connector,item_id,viewer,media_source_id='',resource_id=None):
     # A background reader must close before its capacity is handed to playback.
     # Never delete its lease speculatively or overbook a single-channel account.
-    deadline=time.monotonic()+1.8
+    from .play_deadline import remaining
+    left=remaining()
+    deadline=time.monotonic()+min(5,max(0,left-.5) if left is not None else 5)
     while True:
         result=_reserve(connector,item_id,viewer,media_source_id,resource_id)
         if result is not None:return result

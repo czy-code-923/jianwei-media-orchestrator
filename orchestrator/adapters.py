@@ -127,7 +127,7 @@ def _account_slot(row, scope='api'):
     from .task_priority import manual
     lease = uuid.uuid4()
     cfg = row['config']
-    for trial in range(4):
+    for trial in range(12 if scope=='link' else 4):
         wait=0
         with db.tx() as c:
             live = c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE', (row['id'],)).fetchone()
@@ -150,12 +150,17 @@ def _account_slot(row, scope='api'):
                 active = c.execute('SELECT count(*) AS n FROM account_leases WHERE connector_id=%s AND scope=ANY(%s) AND expires_at>now()', (row['id'],scopes)).fetchone()['n']
                 limit=int(cfg.get('transfer_concurrency',1)) if scope=='upload' else int(cfg.get('concurrency',1))
                 if active >= limit:
-                    raise Deferred('账号并发已满', retry_after=20)
-                c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,%s,now()+interval '3 minutes')", (lease, row['id'], scope))
-                local=row.get('kind') in ('emby','qbittorrent') and cfg.get('allow_private') and urlsplit(cfg.get('url','')).hostname in ('emby','emby-cloud-emby-1','downloader','jianwei-media-downloader-1','127.0.0.1','localhost')
-                spacing=.05 if local else max(1,int(cfg.get('interval_seconds',5)))
-                c.execute("UPDATE connectors SET next_allowed=now()+%s*interval '1 second' WHERE id=%s", (spacing,row['id']))
-                break
+                    if scope!='link':raise Deferred('账号并发已满', retry_after=20)
+                    # A short background request already in flight cannot be
+                    # interrupted. Keep our foreground waiter and briefly wait
+                    # for it; never exceed the API concurrency or play deadline.
+                    wait=.2
+                else:
+                    c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,%s,now()+interval '3 minutes')", (lease, row['id'], scope))
+                    local=row.get('kind') in ('emby','qbittorrent') and cfg.get('allow_private') and urlsplit(cfg.get('url','')).hostname in ('emby','emby-cloud-emby-1','downloader','jianwei-media-downloader-1','127.0.0.1','localhost')
+                    spacing=.05 if local else max(1,int(cfg.get('interval_seconds',5)))
+                    c.execute("UPDATE connectors SET next_allowed=now()+%s*interval '1 second' WHERE id=%s", (spacing,row['id']))
+                    break
         from .play_deadline import remaining,SlowResolution
         left=remaining()
         if left is not None and wait+.1>=left:raise SlowResolution()

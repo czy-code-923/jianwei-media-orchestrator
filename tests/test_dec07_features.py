@@ -283,3 +283,19 @@ def test_subtitle_notification_retries_without_downloading_track_again(monkeypat
     assert row(rid)['labels']['subtitles_notified_at']==0
     assert subtitles.process(row(rid))==0
     assert len(reads)==1 and len(calls)==2 and row(rid)['labels']['subtitles_notified_at']>1
+
+
+def test_foreground_link_waits_for_inflight_background_without_overbooking():
+    import threading
+    from orchestrator.adapters import account_slot
+    a=account();lease=uuid.uuid4()
+    with db.tx() as c:c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'api',now()+interval '1 minute')",(lease,a['id']))
+    def finish():
+        with db.tx() as c:c.execute('DELETE FROM account_leases WHERE id=%s',(lease,))
+    timer=threading.Timer(.2,finish);timer.start()
+    try:
+        with account_slot(a,'link'):
+            with db.tx() as c:
+                active=c.execute("SELECT scope FROM account_leases WHERE connector_id=%s AND scope IN ('api','link') AND expires_at>now()",(a['id'],)).fetchall()
+                assert [x['scope'] for x in active]==['link']
+    finally:timer.join()

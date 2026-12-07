@@ -145,6 +145,8 @@ def main():
     cleanup_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='source-cleanup')
     from . import mirror_service
     mirror_service.start()
+    from . import primary_lifecycle
+    primary_lifecycle.start()
     running={}
     def background(name,fn):
         future=running.get(name)
@@ -172,7 +174,6 @@ def main():
             tasks=[sync.dispatch_one,lambda: subscriptions(manual_only=manual_only)]
             from . import feeds,notifications,replicas
             from . import path_repair
-            background('path-repair',path_repair.one)
             background('workflow',lambda flag=manual_only: workflow.work_once(owner,manual_only=flag))
             background('feed-scan',lambda flag=manual_only: feeds.one(manual_only=flag))
             background('feed-transfer',lambda flag=manual_only: feeds.transfer_one(manual_only=flag))

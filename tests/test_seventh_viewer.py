@@ -77,3 +77,33 @@ def test_playback_pressure_copy_runs_before_old_pool_work_without_extending_dead
     replicas.enqueue(ids[0],b['id'],1,dynamic=True,purpose='playback_pressure')
     with db.tx() as c:t=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(uuid.UUID(first['id']),)).fetchone()
     assert t['context']['playback_priority'] and t['context']['retention_days']==3
+
+
+def test_soft_watermark_waits_briefly_for_verified_mapping_without_sending_slow_copy_in_request(monkeypatch):
+    a,b,ids=setup(monkeypatch)
+    db.save_setting('gateway_policy',{'dynamic_enabled':True,'auto_targets':True,'pressure_ratio':.7,'spillover_wait_seconds':2})
+    for i in range(5):assert gateway.reserve(a['id'],'other'+str(i),'occupied'+str(i))
+    copied=__import__('threading').Event()
+    def publish():
+        time.sleep(.25)
+        copy=mapped(b,'SoonReady')
+        with db.tx() as c:c.execute("UPDATE resources SET emby_item_id='film6',emby_source_id='v6' WHERE id=%s",(copy,))
+        copied.set()
+    thread=__import__('threading').Thread(target=publish);thread.start()
+    try:gateway.choose('film6','test','ip',viewer='sixth',media_source_id='v6')
+    finally:thread.join(3)
+    assert copied.is_set()
+    with db.tx() as c:
+        assert c.execute("SELECT connector_id FROM playback_leases WHERE viewer='sixth'").fetchone()['connector_id']==b['id']
+        assert not c.execute('SELECT 1 FROM replica_tasks').fetchone()
+
+
+def test_soft_watermark_timeout_preserves_existing_free_primary_slot(monkeypatch):
+    a,b,ids=setup(monkeypatch)
+    db.save_setting('gateway_policy',{'dynamic_enabled':True,'auto_targets':True,'pressure_ratio':.7,'spillover_wait_seconds':1})
+    for i in range(5):assert gateway.reserve(a['id'],'other'+str(i),'occupied'+str(i))
+    started=time.monotonic();gateway.choose('film6','test','ip',viewer='sixth',media_source_id='v6')
+    assert 1<=time.monotonic()-started<3
+    with db.tx() as c:
+        assert c.execute("SELECT connector_id FROM playback_leases WHERE viewer='sixth'").fetchone()['connector_id']==a['id']
+        assert c.execute('SELECT 1 FROM mirror_demands WHERE source_id=%s',(ids[6],)).fetchone()

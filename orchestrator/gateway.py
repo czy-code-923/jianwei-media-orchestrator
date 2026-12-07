@@ -126,7 +126,7 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
         with budget():return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id)
     except SlowResolution:raise HTTPException(503,'网盘直链签发暂慢，请稍后重试；没有回退到VPS视频代理',headers={'Retry-After':'2'}) from None
 
-def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None,source_item_id=''):
+def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None,source_item_id='',_spillover_waited=False):
     if source_item_id and not media_source_id:raise HTTPException(400,'指定版本属主时必须包含准确来源ID')
     from .tv_playback import only_proxy
     redirect_only=bool(db.setting('gateway_policy',{}).get('redirect_only'))
@@ -136,9 +136,24 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
     if connector_id is not None:rows=[r for r in rows if r['connector_id']==connector_id]
     if not media_source_id and any(r['labels'].get('primary_source') for r in rows):
         rows=[r for r in rows if r['labels'].get('primary_source')]
+    if method!='HEAD':
+        from . import primary_lifecycle
+        primary_lifecycle.touch(rows)
     if enforce and method!='HEAD' and connector_id is None:
         from . import dynamic_mirrors
-        dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer)
+        preparing=dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer)
+        if preparing and not _spillover_waited:
+            from .play_deadline import remaining
+            seconds=min(5,int(db.setting('gateway_policy',{}).get('spillover_wait_seconds',0)))
+            until=time.monotonic()+min(seconds,max(0,(remaining() or 16)-5))
+            known=[r['id'] for r in rows]
+            # Wait only on a local verified mapping; never call copy APIs in the
+            # HTTP request. A slow transfer cannot exhaust the playback budget.
+            while time.monotonic()<until:
+                with db.tx() as c:
+                    ready=c.execute("SELECT 1 FROM resources r JOIN connectors a ON a.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND NOT(r.id=ANY(%s)) AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND a.enabled AND a.config->>'playback_enabled' IS DISTINCT FROM 'false' AND a.config->>'redirect_compatible'='true' AND (a.circuit_until IS NULL OR a.circuit_until<now()) LIMIT 1",(source_item_id or item_id,media_source_id,media_source_id,known)).fetchone()
+                if ready:return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id,True)
+                time.sleep(.2)
     candidates=[]
     with db.tx() as c:sticky=c.execute('SELECT connector_id FROM playback_leases WHERE item_id=%s AND viewer=%s AND expires_at>now()',(item_id,viewer)).fetchone()
     for row in rows:

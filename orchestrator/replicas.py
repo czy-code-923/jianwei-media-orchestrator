@@ -23,6 +23,9 @@ DEFAULT={'warm_on_play':False,'cloud_copy_method':'auto','redirect_only':False,'
 def policy():
     value=DEFAULT|db.setting('gateway_policy',{})
     value.setdefault('baseline_enabled',False)
+    value.setdefault('primary_delete_cascade',False)
+    value.setdefault('primary_check_seconds',120)
+    value.setdefault('spillover_wait_seconds',0)
     for key,default in {'hot_pool_enabled':False,'hot_pool_limit':20,'hot_pool_budget_gb':500,'hot_pool_window_days':7}.items():value.setdefault(key,default)
     for k in ('hot_retention_days','cold_retention_days'):value.setdefault(k,value['retention_days'])
     return value
@@ -291,6 +294,9 @@ def plan_hot():
             break
 
 class Policy(BaseModel):
+    primary_delete_cascade:bool=False
+    primary_check_seconds:int=Field(default=120,ge=60,le=3600)
+    spillover_wait_seconds:int=Field(default=0,ge=0,le=5)
     hot_pool_enabled:bool|None=None
     hot_pool_limit:int=Field(default=20,ge=1,le=200)
     hot_pool_budget_gb:int=Field(default=500,ge=1,le=100000)

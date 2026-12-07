@@ -7,7 +7,7 @@ from .adapters import OpenList,UpstreamError,Deferred,CloudObjectMissing
 from .security import cloud_path,local_path,redacted_error
 
 
-def enqueue(resource,conn=None):
+def enqueue(resource,conn=None,cooldown=300):
     def save(c):
         observed=c.execute('SELECT path,mapping_version FROM resources WHERE id=%s',(resource['id'],)).fetchone()
         if not observed:return None
@@ -15,9 +15,9 @@ def enqueue(resource,conn=None):
         return c.execute("""INSERT INTO resource_repairs(resource_id,context) VALUES(%s,%s)
           ON CONFLICT(resource_id) DO UPDATE SET state='queued',context=excluded.context,attempts=0,error='',next_run=now()
           WHERE resource_repairs.state IN ('completed','missing','review') AND
-            (resource_repairs.updated_at<now()-interval '5 minutes' OR resource_repairs.context->'observed_version' IS DISTINCT FROM excluded.context->'observed_version'
+            (resource_repairs.updated_at<now()-%s*interval '1 second' OR resource_repairs.context->'observed_version' IS DISTINCT FROM excluded.context->'observed_version'
              OR resource_repairs.context->>'observed_path' IS DISTINCT FROM excluded.context->>'observed_path')
-          RETURNING resource_id""",(resource['id'],Jsonb(stamp))).fetchone()
+          RETURNING resource_id""",(resource['id'],Jsonb(stamp),cooldown)).fetchone()
     if conn:return bool(save(conn))
     with db.tx() as c:return bool(save(c))
 
@@ -79,6 +79,11 @@ def locate_native(task,resource,account):
         if not isinstance(found,list):raise UpstreamError('文件定位没有返回有效结果，未撤下媒体')
         valid=[]
         for value in found:
+            # 115 returns recycle-bin objects from get_info with aid=120.
+            # Their old file IDs/pickcodes are not active cloud media.
+            if str(value.get('aid','1'))=='120':
+                if fid.isdigit() and str(value.get('fid',''))==fid:checkpoint(task,provider_deleted=True)
+                continue
             info={'id':str(value.get('fid') or ''),'name':value.get('n',''),'size':value.get('s',-1),'sha1':value.get('sha',''),'is_dir':not bool(value.get('fid')),'cid':str(value.get('cid',''))}
             if matches(resource,info):valid.append(info)
         if len(valid)>1:raise UpstreamError('存在多个等价位置，请在资源详情选择目标，未猜测路径',permanent=True)
@@ -187,6 +192,10 @@ def perform(task,resource,account):
     if ctx.get('applied'):
         restore_mapping(resource);return 'completed'
     if ctx.get('absence'):
+        with db.tx() as c:
+            c.execute("UPDATE resources SET available=false,missing_since=coalesce(missing_since,now()),mapping_version=mapping_version+1 WHERE id=%s AND path=%s AND available AND retired_at IS NULL",(resource['id'],resource['path']))
+        from . import primary_lifecycle
+        primary_lifecycle.confirmed_missing(resource)
         hide_mapping(task,resource);return 'missing'
     cloud=OpenList(account)
     native=account['config'].get('driver')=='115 Cloud'
@@ -198,6 +207,13 @@ def perform(task,resource,account):
             copies=c.execute("SELECT path FROM resources WHERE connector_id=%s AND id<>%s AND size=%s AND provider_hash=%s AND %s<>'' AND available AND retired_at IS NULL LIMIT 2",(account['id'],resource['id'],resource['size'],resource['provider_hash'],resource['provider_hash'])).fetchall()
         target=copies[0]['path'] if len(copies)==1 else resource['path']
     path=target or resource['path']
+    if ctx.get('provider_deleted'):
+        checkpoint(task,absence=True)
+        with db.tx() as c:
+            c.execute("UPDATE resources SET available=false,missing_since=coalesce(missing_since,now()),mapping_version=mapping_version+1 WHERE id=%s AND path=%s",(resource['id'],resource['path']))
+        from . import primary_lifecycle
+        primary_lifecycle.confirmed_missing(resource)
+        hide_mapping(task,resource);return 'missing'
     listing=None
     if ctx.get('refreshed')!=path:
         try:listing=refresh_parent(task,cloud,path)
@@ -245,6 +261,8 @@ def perform(task,resource,account):
         changed=c.execute("UPDATE resources SET available=false,missing_since=coalesce(missing_since,now()),updated_at=now(),mapping_version=mapping_version+1,labels=labels||%s WHERE id=%s AND path=%s AND retired_at IS NULL RETURNING id",(Jsonb({'path_repair':'missing'}),resource['id'],resource['path'])).fetchone()
         if not changed:raise Deferred('资源已变更，稍后重新核对',retry_after=60)
         c.execute('DELETE FROM link_cache WHERE connector_id=%s',(account['id'],))
+    from . import primary_lifecycle
+    primary_lifecycle.confirmed_missing(resource)
     hide_mapping(task,resource)
     return 'missing'
 

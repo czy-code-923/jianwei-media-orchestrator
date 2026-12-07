@@ -65,7 +65,9 @@ def perform(task):
         if c.execute('SELECT 1 FROM playback_leases WHERE item_id=ANY(%s) AND expires_at>now() LIMIT 1',([r['emby_item_id'] for r in rows if r['emby_item_id']],)).fetchone():raise UpstreamError('仍有活动播放，等待播放结束后删除',retry_after=180)
     accounts={str(r['id']):r for r in db.connectors('openlist')}
     for resource in rows:
-        if resource['connector_id']:
+        if resource['id']==plan.get('absent_primary'):
+            pass  # Confirmed external deletion: never touch a recycled primary.
+        elif resource['connector_id']:
             account=accounts.get(resource['connector_id'])
             if not account:raise UpstreamError('删除目标账号未启用，请先恢复连接')
             cloud=OpenList(account);path=cloud_path(resource['path'],account['config']['root']);info=absent(cloud,path)
@@ -81,6 +83,12 @@ def perform(task):
             shared_mapping=c.execute("SELECT 1 FROM resources WHERE NOT(id=ANY(%s)) AND ((%s<>'' AND emby_item_id=%s AND emby_source_id=%s) OR labels->>'library_path'=%s) LIMIT 1",(ids,resource['emby_item_id'],resource['emby_item_id'],resource['emby_source_id'],mapping or '/none')).fetchone()
         if mapping and not shared_mapping:
             remove_exclusive_sidecars(mapping)
+            with db.tx() as c:
+                latest=c.execute('SELECT labels FROM resources WHERE id=%s',(uuid.UUID(resource['id']),)).fetchone()
+            quarantined=(latest or {}).get('labels',{}).get('mapping_quarantine')
+            if quarantined:
+                q=local_path(quarantined,[config.ROOT/'quarantine'],exists=False)
+                if q.is_file():q.unlink()
             for path in (Path(mapping),Path(mapping).with_suffix('.nfo')):
                 if path.exists():local_path(path,[config.ROOT/'library']).unlink()
             folder=Path(mapping).parent

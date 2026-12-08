@@ -195,6 +195,11 @@ def _account_slot(row, scope='api',waiter=None):
     except Deferred:
         raise
     except UpstreamError as e:
+        if e.status==404 and row.get('kind') in ('tmdb','tvdb','bangumi','tvmaze','openlibrary','musicbrainz'):
+            # A removed search result or absent season is not an account fault.
+            # Do not let a few missing titles disable all metadata requests.
+            db.audit('metadata_missing','资料源条目不存在，跳过此候选；账号未熔断',row['id'],{'status':404})
+            raise
         with db.tx() as c:
             c.execute("UPDATE connectors SET failures=failures+1, circuit_until=CASE WHEN %s THEN now()+interval '365 days' WHEN failures>=2 OR %s=429 THEN now()+%s*interval '1 second' ELSE circuit_until END,health=health||%s WHERE id=%s",
                       (e.permanent and e.status in (401,403), e.status, min(86400, max(60, e.retry_after)), Jsonb({'status': e.status, 'message': e.safe_message}), row['id']))

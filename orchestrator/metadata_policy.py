@@ -35,7 +35,11 @@ def exact(values,parsed,source):
         hit=title_identity.matches_names(parsed['title'],names,parsed.get('year'))
         metadata=None
         if source in ('tmdb','tvdb') and (not hit and len(values)<=3 or hit and season_year_check and exact_count<=3):
-            metadata=media.metadata({'source':source,'media_id':int(value['id']),'media_type':parsed['media_type'],**({'season':parsed['season']} if parsed.get('season') is not None else {})},parsed['title'])
+            try:
+                metadata=media.metadata({'source':source,'media_id':int(value['id']),'media_type':parsed['media_type'],**({'season':parsed['season']} if parsed.get('season') is not None else {})},parsed['title'])
+            except UpstreamError as error:
+                if error.status==404:continue
+                raise
             hit=title_identity.compatible(parsed['title'],metadata,{'source':source,'media_id':int(value['id']),'media_type':parsed['media_type']})
         date=str(value.get('first_air_date') or value.get('release_date') or '')
         valid_year=not parsed.get('year') or date.startswith(str(parsed['year']))

@@ -72,6 +72,28 @@ def test_local_metadata_queue_delay_is_not_a_provider_failure(monkeypatch):
     with db.tx() as c:assert not c.execute("SELECT 1 FROM audit WHERE category='metadata_source_fallback'").fetchone()
 
 
+def test_missing_metadata_candidate_does_not_hide_valid_next_result(monkeypatch):
+    from orchestrator.adapters import UpstreamError
+    monkeypatch.setattr(media,'metadata',lambda *a:(_ for _ in ()).throw(UpstreamError('absent',404)))
+    good={'id':42009,'name':'黑镜','original_name':'Black Mirror','first_air_date':'2011-12-04'}
+    results=[{'id':262508,'name':'obsolete search entry','first_air_date':'2011-01-01'},good]
+    assert metadata_policy.exact(results,{'title':'黑镜','media_type':'tv','season':1,'year':2011},'tmdb')==[good]
+
+
+def test_metadata_not_found_does_not_open_account_circuit():
+    from orchestrator.adapters import account_slot,UpstreamError
+    a=account()
+    with db.tx() as c:c.execute("UPDATE connectors SET kind='tmdb' WHERE id=%s",(a['id'],))
+    a['kind']='tmdb'
+    for _ in range(4):
+        with db.tx() as c:c.execute('UPDATE connectors SET next_allowed=now() WHERE id=%s',(a['id'],))
+        with pytest.raises(UpstreamError):
+            with account_slot(a):raise UpstreamError('not found',404)
+    with db.tx() as c:
+        live=c.execute('SELECT failures,circuit_until FROM connectors WHERE id=%s',(a['id'],)).fetchone()
+        assert live['failures']==0 and live['circuit_until'] is None
+
+
 def test_bounded_probe_can_finish_behind_manual_queue_but_never_ahead_of_playback():
     from orchestrator import probe_guard
     from orchestrator.adapters import account_slot

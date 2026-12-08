@@ -54,6 +54,19 @@ def test_controlled_probe_shares_account_capacity_and_releases_on_failure():
         with pytest.raises(HTTPException):probe_guard.require_permission(row(rid))
     with db.tx() as c:assert c.execute("SELECT count(*) AS n FROM account_leases WHERE scope LIKE 'probe:%%'").fetchone()['n']==0
 
+
+def test_background_probes_are_serialized_across_different_media_and_release():
+    from orchestrator.adapters import Deferred
+    with probe_guard.permission('first'):
+        with pytest.raises(Deferred):
+            with probe_guard.permission('second'):pytest.fail('overlapping ffprobe')
+        with db.tx() as c:
+            assert c.execute("SELECT count(*) AS n FROM operation_leases WHERE key LIKE 'probe:%%'").fetchone()['n']==2
+    with pytest.raises(RuntimeError):
+        with probe_guard.permission('second'):raise RuntimeError('probe failed')
+    with probe_guard.permission('third'):pass
+    with db.tx() as c:assert c.execute("SELECT count(*) AS n FROM operation_leases WHERE key LIKE 'probe:%%'").fetchone()['n']==0
+
 def test_head_compatibility_requires_the_authenticated_backend_capability(monkeypatch):
     parent,tv,_=setup(monkeypatch)
     monkeypatch.setattr(cloud_checks,'http_probe',lambda *a,**k:{'direct_link':True,'range':True,'head':False,'size':123})

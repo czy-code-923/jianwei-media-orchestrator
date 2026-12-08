@@ -100,3 +100,20 @@ def test_pending_equivalent_automatically_prioritizes_original_without_duplicate
         original=c.execute('SELECT context,next_run<=now() AS due FROM jobs WHERE id=%s',(first['id'],)).fetchone()
         assert original['context']['dedup_dependency'] and original['due']
         assert c.execute('SELECT count(*) AS n FROM jobs').fetchone()['n']==2
+
+
+def test_native_source_id_avoids_redundant_directory_walk_but_rejects_trash(monkeypatch):
+    from orchestrator import cloud_mirrors
+    from orchestrator.adapters import UpstreamError
+    calls=[];area={'aid':1}
+    class Provider:
+        addition={'root_folder_id':'0'}
+        def request(self,method,path,**kw):
+            calls.append(path)
+            return {'data':[dict(fid='12',cid='55',n='movie.mkv',s=100,sha='a'*40,**area)]}
+    monkeypatch.setattr(cloud_mirrors,'Share115',lambda *a:Provider())
+    source={'provider_file_id':'12','path':'/drive/movie.mkv','size':100,'provider_hash':'a'*40}
+    assert cloud_mirrors.file_info(source,{'config':{'root':'/drive'}})[1]=='12'
+    assert calls==['/files/get_info']
+    area['aid']=120
+    with pytest.raises(UpstreamError,match='正常文件区'):cloud_mirrors.file_info(source,{'config':{'root':'/drive'}})

@@ -22,7 +22,11 @@ def file_info(source,account,verify_path=True):
     values=[v for v in values if str(v.get('fid','')).isdigit() and v.get('n')==posixpath.basename(source['path']) and int(v.get('s',-1))==source['size'] and source['provider_hash'] and str(v.get('sha','')).lower()==source['provider_hash'].lower()]
     if len(values)!=1:raise UpstreamError('云端副本来源缺少唯一强散列证明，未创建分享或复制',permanent=True)
     value=values[0]
-    if verify_path:
+    if str(value.get('aid','1')) not in ('1',''):raise UpstreamError('副本来源已移出正常文件区，等待删除或路径核对',permanent=True)
+    # A stable ID plus exact hash/size/name proves the source. A whole-account
+    # mount has no narrower path boundary to traverse again. Restricted mounts
+    # still verify the returned parent path before sharing any file.
+    if verify_path and str(api.addition.get('root_folder_id') or '0')!='0':
         listing=api.request('GET','/files',params={'aid':1,'cid':value['cid'],'offset':0,'limit':1,'format':'json'})
         from .path_repair import native_path
         if native_path(account,listing,value['n'],str(api.addition.get('root_folder_id') or '0'))!=source['path']:raise UpstreamError('来源文件已移动，等待原映射修复；未跨目录猜测',permanent=True)

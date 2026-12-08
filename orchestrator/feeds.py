@@ -94,7 +94,8 @@ class Share115:
         before_send=kwargs.pop('before_send',None)
         host='https://115cdn.com' if path.startswith('/webapi/share/snap') else 'https://webapi.115.com'
         endpoint(host)
-        with account_slot(self.row),httpx.Client(timeout=40,trust_env=False,follow_redirects=False) as client:
+        from .network_pool import provider_client
+        with account_slot(self.row),provider_client() as client:
             if before_send:before_send()
             try:r=client.request(method,host+path,headers={'Cookie':self.cookie,'User-Agent':'Mozilla/5.0','Referer':'https://115.com/'},**kwargs)
             except httpx.HTTPError as e:raise UpstreamError('115 分享连接失败') from e

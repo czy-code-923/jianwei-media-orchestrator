@@ -12,6 +12,16 @@ def supports(kind,source):
     types=providers.CATALOG[source]['types']
     return kind in types or kind=='tv' and 'animation' in types
 
+def release_year(value,parsed,source):
+    """Festival and theatrical years differ. Require provider release evidence."""
+    year=parsed.get('year');date=str(value.get('release_date') or '')
+    if not year or date.startswith(str(year)):return True
+    if source!='tmdb' or not date[:4].isdigit() or abs(int(date[:4])-int(year))>1:return False
+    rows=db.connectors('tmdb')
+    if not rows:return False
+    releases=media.TMDB(rows[0]).get('movie/'+str(value['id'])+'/release_dates')
+    return any(str(d.get('release_date','')).startswith(str(year)) for country in releases.get('results',[]) for d in country.get('release_dates',[]))
+
 def exact(values,parsed,source):
     from . import title_identity
     matches=[]
@@ -19,7 +29,8 @@ def exact(values,parsed,source):
     for value in values:
         date=str(value.get('first_air_date') or value.get('release_date') or '')
         season_year_check=bool(parsed.get('year') and not date.startswith(str(parsed['year'])) and parsed['media_type']=='tv' and parsed.get('season'))
-        if parsed.get('year') and not date.startswith(str(parsed['year'])) and not season_year_check:continue
+        movie_year_check=bool(parsed.get('year') and not date.startswith(str(parsed['year'])) and parsed['media_type']=='movie' and source=='tmdb' and date[:4].isdigit() and abs(int(date[:4])-int(parsed['year']))<=1)
+        if parsed.get('year') and not date.startswith(str(parsed['year'])) and not season_year_check and not movie_year_check:continue
         names=[value.get(k,'') for k in ('title','name','original_title','original_name')]
         hit=title_identity.matches_names(parsed['title'],names,parsed.get('year'))
         metadata=None
@@ -28,6 +39,7 @@ def exact(values,parsed,source):
             hit=title_identity.compatible(parsed['title'],metadata,{'source':source,'media_id':int(value['id']),'media_type':parsed['media_type']})
         date=str(value.get('first_air_date') or value.get('release_date') or '')
         valid_year=not parsed.get('year') or date.startswith(str(parsed['year']))
+        if hit and movie_year_check and exact_count<=3:valid_year=release_year(value,parsed,source)
         if season_year_check and metadata:
             season=metadata.get('_season') or next((x for x in metadata.get('_seasons',[]) if int(x.get('season_number',0))==int(parsed['season'])),{})
             valid_year=valid_year or str(season.get('air_date','')).startswith(str(parsed['year']))
@@ -51,7 +63,11 @@ def match(parsed,source=''):
             found_canonical=exact(resolved,parsed,'tmdb')
             if len(found_canonical)==1:return {'source':'tmdb','media_id':int(found_canonical[0]['id']),'metadata_links':{source:str(found[0]['id'])}},''
             if len(found_canonical)>1:return None,'辅助资料对应多个影视身份，请手动指定'
-        except (UpstreamError,Deferred,HTTPException) as error:
+        except Deferred:
+            # Local concurrency/spacing is not a failed metadata provider. Keep
+            # the current resource queued without misleading failure alerts.
+            raise
+        except (UpstreamError,HTTPException) as error:
             errors.append(source)
             db.audit('metadata_source_fallback','资料源暂不可用，尝试下一个已配置且适用的资料源',source)
     if errors:raise UpstreamError('已配置资料源暂未完成匹配：'+', '.join(errors),retry_after=600)

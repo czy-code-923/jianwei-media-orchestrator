@@ -37,8 +37,13 @@ def parse(path):
     path=unicodedata.normalize('NFKC',path)
     parts=list(PurePosixPath(path.replace('\\','/')).parts);filename=parts[-1];stem=PurePosixPath(filename).stem
     if re.search(r'\d{8,}|\d{4}-\d{2}-\d{2}',stem):return {'manual_reason':'文件名包含采集时间戳或随机编号，需手动指定资料'}
-    season_values=[]
+    season_values=[];season_ranges=[]
     for component in parts:
+        season_range=re.search(r'(?i)(?<![A-Za-z0-9])S(\d{1,3})\s*[-~至到]\s*S(\d{1,3})(?![A-Za-z0-9])',component)
+        if season_range:
+            low,high=map(int,season_range.groups())
+            if low>high:return {'manual_reason':'合集季数范围无效，需手动指定'}
+            season_ranges.append((low,high));continue
         match=re.search(r'(?i)(?:Season[ ._-]*|\bS)(\d{1,3})(?:\b|E)|第([零一二三四五六七八九十\d]+)季',component)
         if match:season_values.append(int(match[1]) if match[1] else number(match[2]))
     for component in parts:
@@ -55,6 +60,7 @@ def parse(path):
     seasons=set(x for x in season_values if x is not None)
     if len(seasons)>1:return {'manual_reason':'文件夹与文件名的季数冲突，需手动指定'}
     season=next(iter(seasons),None)
+    if season is not None and any(not low<=season<=high for low,high in season_ranges):return {'manual_reason':'单集季数不在文件夹合集范围内，需手动指定'}
     if episode is None:
         match=re.search(r'(?i)(?:(?:第\s*)?(?<!\d)(\d{1,4})\s*[集话話](?=$|[ ._\-\[【(（])|(?:^|[ ._\[-])E(?:P)?[ ._-]*(\d{1,4})(?:\b|[ ._\]-]))',stem)
         if match:episode=int(match[1] or match[2])

@@ -37,6 +37,18 @@ def eligible(row,policy,rows):
 
 def fingerprint(candidate):return digest(str(candidate['source'])+'\0'+str(candidate['id']))
 
+def acquired_collections(identity):
+    """Reuse a successfully acquired pack across episodes, without a site visit."""
+    with db.tx() as c:
+        rows=c.execute("""SELECT j.context->'candidate' AS candidate FROM jobs j
+          JOIN feeds f ON f.id::text=j.context->>'dian_feed_id'
+          WHERE j.identity->>'source'=%s AND j.identity->>'media_id'=%s
+          AND j.identity->>'media_type'=%s AND j.identity->>'season'=%s
+          AND f.config->>'deleted' IS DISTINCT FROM 'true'
+          AND j.context->'candidate'->>'kind'='cloud_share'
+          ORDER BY j.updated_at DESC LIMIT 100""",(identity.get('source'),str(identity.get('media_id')),identity.get('media_type'),str(identity.get('season',0)))).fetchall()
+    return [r['candidate']|{'dian_unlocked':True} for r in rows if media.release_scope(r['candidate'].get('title','')).get('pack')]
+
 def rank(candidates,policy,rows,rejected=()):
     selected=[];seen=set();preferred=policy.get('site_ids',[]);desired=policy.get('quality','2160p')
     for x in candidates:
@@ -54,7 +66,9 @@ def rank(candidates,policy,rows,rejected=()):
         row=rows[x['source']];cfg=row['config'];source=cfg.get('download_site_id') or x['source']
         prefer=int(source in preferred or x['source'] in preferred)
         quality=media.quality(x['title'])['resolution']
-        return ((prefer if policy.get('source_mode')=='prefer' else 0),quality==desired,media.resolution_rank(quality),int(cfg.get('download_priority',50)),int(x['seeders']),-int(x['size']),fingerprint(x))
+        unlocked_pack=bool(x.get('kind')=='cloud_share' and x.get('dian_unlocked') and media.release_scope(x['title']).get('pack'))
+        unlocked=bool(x.get('kind')=='cloud_share' and x.get('dian_unlocked'))
+        return ((prefer if policy.get('source_mode')=='prefer' else 0),quality==desired,unlocked_pack,unlocked,media.resolution_rank(quality),int(cfg.get('download_priority',50)),int(x['seeders']),-int(x['size']),fingerprint(x))
     return sorted(selected,key=key,reverse=True)
 
 def query(row,identity,title,policy,force=False):
@@ -84,7 +98,7 @@ def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=Fal
         # Explicit candidate pins a release; account bans and pause rules still apply.
         scoped=dict(policy,source_mode='only',site_ids=[selected['source']])
         return rank([selected] if media.matches(selected,identity,titles) else [],scoped,rows,rejected)
-    cached=[x for x in rss_rules.candidates(identity) if media.matches(x,identity,titles)]
+    cached=[x for x in [*acquired_collections(identity),*rss_rules.candidates(identity)] if media.matches(x,identity,titles)]
     single_auto=bool(identity.get('episode') and not force_api)
     candidates=rank([x for x in cached if not single_auto or x.get('kind')=='cloud_share' or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)
     # A suitable already-fetched release avoids extra PT search requests. If it

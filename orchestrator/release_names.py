@@ -4,7 +4,7 @@ import re,unicodedata
 CN='零一二三四五六七八九十百千两'
 SEP=r'[ ._\-]'
 TECH=r'(?:4320[pi]|2160[pi]|1440[pi]|1080[pi]|720[pi]|576[pi]|480[pi]|[48]K|UHD|FHD|WEB[ ._-]?(?:DL|RIP)|Blu[ ._-]?Ray|BDRIP|BRRIP|HDTV|REMUX|DVDRIP|DVD|HEVC|AVC|AV1|H[ ._-]?26[45]|X26[45]|AAC|DDP?|DTS|TRUEHD|ATMOS|HDR10?\+?|DOVI|DOLBY[ ._-]?VISION|10[ ._-]?BIT|CHS|CHT|ENG|JPN|GB|BIG5|简繁(?:中字|内封)?|中文字幕|国语|粤语|中字)'
-GROUPS={'mteam','mteamtv','mweb','pterweb','ourtv','ubweb','hdsweb','hdsky','hdarea','chdbits','chd','cmct','wiki','frds','beast','ttg','pthome','hhweb','hdchina','hares','framestor','ctrlhd','vcb-studio','pt','rss'}
+GROUPS={'mteam','mteamtv','mweb','pterweb','ourtv','ubweb','hdsweb','hdsky','hdarea','chdbits','chd','cmct','wiki','frds','beast','ttg','pthome','hhweb','hdchina','hares','framestor','ctrlhd','vcb-studio','leaguenf','byndr','pt','rss'}
 
 def normalize(text):return unicodedata.normalize('NFKC',str(text)).replace('–','-').replace('—','-').replace('～','~')[:4096]
 
@@ -65,7 +65,7 @@ def titles(text):
     text=re.split(r'\[(?:\d{1,3})(?:v\d)?\]|\s-\s\d{1,3}(?:v\d)?(?:$|\s)',text)[0]
     text=text.strip(' ._-')
     text=re.sub(r'(?i)[ ._-]+(?:the[ ._-]+)?complete[ ._-]+(?:series|collection|seasons?)$|[ ._-]+(?:全集|全系列)$','',text)
-    chunks=re.split(r'\s*[/|]\s*|[\[\]【】]',text)
+    chunks=re.split(r'\s*[/|]\s*|[\[\]【】〖〗「」『』]',text)
     result=[]
     for chunk in chunks:
         chunk=re.sub(r'[._]+',' ',chunk).strip(' -()（）')

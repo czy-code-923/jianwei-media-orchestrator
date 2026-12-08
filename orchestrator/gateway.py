@@ -142,7 +142,7 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
     if enforce and method!='HEAD' and connector_id is None:
         from . import dynamic_mirrors
         preparing=dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer)
-        if preparing and not _spillover_waited:
+        if preparing and not _spillover_waited and not dynamic_mirrors.ready_capacity(rows,viewer):
             from .play_deadline import remaining
             seconds=min(5,int(db.setting('gateway_policy',{}).get('spillover_wait_seconds',0)))
             until=time.monotonic()+min(seconds,max(0,(remaining() or 16)-5))
@@ -339,10 +339,10 @@ def source(rid:uuid.UUID,request:Request,sig:str=''):
         raise HTTPException(503,'资源尚未映射')
     if request.method=='HEAD' and row['size']>0:
         return Response(headers={'Content-Length':str(row['size']),'Content-Type':mimetypes.guess_type(row['path'])[0] or 'application/octet-stream','Accept-Ranges':'bytes','Cache-Control':'no-store'})
-    from .probe_guard import require_permission
-    require_permission(row)
+    from .probe_guard import resolving
     ua=request.headers.get('user-agent','');ip=request.client.host
-    result=choose(row['emby_item_id'],ua,ip,enforce=False,media_source_id=row['emby_source_id'],delivery=True,connector_id=row['connector_id'])
+    with resolving(row):
+        result=choose(row['emby_item_id'],ua,ip,enforce=False,media_source_id=row['emby_source_id'],delivery=True,connector_id=row['connector_id'])
     if result['mode']=='proxy':
         return stream_proxy.response(stream_proxy.Request(ticket=result['ticket'],method=request.method,range=request.headers.get('range',''),if_range=request.headers.get('if-range',''),viewer=digest(ip+'\0'+ua),ua=ua,ip=ip))
     return RedirectResponse(result['url'],302,

@@ -66,6 +66,15 @@ class Dianying(Adapter):
         cache_key='dian-acquire:'+str(self.row['id'])+':'+str(candidate['id'])
         cached=unseal(db.setting(cache_key,''))
         if cached.get('until',0)>time.time():return cached['url']
+        # A previous successful acquisition already saved the encrypted link.
+        # Reuse it for another episode; the share reader validates availability.
+        with db.tx() as c:
+            old=c.execute("""SELECT f.secret FROM jobs j JOIN feeds f ON f.id::text=j.context->>'dian_feed_id'
+              WHERE j.context->'candidate'->>'source'=%s AND j.context->'candidate'->>'id'=%s
+              AND f.config->>'deleted' IS DISTINCT FROM 'true' ORDER BY f.created_at DESC LIMIT 1""",(str(self.row['id']),str(candidate['id']))).fetchone()
+        if old:
+            saved=unseal(old['secret'])
+            if saved.get('url'):return saved['url']
         day=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat();key=candidate['id'];allowed=False
         if not candidate.get('dian_unlocked'):
             cost=int(candidate.get('dian_cost',0));limit=int(self.cfg.get('max_unlock_points',0))

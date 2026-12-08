@@ -88,7 +88,7 @@ def transition(job, state, progress, context=None, wait=1):
 
 def claim(owner,manual_only=False):
     with db.tx() as c:
-        row=c.execute("SELECT * FROM jobs WHERE (state NOT IN ('completed','failed','cancelled','blocked') OR (state='blocked' AND cancel_requested)) AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true' OR cancel_requested) AND (lease_until IS NULL OR lease_until<now()) ORDER BY (context ? 'dian_feed_id' AND EXISTS(SELECT 1 FROM feed_entries e WHERE e.feed_id::text=jobs.context->>'dian_feed_id' AND e.state='completed') AND NOT EXISTS(SELECT 1 FROM feed_entries e WHERE e.feed_id::text=jobs.context->>'dian_feed_id' AND e.state IN ('pending','transferring','importing'))) DESC,(context->>'manual_run'='true') DESC NULLS LAST,(context->>'share_origin'='true') DESC NULLS LAST,(policy ? '_subscription_id') DESC,next_run,created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
+        row=c.execute("SELECT * FROM jobs WHERE (state NOT IN ('completed','failed','cancelled','blocked') OR (state='blocked' AND cancel_requested)) AND next_run<=now() AND (NOT %s OR context->>'manual_run'='true' OR cancel_requested) AND (lease_until IS NULL OR lease_until<now()) ORDER BY (context ? 'dian_feed_id' AND EXISTS(SELECT 1 FROM feed_entries e WHERE e.feed_id::text=jobs.context->>'dian_feed_id' AND e.state='completed') AND NOT EXISTS(SELECT 1 FROM feed_entries e WHERE e.feed_id::text=jobs.context->>'dian_feed_id' AND e.state IN ('pending','transferring','importing'))) DESC,(context->>'manual_run'='true') DESC NULLS LAST,(context->>'share_origin'='true') DESC NULLS LAST,(policy ? '_subscription_id') DESC,(context->>'dedup_dependency'='true') DESC NULLS LAST,next_run,created_at FOR UPDATE SKIP LOCKED LIMIT 1",(manual_only,)).fetchone()
         if not row:
             return None
         return c.execute("UPDATE jobs SET lease_owner=%s,lease_until=now()+interval '120 seconds' WHERE id=%s RETURNING *",(owner,row['id'])).fetchone()
@@ -202,7 +202,16 @@ def step(job):
                 failed=c.execute("SELECT error FROM feed_entries WHERE feed_id=%s AND state='review' LIMIT 1",(uuid.UUID(ctx['dian_feed_id']),)).fetchone()
                 missing=c.execute("SELECT 1 FROM feeds f WHERE f.id=%s AND f.config->>'intake_scan_complete'='true' AND NOT EXISTS(SELECT 1 FROM feed_entries e WHERE e.feed_id=f.id) LIMIT 1",(uuid.UUID(ctx['dian_feed_id']),)).fetchone()
             if failed:raise UpstreamError('癫影分享转存需要处理，请到网盘分享记录查看错误；未重复解锁',permanent=True)
-            if missing:raise UpstreamError('分享已读取，但没有可确认的目标季集；未转存其他集，请核对来源或在处理问题中更换资源',permanent=True)
+            if missing:
+                # A fully read collection can truthfully lack this episode.
+                # Exclude only this candidate for this job and try other already
+                # authorized sources. Do not retry an uncertain transfer here.
+                ctx.setdefault('rejected_candidates',[]).append(__import__('orchestrator.sources',fromlist=['fingerprint']).fingerprint(ctx['candidate']))
+                ctx['rejected_candidates']=ctx['rejected_candidates'][-100:]
+                ctx['source_retry_at']=int(time.time())+21600
+                with db.tx() as c:c.execute("UPDATE feeds SET enabled=false,manual_requested=false,config=config||'{\"intake_superseded\":true}'::jsonb WHERE id=%s",(uuid.UUID(ctx['dian_feed_id']),))
+                ctx.pop('dian_feed_id');ctx.pop('candidate',None)
+                transition(job,'searching',0,ctx,1);return
             transition(job,'searching',10,ctx,30);return
         from . import sources
         if ctx.get('source_retry_at') and time.time()>=ctx['source_retry_at']:

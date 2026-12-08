@@ -9,6 +9,17 @@ def family(row):return scheduling.profile(row['config'].get('driver',''))['provi
 
 def native(a,b):return a['config'].get('driver')==b['config'].get('driver')=='115 Cloud'
 
+def ready_capacity(rows,viewer):
+    """Advisory local check only; reserve() still enforces the atomic limit."""
+    with db.tx() as c:
+        for r in rows:
+            if r['config'].get('playback_enabled') is False or r['config'].get('playback_helper_for'):continue
+            if r.get('health',{}).get('direct_backoff_until',0)>time.time():continue
+            total,limit,_=play_capacity.limits(r['config']);used=play_capacity.usage(c,r['connector_id'])
+            if c.execute('SELECT 1 FROM playback_leases WHERE connector_id=%s AND viewer=%s AND expires_at>now()',(r['connector_id'],viewer)).fetchone():return True
+            if used['playing']<limit and used['playing']+used['background']<total:return True
+    return False
+
 
 def request(rows,viewer,urgent=False):
     cfg=replicas.policy()

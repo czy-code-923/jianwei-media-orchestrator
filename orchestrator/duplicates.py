@@ -13,12 +13,21 @@ def before_import(job):
         twins=[t for t in twins if t['identity'].get('library_id')==r['identity'].get('library_id')]
         from . import recognition
         canonical=recognition.equivalent(r)
-        if not canonical and any(t['emby_item_id'] for t in twins):raise Deferred('等价文件已有待核实的入库映射，未新建重复STRM；请先处理原任务',retry_after=300)
-        if not canonical and twins:
+        pending=not canonical and any(t['emby_item_id'] for t in twins)
+        if pending:
+            # Nudge an active original once per 15 minutes. Do not silently
+            # restart an explicitly cancelled, blocked or failed task.
+            c.execute("""UPDATE jobs SET context=context||jsonb_build_object('dedup_dependency',true,'dedup_nudged_at',extract(epoch FROM now())::bigint),next_run=least(next_run,now())
+              WHERE state NOT IN ('failed','cancelled','blocked','completed') AND id<>%s
+              AND coalesce((context->>'dedup_nudged_at')::bigint,0)<extract(epoch FROM now())-900
+              AND EXISTS(SELECT 1 FROM jsonb_array_elements(coalesce(jobs.context->'files','[]')) f WHERE f->>'id'=ANY(%s))""",(job['id'],[str(t['id']) for t in twins if t['emby_item_id']]))
+        if not canonical and not pending and twins:
             leader=c.execute("""SELECT j.id FROM jobs j WHERE j.state NOT IN ('failed','cancelled','blocked','completed')
               AND EXISTS(SELECT 1 FROM jsonb_array_elements(coalesce(j.context->'files','[]')) f
                 WHERE f->>'id'=ANY(%s)) ORDER BY j.created_at,j.id LIMIT 1""",([str(r['id'])]+[str(t['id']) for t in twins],)).fetchone()
             if leader and leader['id']!=job['id']:raise Deferred('相同身份与强散列的副本正在入库，等待复用同一STRM与原生媒体',retry_after=30)
+    # Defer after committing the nudge; raising inside tx would undo it.
+    if pending:raise Deferred('相同文件的原入库映射正在核实，已安排自动恢复；完成后复用同一STRM，无需重复执行',retry_after=300)
     if not canonical:return False
     from . import recognition
     result=recognition.queue_resource(r['id'],merge_only=True)

@@ -1,9 +1,19 @@
 """Only explicit, bounded import probes may follow a private STRM source."""
 import uuid
+from contextvars import ContextVar
 from contextlib import contextmanager
 from fastapi import HTTPException
 from . import db
 from .adapters import Deferred
+
+active=ContextVar('controlled_probe_resolution',default=False)
+
+@contextmanager
+def resolving(resource):
+    require_permission(resource)
+    token=active.set(True)
+    try:yield
+    finally:active.reset(token)
 
 @contextmanager
 def permission(item_id):

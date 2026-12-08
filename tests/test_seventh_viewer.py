@@ -79,10 +79,10 @@ def test_playback_pressure_copy_runs_before_old_pool_work_without_extending_dead
     assert t['context']['playback_priority'] and t['context']['retention_days']==3
 
 
-def test_soft_watermark_waits_briefly_for_verified_mapping_without_sending_slow_copy_in_request(monkeypatch):
+def test_full_primary_waits_briefly_for_verified_mapping_without_copy_in_request(monkeypatch):
     a,b,ids=setup(monkeypatch)
     db.save_setting('gateway_policy',{'dynamic_enabled':True,'auto_targets':True,'pressure_ratio':.7,'spillover_wait_seconds':2})
-    for i in range(5):assert gateway.reserve(a['id'],'other'+str(i),'occupied'+str(i))
+    for i in range(6):assert gateway.reserve(a['id'],'other'+str(i),'occupied'+str(i))
     copied=__import__('threading').Event()
     def publish():
         time.sleep(.25)
@@ -98,12 +98,12 @@ def test_soft_watermark_waits_briefly_for_verified_mapping_without_sending_slow_
         assert not c.execute('SELECT 1 FROM replica_tasks').fetchone()
 
 
-def test_soft_watermark_timeout_preserves_existing_free_primary_slot(monkeypatch):
+def test_soft_watermark_starts_immediately_on_free_primary_while_copying_asynchronously(monkeypatch):
     a,b,ids=setup(monkeypatch)
     db.save_setting('gateway_policy',{'dynamic_enabled':True,'auto_targets':True,'pressure_ratio':.7,'spillover_wait_seconds':1})
     for i in range(5):assert gateway.reserve(a['id'],'other'+str(i),'occupied'+str(i))
     started=time.monotonic();gateway.choose('film6','test','ip',viewer='sixth',media_source_id='v6')
-    assert 1<=time.monotonic()-started<3
+    assert time.monotonic()-started<1
     with db.tx() as c:
         assert c.execute("SELECT connector_id FROM playback_leases WHERE viewer='sixth'").fetchone()['connector_id']==a['id']
         assert c.execute('SELECT 1 FROM mirror_demands WHERE source_id=%s',(ids[6],)).fetchone()

@@ -31,7 +31,10 @@ def enqueue(c,job,force=False):
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,212))',(key,))
         # Rolling-upgrade compatibility: a parent may complete after its child
         # already sent the old path-based event. Reuse that delivered evidence.
-        old=c.execute("SELECT j.context FROM notification_outbox n JOIN jobs j ON j.id=n.job_id WHERE j.asset_key=%s AND n.state IN ('pending','sent') ORDER BY n.sent_at DESC NULLS LAST,n.id LIMIT 100",(job['asset_key'],)).fetchall()
+        old=c.execute("""SELECT j.context FROM notification_outbox n JOIN jobs j ON j.id=n.job_id
+          WHERE j.asset_key=%s AND n.state IN ('pending','sent') AND n.event_key NOT LIKE 'v2:%%'
+          AND (j.created_at>=(SELECT created_at FROM jobs WHERE id=%s) OR n.sent_at>=(SELECT created_at FROM jobs WHERE id=%s))
+          ORDER BY n.sent_at DESC NULLS LAST,n.id LIMIT 100""",(job['asset_key'],job['id'],job['id'])).fetchall()
         if any(content_proofs(c,r['context'].get('files',[]))==proofs for r in old):return
     if force:key+=':'+uuid.uuid4().hex
     identity=job['identity'];size=sum(f.get('size',0) for f in job['context'].get('files',[]))
@@ -39,7 +42,7 @@ def enqueue(c,job,force=False):
         resources=c.execute("SELECT DISTINCT ON(emby_source_id) identity,size FROM resources WHERE available AND verified_at IS NOT NULL AND emby_item_id=%s ORDER BY emby_source_id,verified_at DESC",(job['context'].get('emby_id',''),)).fetchall()
         if resources:identity=resources[0]['identity'];size=sum(r['size'] for r in resources)
     c.execute('INSERT INTO notification_outbox(id,event_key,job_id,payload) VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING',
-              (uuid.uuid4(),key,job['id'],Jsonb({'title':job['title'],'identity':identity,'emby_id':job['context'].get('emby_id',''),'size':size})))
+              (uuid.uuid4(),key,job['id'],Jsonb({'title':job['title'],'identity':identity,'emby_id':job['context'].get('emby_id',''),'size':size,'content_proofs':proofs})))
 
 def caption(payload,metadata):
     identity=payload['identity'];title=metadata.get('_title') or payload['title']

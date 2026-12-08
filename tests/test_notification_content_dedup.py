@@ -42,3 +42,13 @@ def test_new_version_keeps_its_own_announcement():
         c.execute('UPDATE jobs SET context=%s WHERE id=%s',(Jsonb(child['context']),child['id']))
         notifications.enqueue(c,child)
         assert c.execute('SELECT count(*) AS n FROM notification_outbox').fetchone()['n']==2
+
+def test_same_path_same_size_replacement_uses_immutable_event_proof():
+    parent,child,rid=jobs()
+    with db.tx() as c:
+        notifications.enqueue(c,parent)
+        c.execute('UPDATE resources SET provider_hash=%s WHERE id=%s',('b'*40,rid))
+        notifications.enqueue(c,child)
+        rows=c.execute('SELECT payload FROM notification_outbox').fetchall()
+        assert len(rows)==2
+        assert {r['payload']['content_proofs'][0][0] for r in rows}=={'hash:'+'a'*40,'hash:'+'b'*40}

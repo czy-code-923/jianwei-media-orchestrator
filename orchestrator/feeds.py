@@ -184,6 +184,10 @@ def entry_identity(feed,title):
     # A collection share title may contain a sample S01E01 filename. The
     # actual leaf wins; otherwise every child can be mistaken for that sample.
     leaf=posixpath.basename(title.replace('\\','/'))
+    if identity.get('season'):
+        for parent in title.replace('\\','/').split('/')[:-1]:
+            parent_season=media.release_scope(parent).get('season')
+            if parent_season is not None and int(parent_season)!=int(identity['season']):return {}
     ep=media.episode_number(leaf)
     if not ep and identity.get('media_type')=='tv' and identity.get('season'):
         from .naming import parse

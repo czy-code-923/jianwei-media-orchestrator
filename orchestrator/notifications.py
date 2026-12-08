@@ -26,15 +26,16 @@ def enqueue(c,job,force=False):
     settings=db.setting('notifications',{})
     if not force and (not settings.get('enabled') or not job['context'].get('organized')):return
     proofs=content_proofs(c,job['context'].get('files',[]))
-    key='v2:'+digest(job['asset_key']+'\0'+json.dumps(proofs))
+    identity_key=media.asset_key(job['identity'])
+    key='v2:'+digest(identity_key+'\0'+json.dumps(proofs))
     if not force:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,212))',(key,))
         # Rolling-upgrade compatibility: a parent may complete after its child
         # already sent the old path-based event. Reuse that delivered evidence.
         old=c.execute("""SELECT j.context FROM notification_outbox n JOIN jobs j ON j.id=n.job_id
-          WHERE j.asset_key=%s AND n.state IN ('pending','sent') AND n.event_key NOT LIKE 'v2:%%'
+          WHERE split_part(j.asset_key,'@resource:',1)=%s AND n.state IN ('pending','sent') AND n.event_key NOT LIKE 'v2:%%'
           AND (j.created_at>=(SELECT created_at FROM jobs WHERE id=%s) OR n.sent_at>=(SELECT created_at FROM jobs WHERE id=%s))
-          ORDER BY n.sent_at DESC NULLS LAST,n.id LIMIT 100""",(job['asset_key'],job['id'],job['id'])).fetchall()
+          ORDER BY n.sent_at DESC NULLS LAST,n.id LIMIT 100""",(identity_key,job['id'],job['id'])).fetchall()
         if any(content_proofs(c,r['context'].get('files',[]))==proofs for r in old):return
     if force:key+=':'+uuid.uuid4().hex
     identity=job['identity'];size=sum(f.get('size',0) for f in job['context'].get('files',[]))

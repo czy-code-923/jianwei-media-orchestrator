@@ -305,6 +305,13 @@ def transfer_entry(entry):
         return True
     row=next((x for x in db.connectors('openlist') if str(x['id'])==cfg.get('target_account')),None)
     if not row:raise UpstreamError('目标网盘账号尚未启用',retry_after=3600)
+    if cfg.get('automatic_intake') and entry['state']=='pending':
+        from . import subscription_plan
+        with db.tx() as c:
+            existing=subscription_plan.mapped_versions(c,entry['identity'])
+            if subscription_plan.sufficient(existing,dict(cfg,upgrade_quality=True)):
+                c.execute("UPDATE feed_entries SET state='completed',error='相同季集已有已核实且满足画质的映射，跳过重复转存' WHERE id=%s",(entry['id'],))
+                return True
     if entry['size']<=0 or entry['size']>float(cfg.get('max_size_gb',1000))*1024**3:
         with db.tx() as c:c.execute("UPDATE feed_entries SET state='review' WHERE id=%s",(entry['id'],))
         return True

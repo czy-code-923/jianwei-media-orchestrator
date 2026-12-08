@@ -121,8 +121,15 @@ def step(job):
     emby=adapter(emby_rows[0])
     if job['state']=='searching':
         found=emby.find(identity)
+        upgrade_pending=bool(job['policy'].get('upgrade'))
+        if upgrade_pending and job['policy'].get('_subscription_id'):
+            from . import subscription_plan
+            with db.tx() as c:versions=subscription_plan.mapped_versions(c,identity)
+            # A feed child or manual import may have already satisfied this
+            # upgrade. Verify that mapped file below before completing parent.
+            if subscription_plan.sufficient(versions,job['policy']):upgrade_pending=False
         # 电影已有时验证实际文件或已核实的资源映射，避免幽灵条目被报为完成。
-        if not job['policy'].get('upgrade') and (identity['media_type'] in ('movie','music') or identity.get('episode')) and found:
+        if not upgrade_pending and (identity['media_type'] in ('movie','music') or identity.get('episode')) and found:
             item=found[0]
             path=item.get('Path','')
             mapped=False
@@ -154,7 +161,7 @@ def step(job):
             raise UpstreamError('缺少完整季集资料，需指定单集或补全资料',permanent=True)
         with db.tx() as c:
             existing=c.execute("SELECT * FROM resources WHERE available AND identity->>'source'=%s AND identity->>'media_id'=%s AND identity->>'media_type'=%s ORDER BY verified_at DESC NULLS LAST",(identity['source'],str(identity['media_id']),identity['media_type'])).fetchall()
-        if existing and not job['policy'].get('upgrade'):
+        if existing and not upgrade_pending:
             chosen=[]
             for resource in existing:
                 ep=media.episode_number(Path(resource['path']).name)

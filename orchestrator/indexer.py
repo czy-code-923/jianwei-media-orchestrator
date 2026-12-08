@@ -105,15 +105,22 @@ def subscriptions(manual_only=False):
                 c.execute('UPDATE subscriptions SET lease_until=NULL WHERE id=%s',(row['id'],));return True
             identities=[identity] if row['policy'].get('subscription_mode')=='collection' else [identity | {'season':int(ep['season_number']),'episode':int(ep['episode_number'])} for ep in episodes[:2000]]
             for ident in identities:
-                last=c.execute('SELECT state FROM jobs WHERE asset_key=%s ORDER BY generation DESC LIMIT 1',(media.asset_key(ident),)).fetchone()
-                if last and last['state']=='cancelled':continue
+                from . import subscription_plan
+                last=c.execute('SELECT * FROM jobs WHERE asset_key=%s ORDER BY generation DESC LIMIT 1',(media.asset_key(ident),)).fetchone()
+                if last and last['state']=='cancelled' and subscription_plan.cancelled_is_current(last,row):continue
                 policy=dict(row['policy'])|{'_subscription_id':str(row['id'])}
                 from . import subscription_dispatch
                 policy['execution_mode']=subscription_dispatch.mode(row['policy'])
+                versions=subscription_plan.mapped_versions(c,ident)
+                if subscription_plan.sufficient(versions,policy):continue
                 if policy.get('upgrade_quality'):
-                    versions=c.execute('SELECT labels FROM resources WHERE asset_key=%s AND available AND verified_at IS NOT NULL',(media.asset_key(ident),)).fetchall()
                     desired=media.resolution_rank(policy.get('quality','2160p'))
                     if versions and max(media.resolution_rank(x['labels'].get('resolution','unknown')) for x in versions)<desired:policy['upgrade']=True
+                if last and last['state']=='completed' and not versions:
+                    if int(policy.get('_selection_revision',0))<=int(last['policy'].get('_selection_revision',0)):continue
+                    # A new explicit range/refill may replace a completed task
+                    # whose media was removed. Routine polling cannot re-add it.
+                    policy['upgrade']=True
                 created=workflow.create_job(row['title'],ident,policy,conn=c)
                 c.execute("UPDATE jobs SET next_run=now() WHERE id=%s AND state='searching' AND context->>'_waiting_sources'='true'",(created['id'],))
             if refresh:c.execute('UPDATE subscriptions SET policy=policy||%s WHERE id=%s',(Jsonb({'_metadata_checked':int(time.time())}),row['id']))

@@ -46,7 +46,8 @@ def rank(candidates,policy,rows,rejected=()):
         billing=pt_accounting.billing_source(row,rows)
         if not policy.get('_include_metered') and pt_accounting.blocked_reason(billing,x):continue
         size=int(x.get('size',0));seeders=int(x.get('seeders',0))
-        if size<0 or not size and not x.get('rss') or size>float(policy.get('max_size_gb',1000))*1024**3 or seeders<=0:continue
+        cloud_slice=bool(policy.get('_cloud_episode') and x.get('kind')=='cloud_share' and media.release_scope(x['title']).get('pack'))
+        if size<0 or not size and not x.get('rss') or (size>float(policy.get('max_size_gb',1000))*1024**3 and not cloud_slice) or seeders<=0:continue
         if policy.get('upgrade') and policy.get('upgrade_quality') and media.resolution_rank(media.quality(x['title'])['resolution'])<media.resolution_rank(desired):continue
         seen.add(key);selected.append(dict(x))
     def key(x):
@@ -75,6 +76,9 @@ def query(row,identity,title,policy,force=False):
 
 def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=False):
     from . import rss_rules
+    # A cloud collection's advertised total is not the size of the one episode
+    # we transfer. The per-file limit is still enforced by the share worker.
+    policy=dict(policy,_cloud_episode=bool(identity.get('episode')))
     rows=catalog()
     if selected:
         # Explicit candidate pins a release; account bans and pause rules still apply.

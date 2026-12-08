@@ -1,5 +1,5 @@
 """TMDB navigation and normal UI; never impersonate a restricted SDK."""
-import json,os
+import json,os,time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import httpx
@@ -63,6 +63,9 @@ class Dianying(Adapter):
         return out
 
     def acquire(self,candidate,identity):
+        cache_key='dian-acquire:'+str(self.row['id'])+':'+str(candidate['id'])
+        cached=unseal(db.setting(cache_key,''))
+        if cached.get('until',0)>time.time():return cached['url']
         day=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat();key=candidate['id'];allowed=False
         if not candidate.get('dian_unlocked'):
             cost=int(candidate.get('dian_cost',0));limit=int(self.cfg.get('max_unlock_points',0))
@@ -81,6 +84,7 @@ class Dianying(Adapter):
         url,provider=normalize_link(value['url'])
         if provider['provider']!='115':raise UpstreamError('此网页来源暂只接已验证的115分享转存',permanent=True)
         with db.tx() as c:c.execute("UPDATE dian_unlocks SET state='complete',secret=%s WHERE connector_id=%s AND candidate=%s",(seal({'url':url}),self.row['id'],key))
+        db.save_setting(cache_key,seal({'url':url,'until':int(time.time())+1800}))
         return url
 
 def signin_one():

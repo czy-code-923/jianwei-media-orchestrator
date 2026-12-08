@@ -59,6 +59,12 @@ def native_path(account,data,name,root_id):
 def locate_native(task,resource,account):
     from .feeds import Share115
     provider=Share115(account);root_id=str(provider.addition.get('root_folder_id') or '0');ctx=task['context']
+    if 'candidate' in ctx and time.time()-float(ctx.get('lookup_checked_at',0))>120:
+        # Old queued repairs may carry a pre-delete location forever. A bounded
+        # ID recheck replaces that checkpoint; errors still do not imply delete.
+        for key in ('candidate','target','refreshed','provider_deleted','lookup_complete'):
+            ctx.pop(key,None)
+        checkpoint(task)
     if 'candidate' not in ctx:
         found=[];complete=False
         fid=resource['provider_file_id']
@@ -87,7 +93,7 @@ def locate_native(task,resource,account):
             info={'id':str(value.get('fid') or ''),'name':value.get('n',''),'size':value.get('s',-1),'sha1':value.get('sha',''),'is_dir':not bool(value.get('fid')),'cid':str(value.get('cid',''))}
             if matches(resource,info):valid.append(info)
         if len(valid)>1:raise UpstreamError('存在多个等价位置，请在资源详情选择目标，未猜测路径',permanent=True)
-        checkpoint(task,candidate=valid[0] if valid else None,lookup_complete=complete)
+        checkpoint(task,candidate=valid[0] if valid else None,lookup_complete=complete,lookup_checked_at=time.time())
     candidate=ctx['candidate']
     if not candidate:return None
     if not candidate['cid'].isdigit():raise UpstreamError('文件缺少有效父目录编号，未修改映射',permanent=True)

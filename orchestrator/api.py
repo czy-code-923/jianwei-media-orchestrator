@@ -426,6 +426,9 @@ def subscription(sid:uuid.UUID,body:Subscription):
         if not body.identity.get('season') or not 1<=low<=high<=10000 or high-low>=2000:raise HTTPException(400,'合集订阅需要明确季数及有效起止集数，一次最多2000集')
         body.policy['collection_only']=True
     with db.tx() as c:
+        from .subscription_plan import edit_policy
+        old=c.execute('SELECT * FROM subscriptions WHERE id=%s FOR UPDATE',(sid,)).fetchone()
+        body.policy=edit_policy(old,body.identity,body.policy)
         c.execute('INSERT INTO subscriptions(id,title,identity,policy,enabled,interval_seconds) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,identity=excluded.identity,policy=excluded.policy,enabled=excluded.enabled,interval_seconds=excluded.interval_seconds,next_run=now(),revision=subscriptions.revision+1',
                   (sid,body.title,Jsonb(body.identity),Jsonb(body.policy),body.enabled,body.interval_seconds))
     return {'ok':True}

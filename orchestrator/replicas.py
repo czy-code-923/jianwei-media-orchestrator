@@ -246,8 +246,9 @@ def one():
         while not stop.wait(25):
             with db.tx() as c:c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
     thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
-    from .mirror_runtime import active,phase
+    from .mirror_runtime import active,urgent,phase
     token=active.set(task['context'].get('method') in ('cloud115','share115'))
+    urgency=urgent.set(active.get() and (task['context'].get('purpose')=='playback_pressure' or bool(task['context'].get('playback_priority'))))
     try:
         started=time.monotonic()
         for _ in range(8):
@@ -265,7 +266,7 @@ def one():
         if failed:db.audit('replica_error',redacted_error(e),task['id'])
         with db.tx() as c:c.execute("UPDATE replica_tasks SET state=CASE WHEN %s THEN 'failed' ELSE state END,attempts=%s,error=%s,next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(getattr(e,'permanent',False) or attempt>=8,attempt,redacted_error(e),delay,task['id']))
     finally:
-        active.reset(token);stop.set();thread.join(timeout=1)
+        urgent.reset(urgency);active.reset(token);stop.set();thread.join(timeout=1)
         with db.tx() as c:c.execute('UPDATE replica_tasks SET lease_until=NULL WHERE id=%s',(task['id'],))
     return True
 

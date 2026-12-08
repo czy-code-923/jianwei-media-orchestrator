@@ -98,7 +98,8 @@ CAPABILITIES = {
 @contextmanager
 def account_slot(row, scope='api'):
     from .task_priority import manual
-    foreground=manual.get() and scope!='link'
+    from .mirror_runtime import urgent
+    foreground=(manual.get() or urgent.get()) and scope!='link'
     keep_waiter=False
     waiter=uuid.uuid4()
     if scope=='link':
@@ -125,6 +126,7 @@ def account_slot(row, scope='api'):
 @contextmanager
 def _account_slot(row, scope='api',waiter=None):
     from .task_priority import manual
+    from .mirror_runtime import urgent
     lease = uuid.uuid4()
     cfg = row['config']
     from .play_deadline import remaining,SlowResolution
@@ -146,7 +148,7 @@ def _account_slot(row, scope='api',waiter=None):
                 raise Deferred('播放直链正在排队，后台扫描与传输稍后继续',retry_after=10)
             if scope!='link' and c.execute("SELECT 1 FROM account_leases WHERE connector_id=%s AND scope='link' AND expires_at>now() LIMIT 1",(row['id'],)).fetchone():
                 raise Deferred('播放直链正在签发，后台扫描与传输稍后继续',retry_after=10)
-            if scope!='link' and not manual.get() and c.execute('SELECT 1 FROM account_task_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
+            if scope!='link' and not manual.get() and not urgent.get() and c.execute('SELECT 1 FROM account_task_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
                 raise Deferred('手动订阅或路径核对优先，自动化任务稍后继续',retry_after=10)
             wait=max(0,float(flags['delay']))
             if scope=='link' and waiter:

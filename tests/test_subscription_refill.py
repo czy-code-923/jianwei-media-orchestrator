@@ -1,4 +1,5 @@
 import time,uuid
+import pytest
 from types import SimpleNamespace
 from psycopg.types.json import Jsonb
 from orchestrator import db,media,workflow,indexer,subscription_plan,dianying,sources,feeds,path_repair
@@ -92,3 +93,18 @@ def test_automatic_share_skips_duplicate_before_any_provider_write(monkeypatch):
     monkeypatch.setattr(feeds,'Share115',lambda *a:(_ for _ in ()).throw(AssertionError('duplicate must not call provider')))
     assert feeds.transfer_entry(entry)
     with db.tx() as c:assert c.execute('SELECT state FROM feed_entries WHERE id=%s',(eid,)).fetchone()['state']=='completed'
+
+def test_pressure_copy_is_not_starved_by_manual_waiters_but_yields_to_real_link():
+    from orchestrator.adapters import account_slot,Deferred
+    from orchestrator.mirror_runtime import urgent
+    a=account()
+    with db.tx() as c:c.execute("INSERT INTO account_task_waiters VALUES(%s,%s,now()+interval '1 minute')",(uuid.uuid4(),a['id']))
+    with pytest.raises(Deferred):
+        with account_slot(a):pass
+    token=urgent.set(True)
+    try:
+        with account_slot(a):pass
+        with db.tx() as c:c.execute("INSERT INTO account_waiters VALUES(%s,%s,now()+interval '1 minute')",(uuid.uuid4(),a['id']))
+        with pytest.raises(Deferred):
+            with account_slot(a):pass
+    finally:urgent.reset(token)

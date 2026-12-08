@@ -7,6 +7,7 @@ from . import db
 from .adapters import UpstreamError,Deferred
 
 active=ContextVar('native_mirror_operation',default=False)
+urgent=ContextVar('playback_pressure_copy',default=False)
 
 @contextmanager
 def phase(task,name):

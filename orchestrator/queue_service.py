@@ -3,6 +3,15 @@ import threading,time
 from concurrent.futures import ThreadPoolExecutor
 from . import db,automation,queue_capacity
 
+def report(key,error):
+    # Error storage can fail in the same database outage that caused the task
+    # failure. Observability must never terminate the dispatch/recovery loop.
+    try:
+        from .observability import error as record
+        record(key,error)
+    except Exception:
+        print('queue_error',key,type(error).__name__,flush=True)
+
 class Lanes:
     def __init__(self):
         self.pool=ThreadPoolExecutor(max_workers=9,thread_name_prefix='intake')
@@ -20,7 +29,6 @@ class Lanes:
             if not old.done():continue
             try:old.result()
             except Exception as error:
-                from .observability import error as report
                 report(name[0],error)
             del self.running[name]
         for key,fn in actions.items():
@@ -41,7 +49,6 @@ def start(owner):
                     if time.monotonic()-last>=10:
                         db.save_setting('queue_activity',{'at':int(time.time()),'running':active,'effective':lanes.effective});last=time.monotonic()
                 except Exception as error:
-                    from .observability import error as report
                     report('queue-lanes',error)
                 stop.wait(1)
         finally:lanes.pool.shutdown(wait=True)

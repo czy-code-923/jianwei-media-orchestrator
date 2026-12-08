@@ -69,6 +69,20 @@ def test_parallel_workflow_claims_have_distinct_persistent_leases():
     assert workflow.claim('extra') is None
 
 
+def test_dispatch_survives_unavailable_database_and_failed_error_logging(monkeypatch):
+    from orchestrator import observability
+    recovered=threading.Event();calls=[]
+    def tick(self,owner):
+        calls.append(owner)
+        if len(calls)==1:raise RuntimeError('simulated database outage')
+        self.effective={'workflow_concurrency':1};recovered.set();return {}
+    monkeypatch.setattr(queue_service.Lanes,'tick',tick)
+    monkeypatch.setattr(observability,'error',lambda *a:(_ for _ in ()).throw(RuntimeError('audit database also offline')))
+    stop,thread=queue_service.start('recover')
+    try:assert recovered.wait(3) and thread.is_alive() and len(calls)>=2
+    finally:stop.set();thread.join(timeout=3)
+
+
 def test_parallel_episode_organizing_serializes_same_show_not_other_titles(monkeypatch):
     entered=threading.Event();release=threading.Event()
     def work(job,*args):

@@ -63,11 +63,11 @@ services:
   database:
     image: ${POSTGRES_IMAGE:?Set pinned PostgreSQL image}
     restart: unless-stopped
-    mem_limit: 256m
-    cpus: 0.5
+    mem_limit: ${JW_DB_MEMORY:-512m}
+    cpus: ${JW_DB_CPUS:-1.0}
     pids_limit: 96
     environment: {POSTGRES_USER: jianwei, POSTGRES_DB: jianwei, POSTGRES_PASSWORD: '${POSTGRES_PASSWORD}'}
-    command: [postgres, -c, shared_buffers=48MB, -c, max_connections=60, -c, work_mem=2MB]
+    command: [postgres, -c, shared_buffers=48MB, -c, max_connections=80, -c, work_mem=2MB]
     volumes: [./runtime/postgres:/var/lib/postgresql/data]
     healthcheck: {test: [CMD-SHELL, pg_isready -U jianwei -d jianwei], interval: 5s, timeout: 3s, retries: 20}
   api:
@@ -91,8 +91,10 @@ services:
     environment:
       <<: *env
       JW_BROWSER_TOKEN: ${JW_BROWSER_TOKEN:-}
+      JW_DB_POOL_MAX: '24'
     networks: [default, media, dian]
-    cpus: 0.65
+    cpus: ${JW_WORKER_CPUS:-1.0}
+    mem_limit: ${JW_WORKER_MEMORY:-768m}
     cpu_shares: 128
     command: [python, -m, orchestrator.indexer]
   scheduler:

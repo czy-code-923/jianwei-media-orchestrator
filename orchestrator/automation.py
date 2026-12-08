@@ -7,14 +7,17 @@ from . import db,recognition
 
 DEFAULTS={'auto_import':False,'scan_enabled':True,'window_enabled':True,'scan_window_start':0,'scan_window_end':24,'scan_spacing_seconds':30,'scan_pages_per_hour':120,'scan_seconds':21600,'rss_seconds':900,'api_seconds':21600,'max_downloads':2,'people_images':True,'people_budget_mib':32,'alert_enabled':False,'admin_chat_id':''}
 
-def settings():return DEFAULTS|{'max_downloads':int(db.setting('policy',{}).get('max_active',2))}|db.setting('automation',{})
+def settings():return DEFAULTS|{'workflow_concurrency':1,'recognition_concurrency':1,'transfer_concurrency':1,'max_downloads':int(db.setting('policy',{}).get('max_active',2))}|db.setting('automation',{})
 
 class Settings(BaseModel):
+    workflow_concurrency:int=Field(default=1,ge=1,le=4)
+    recognition_concurrency:int=Field(default=1,ge=1,le=3)
+    transfer_concurrency:int=Field(default=1,ge=1,le=2)
     auto_import:bool=False
     scan_enabled:bool=True
     window_enabled:bool=True
     people_images:bool=True
-    people_budget_mib:int=Field(default=32,ge=1,le=1024)
+    people_budget_mib:int=Field(default=32,ge=1,le=16384)
     scan_window_start:int=Field(default=0,ge=0,le=23)
     scan_window_end:int=Field(default=24,ge=0,le=24)
     scan_spacing_seconds:int=Field(default=30,ge=15,le=3600)
@@ -52,19 +55,24 @@ def one():
           ORDER BY updated_at LIMIT 100""").fetchall()
     db.save_setting('automation_last_submit',int(time.time()))
     if not rows:return False
-    result=recognition.submit(recognition.AutoOrganize(ids=[r['id'] for r in rows]),automatic=True)
-    if result.get('id'):
-        db.audit('auto_import','增量索引已发现新文件或身份变化，提交安全识别与入库',result['id'],{'count':len(rows)})
-    return bool(result.get('id'))
+    lanes=max(1,min(3,int(cfg.get('recognition_concurrency',1))));submitted=False
+    for index in range(lanes):
+        part=rows[index::lanes]
+        if not part:continue
+        result=recognition.submit(recognition.AutoOrganize(ids=[r['id'] for r in part]),automatic=True)
+        if result.get('id'):
+            submitted=True;db.audit('auto_import','增量索引已发现新文件或身份变化，提交安全识别与入库',result['id'],{'count':len(part)})
+    return submitted
 
 def install(app,admin):
     @app.get('/api/automation',dependencies=[Depends(admin)])
     def view():
+        from . import queue_capacity,people
         with db.tx() as c:
             cursors=c.execute('SELECT count(*) AS directories,min(last_success) AS oldest_success,max(last_success) AS newest_success,min(next_run) AS next_run,count(*) FILTER (WHERE failures>0) AS failed FROM index_cursors').fetchone()
             accounts=c.execute("SELECT a.id,a.name,count(i.path) AS directories,min(i.next_run) AS next_run,max(i.last_success) AS last_success,count(*) FILTER (WHERE i.failures>0) AS failed FROM connectors a LEFT JOIN index_cursors i ON i.connector_id=a.id WHERE a.kind='openlist' AND a.enabled GROUP BY a.id,a.name ORDER BY a.name").fetchall()
         with db.tx() as c:alerts=c.execute("SELECT id,category,entity,message,created_at FROM audit WHERE category IN ('replica_error','subtitles_error','task_error','channel_notification_error','recognition_manual','recognition_error','worker_error','index_error','source_error','sync_error','gateway_failover','subscription_error') ORDER BY id DESC LIMIT 12").fetchall()
-        return {'settings':settings(),'index':cursors,'accounts':accounts,'paused':db.system()['paused'],'last_submit':db.setting('automation_last_submit',0),'alert':db.setting('automation_last_alert',{}),'alerts':alerts}
+        return {'settings':settings(),'queue':queue_capacity.snapshot(settings()),'storage':people.capacity(),'index':cursors,'accounts':accounts,'paused':db.system()['paused'],'last_submit':db.setting('automation_last_submit',0),'alert':db.setting('automation_last_alert',{}),'alerts':alerts}
     @app.put('/api/automation',dependencies=[Depends(admin)])
     def save(body:Settings):
         db.save_setting('automation',body.model_dump())

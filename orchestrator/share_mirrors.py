@@ -26,7 +26,14 @@ def create(task,source,account):
     if saved:
         if not saved['secret']:raise UpstreamError('分享创建回执不确定，请在115核对后手动重试；未重复创建',permanent=True)
         return saved
-    api,fid=timed(task,'source',cloud_mirrors.file_info,source,account)
+    ctx=task.setdefault('context',{});proof=ctx.get('share_source_proof',{})
+    signature=[str(source['id']),str(account['id']),source['path'],source['size'],source['provider_hash']]
+    if proof.get('signature')==signature and 0<=time.time()-proof.get('at',0)<10 and str(proof.get('fid','')).isdigit():
+        api,fid=Share115(account),proof['fid']
+    else:
+        api,fid=timed(task,'source',cloud_mirrors.file_info,source,account)
+        if task.get('task_id',True) is not None:
+            cloud_mirrors.checkpoint(task,ctx,share_source_proof={'signature':signature,'fid':fid,'at':time.time()})
     rid=uuid.uuid4()
     # Single task lease is already held by the caller. Persist before the POST.
     with db.tx() as c:
@@ -62,6 +69,8 @@ def step(task,source,origin,target):
     if not ctx.get('target_cid'):
         from .mirror_runtime import prepare
         cid=timed(task,'directory',prepare,task,source,target,api);cloud_mirrors.checkpoint(task,ctx,target_cid=cid,remote=remote);return
+    if ctx.get('fresh_directory_cid')==ctx['target_cid'] and 0<=time.time()-ctx.get('fresh_directory_at',0)<30 and not ctx.get('share_receive_intent'):
+        ctx['share_empty_checked']=True
     # The exact destination is checked first on every uncertain receive replay.
     if ctx.get('share_receive_intent') or not ctx.get('share_empty_checked'):
         listing=timed(task,'verify',api.request,'GET','/files',params={'aid':1,'cid':ctx['target_cid'],'offset':0,'limit':20,'format':'json'})

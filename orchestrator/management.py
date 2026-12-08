@@ -103,7 +103,7 @@ def content_search(body):
     catalog=sources.catalog()
     for source in catalog.values():
         for candidate in [x for x in candidates if x['source']==str(source['id'])][:100]:
-            scope=media.release_scope(candidate['title'])
+            scope=media.candidate_scope(candidate)
             if body.scope=='collection' and not scope.get('pack') or body.scope=='episode' and scope.get('pack'):continue
             matched=media.matches(candidate,body.identity,titles)
             if not matched:continue
@@ -292,7 +292,7 @@ def install(app,admin):
         if body.subscribe and (data['identity'].get('media_type')!='tv' or not data['identity'].get('season')):raise HTTPException(400,'追新需指定剧集季数')
         identity=dict(data['identity'])
         if body.collection_only:
-            scope=media.release_scope(data['candidate']['title'])
+            scope=media.candidate_scope(data['candidate'])
             if identity.get('media_type')!='tv' or not scope.get('pack') or not scope.get('start') or not scope.get('season'):
                 raise HTTPException(400,'仅合集执行需明确季数和起止集；请先指定范围后重新检索')
             identity.pop('episode',None);identity.update(season=scope['season'],episode_start=scope['start'],episode_end=scope['end'])

@@ -57,7 +57,7 @@ class Dianying(Adapter):
             if not value.get('size'):continue
             if not value.get('unlocked') and (not self.cfg.get('allow_unlock') or value['cost']>int(self.cfg.get('max_unlock_points',0))):continue
             out.append({'id':value['id'],'title':values['title']+' '+value['raw_title']+' '+value['scope']+' '+value['quality'],
-                        'alt_title':values['title']+' '+value['scope'],'size':value['size'],'seeders':1,'kind':'cloud_share',
+                        'alt_title':values['title']+' '+value['scope'],'dian_scope':value['scope'],'size':value['size'],'seeders':1,'kind':'cloud_share',
                         'source':str(self.row['id']),'dian_unlocked':value['unlocked'],'dian_cost':value['cost'],
                         'page_url':route(identity['media_type'],int(identity['media_id']),int(identity.get('season') or 0))})
         return out

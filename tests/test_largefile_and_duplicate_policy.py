@@ -75,7 +75,9 @@ def test_peak_toggle_retains_manual_batches_and_cancellation(monkeypatch):
     with db.tx() as c:c.execute('UPDATE jobs SET cancel_requested=true WHERE id=%s',(job['id'],))
     assert workflow.claim('peak',manual_only=True)['id']==job['id']
 
-def test_portraits_are_small_budgeted_and_can_be_disabled(tmp_path):
+def test_portraits_are_small_budgeted_and_can_be_disabled(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(people.shutil,'disk_usage',lambda p:SimpleNamespace(free=100*1024**3))
     p=config.ROOT/'metadata/_people';p.mkdir(parents=True);(p/'a.jpg').write_bytes(b'x'*300000)
     assert people.usage()==300000 and people.allowed()
     db.save_setting('automation',{'people_images':False});assert not people.allowed()

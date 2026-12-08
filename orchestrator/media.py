@@ -50,6 +50,15 @@ def release_scope(name):
     from .release_names import scope
     return scope(name)
 
+def candidate_scope(candidate):
+    # Dianying labels a collection with a sample filename (often S01E01).
+    # Its separate, canonical page scope describes the pack; individual files
+    # are still checked after acquisition before any transfer is submitted.
+    if candidate.get('kind')=='cloud_share' and ('dian_unlocked' in candidate or candidate.get('dian_scope')):
+        value=release_scope(candidate.get('dian_scope') or candidate.get('alt_title',''))
+        if value.get('season') is not None and (value.get('start') or value.get('pack')):return value
+    return release_scope(candidate.get('title',''))
+
 def entry_name(name,identity,title):
     if identity.get('media_type')=='tv' and identity.get('episode') and not episode_number(name):
         return safe_name(title)+'.S'+str(int(identity.get('season') or 1)).zfill(2)+'E'+str(int(identity['episode'])).zfill(2)+Path(name).suffix.lower()
@@ -65,7 +74,7 @@ def matches(candidate, identity, titles):
         return False
     if identity.get('media_type') in ('tv','series'):
         season=int(identity.get('season') or 0)
-        scope=release_scope(name)
+        scope=candidate_scope(candidate)
         if not scope or not scope.get('start') and not scope.get('pack'):
             scope=release_scope(candidate.get('alt_title','')) or scope
         if scope.get('conflict'):return False

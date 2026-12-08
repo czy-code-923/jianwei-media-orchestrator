@@ -1,20 +1,38 @@
 """Bounded SSD cast portraits exposed through standard native Emby people."""
-import time,uuid
+import time,uuid,shutil
 from psycopg.types.json import Jsonb
 from . import db,config,artwork
 from .security import digest,redacted_error
 from .adapters import Emby,Deferred,UpstreamError
 
+_usage_cache={}
+
 def usage():
     path=config.ROOT/'metadata'/'_people'
-    return sum(p.stat().st_size for p in path.glob('*.jpg') if p.is_file() and not p.is_symlink()) if path.exists() else 0
+    key=str(path);saved=_usage_cache.get(key,{})
+    if time.monotonic()-saved.get('at',-120)<60:return saved['bytes']
+    total=0
+    for p in path.glob('*.jpg'):
+        try:
+            if p.is_file() and not p.is_symlink():total+=p.stat().st_size
+        except FileNotFoundError:pass
+    _usage_cache.clear();_usage_cache[key]={'at':time.monotonic(),'bytes':total}
+    return total
+
+def capacity():
+    from .automation import settings
+    disk=shutil.disk_usage(config.ROOT)
+    reserve=float((config.DEFAULT_POLICY|db.setting('policy',{})).get('min_free_gb',50))*1024**3
+    return {'people_owned_bytes':usage(),'people_reserved_bytes':usage()*4,'people_budget_mib':settings()['people_budget_mib'],
+            'disk_total_bytes':disk.total,'disk_free_bytes':disk.free,'reserve_bytes':int(reserve),
+            'note':'人物预算仅限演职员小图，已预留缓存与Emby原生副本余量，不是全部海报的容量上限。电影、剧集、季、单集图片存于本地SSD；人物按资料ID复用。低于磁盘安全水位时暂停新增人物图。'}
 
 def allowed():
     from .automation import settings
     policy=settings()
     # Images are duplicated into the URL cache and native Emby store. Reserve
     # four times owned bytes rather than pretending only this directory exists.
-    return policy['people_images'] and usage()*4+1024**2<=policy['people_budget_mib']*1024**2
+    return policy['people_images'] and usage()*4+1024**2<=policy['people_budget_mib']*1024**2 and shutil.disk_usage(config.ROOT).free>float((config.DEFAULT_POLICY|db.setting('policy',{})).get('min_free_gb',50))*1024**3
 
 def enqueue(item_id,meta):
     from .automation import settings

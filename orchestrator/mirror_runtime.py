@@ -49,4 +49,8 @@ def prepare(task,source,target,api):
         ctx.pop('directory_intent',None);cloud_mirrors.checkpoint(task,ctx);raise
     cid=str(result.get('cid') or (result.get('data') or {}).get('cid') or '')
     if not cid.isdigit():raise UpstreamError('副本目录创建缺少有效回执，请核对',permanent=True)
+    # A confirmed freshly-created UUID directory cannot contain an old payload.
+    # Recovered/uncertain mkdir paths intentionally never get this proof.
+    ctx['fresh_directory_cid']=cid
+    ctx['fresh_directory_at']=time.time()
     return cid

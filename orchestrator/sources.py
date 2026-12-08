@@ -47,7 +47,7 @@ def acquired_collections(identity):
           AND f.config->>'deleted' IS DISTINCT FROM 'true'
           AND j.context->'candidate'->>'kind'='cloud_share'
           ORDER BY j.updated_at DESC LIMIT 100""",(identity.get('source'),str(identity.get('media_id')),identity.get('media_type'),str(identity.get('season',0)))).fetchall()
-    return [r['candidate']|{'dian_unlocked':True} for r in rows if media.release_scope(r['candidate'].get('title','')).get('pack')]
+    return [r['candidate']|{'dian_unlocked':True} for r in rows if media.candidate_scope(r['candidate']).get('pack')]
 
 def rank(candidates,policy,rows,rejected=()):
     selected=[];seen=set();preferred=policy.get('site_ids',[]);desired=policy.get('quality','2160p')
@@ -58,7 +58,7 @@ def rank(candidates,policy,rows,rejected=()):
         billing=pt_accounting.billing_source(row,rows)
         if not policy.get('_include_metered') and pt_accounting.blocked_reason(billing,x):continue
         size=int(x.get('size',0));seeders=int(x.get('seeders',0))
-        cloud_slice=bool(policy.get('_cloud_episode') and x.get('kind')=='cloud_share' and media.release_scope(x['title']).get('pack'))
+        cloud_slice=bool(policy.get('_cloud_episode') and x.get('kind')=='cloud_share' and media.candidate_scope(x).get('pack'))
         if size<0 or not size and not x.get('rss') or (size>float(policy.get('max_size_gb',1000))*1024**3 and not cloud_slice) or seeders<=0:continue
         if policy.get('upgrade') and policy.get('upgrade_quality') and media.resolution_rank(media.quality(x['title'])['resolution'])<media.resolution_rank(desired):continue
         seen.add(key);selected.append(dict(x))
@@ -66,7 +66,7 @@ def rank(candidates,policy,rows,rejected=()):
         row=rows[x['source']];cfg=row['config'];source=cfg.get('download_site_id') or x['source']
         prefer=int(source in preferred or x['source'] in preferred)
         quality=media.quality(x['title'])['resolution']
-        unlocked_pack=bool(x.get('kind')=='cloud_share' and x.get('dian_unlocked') and media.release_scope(x['title']).get('pack'))
+        unlocked_pack=bool(x.get('kind')=='cloud_share' and x.get('dian_unlocked') and media.candidate_scope(x).get('pack'))
         unlocked=bool(x.get('kind')=='cloud_share' and x.get('dian_unlocked'))
         return ((prefer if policy.get('source_mode')=='prefer' else 0),quality==desired,unlocked_pack,unlocked,media.resolution_rank(quality),int(cfg.get('download_priority',50)),int(x['seeders']),-int(x['size']),fingerprint(x))
     return sorted(selected,key=key,reverse=True)
@@ -100,7 +100,7 @@ def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=Fal
         return rank([selected] if media.matches(selected,identity,titles) else [],scoped,rows,rejected)
     cached=[x for x in [*acquired_collections(identity),*rss_rules.candidates(identity)] if media.matches(x,identity,titles)]
     single_auto=bool(identity.get('episode') and not force_api)
-    candidates=rank([x for x in cached if not single_auto or x.get('kind')=='cloud_share' or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)
+    candidates=rank([x for x in cached if not single_auto or x.get('kind')=='cloud_share' or not media.candidate_scope(x).get('pack')],policy,rows,rejected)
     # A suitable already-fetched release avoids extra PT search requests. If it
     # fails or misses requested quality, search all allowed APIs with rate limits.
     if not force_api and candidates and media.quality(candidates[0]['title'])['resolution']==policy.get('quality','2160p'):
@@ -112,4 +112,4 @@ def collect(identity,title,titles,policy,selected=None,rejected=(),force_api=Fal
         try:candidates.extend(x for x in query(row,identity,title,policy,force_api) if media.matches(x,identity,titles))
         except Deferred:continue
         except UpstreamError as e:db.audit('source_error',redacted_error(e),row['id'])
-    return rank([x for x in candidates if not single_auto or x.get('kind')=='cloud_share' or not media.release_scope(x['title']).get('pack')],policy,rows,rejected)
+    return rank([x for x in candidates if not single_auto or x.get('kind')=='cloud_share' or not media.candidate_scope(x).get('pack')],policy,rows,rejected)

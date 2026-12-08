@@ -1,6 +1,7 @@
 import json
 import atexit
 import threading
+import os
 from contextlib import contextmanager
 from pathlib import Path
 from psycopg.rows import dict_row
@@ -24,7 +25,7 @@ def pool():
     global _pool
     with _lock:
         if _pool is None:
-            _pool = ConnectionPool(config.DSN, min_size=1, max_size=12, timeout=8,
+            _pool = ConnectionPool(config.DSN, min_size=1, max_size=max(4,min(32,int(os.environ.get('JW_DB_POOL_MAX','12')))), timeout=8,
                                    kwargs={'row_factory': dict_row}, open=True)
     return _pool
 

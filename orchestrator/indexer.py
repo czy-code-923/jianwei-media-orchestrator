@@ -144,6 +144,8 @@ def main():
     from . import path_repair
     path_repair.seed_missing()
     owner='worker-'+uuid.uuid4().hex
+    from . import queue_service
+    queue_service.start(owner)
     last_pull=0
     last_cloud=0
     last_maintenance=0
@@ -181,9 +183,7 @@ def main():
             tasks=[sync.dispatch_one,lambda: subscriptions(manual_only=manual_only)]
             from . import feeds,notifications,replicas
             from . import path_repair
-            background('workflow',lambda flag=manual_only: workflow.work_once(owner,manual_only=flag))
             background('feed-scan',lambda flag=manual_only: feeds.one(manual_only=flag))
-            background('feed-transfer',lambda flag=manual_only: feeds.transfer_one(manual_only=flag))
             from . import share_mirrors
             background('share-probe',share_mirrors.probe_one)
             background('share-revoke',share_mirrors.cleanup_one)
@@ -214,7 +214,6 @@ def main():
             from . import people
             if not manual_only:background('people-artwork',people.one)
             from . import recognition
-            background('resource-recognition',lambda flag=manual_only: recognition.one(manual_only=flag))
             from . import automation
             background('automatic-import',automation.one)
             background('automation-alerts',automation.alert_one)

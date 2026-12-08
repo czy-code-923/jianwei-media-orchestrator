@@ -181,10 +181,13 @@ def entry_identity(feed,title):
         return match(feed,title)
     identity=dict(feed['config'].get('identity') or {})
     if not identity:identity=__import__('orchestrator.indexer',fromlist=['infer_identity']).infer_identity(title) or {}
-    ep=media.episode_number(title)
+    # A collection share title may contain a sample S01E01 filename. The
+    # actual leaf wins; otherwise every child can be mistaken for that sample.
+    leaf=posixpath.basename(title.replace('\\','/'))
+    ep=media.episode_number(leaf)
     if not ep and identity.get('media_type')=='tv' and identity.get('season'):
         from .naming import parse
-        parsed=parse('/'+safe_name(feed.get('name') or '已绑定剧集')+'/Season %02d/'%int(identity['season'])+title)
+        parsed=parse('/'+safe_name(feed.get('name') or '已绑定剧集')+'/Season %02d/'%int(identity['season'])+leaf)
         if parsed.get('episode'):ep=(int(identity['season']),int(parsed['episode']))
     if not identity and ep and feed['kind']=='rss':
         with db.tx() as c:subscriptions=c.execute('SELECT title,identity FROM subscriptions WHERE enabled LIMIT 200').fetchall()

@@ -28,6 +28,27 @@ def test_pt_single_cannot_be_widened_by_other_pack_in_description():
     assert not media.matches(row,{'media_type':'tv','season':1,'episode':21},['Test'])
 
 
+@pytest.mark.parametrize('leaf,episode',[('一斩苍穹 - S01E21 - 第21集.mp4',21),('21 4K.mkv',21),('一斩苍穹.S01E01.mp4',None),('一斩苍穹.S02E21.mp4',None)])
+def test_share_collection_sample_parent_cannot_override_child_episode(leaf,episode):
+    ident=IDENT|{'media_type':'tv','season':1,'episode_start':21,'episode_end':21}
+    feed={'kind':'share','name':'一斩苍穹','config':{'identity':ident,'collection_only':True}}
+    result=feeds.entry_identity(feed,'一斩苍穹 - S01E01 - 第01集.mp4 etc 21 files/'+leaf)
+    assert result.get('episode')==episode
+
+
+def test_pressure_copy_uses_short_retry_without_bypassing_account_spacing(monkeypatch):
+    from orchestrator import adapters
+    a=account();monkeypatch.setattr(adapters.time,'sleep',lambda *a:None)
+    with db.tx() as c:c.execute("UPDATE connectors SET next_allowed=now()+interval '5 seconds' WHERE id=%s",(a['id'],))
+    for urgent,wanted in [(False,30),(True,2)]:
+        token=mirror_runtime.urgent.set(urgent)
+        try:
+            with pytest.raises(Deferred) as e:
+                with adapters.account_slot(a):pytest.fail('must not bypass pacing')
+            assert e.value.retry_after==wanted
+        finally:mirror_runtime.urgent.reset(token)
+
+
 def test_queue_pressure_downgrades_new_work(monkeypatch):
     monkeypatch.setattr(queue_capacity,'host',lambda:{'memory_available_mib':8192})
     monkeypatch.setattr(queue_capacity.background_budget,'busy',lambda:True)

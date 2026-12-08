@@ -180,7 +180,10 @@ def _account_slot(row, scope='api',waiter=None):
         if left is not None and wait+.1>=left:raise SlowResolution()
         time.sleep(wait+0.05)
     else:
-        raise Deferred('账号并发已满，等待后仍繁忙' if scope=='link' else '账号限速队列繁忙',retry_after=2 if scope=='link' else 30)
+        # A playback-pressure native copy must not sleep thirty seconds after
+        # losing a few short pacing races. Retry locally after two seconds;
+        # actual provider calls still require the same account lease/spacing.
+        raise Deferred('账号并发已满，等待后仍繁忙' if scope=='link' else '账号限速队列繁忙',retry_after=2 if scope=='link' or urgent.get() else 30)
     started = time.monotonic()
     stopped=threading.Event()
     def heartbeat():

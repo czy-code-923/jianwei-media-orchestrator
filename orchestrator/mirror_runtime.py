@@ -16,7 +16,9 @@ def phase(task,name):
     item['first_at']=item.get('first_at',time.time());started=time.monotonic()
     try:yield
     except Exception as e:
-        if isinstance(e,Deferred):item['wait_seconds']+=max(0,e.retry_after)
+        if isinstance(e,Deferred):
+            item['wait_seconds']+=max(0,e.retry_after)
+            item['last_wait']={'reason':e.safe_message,'seconds':e.retry_after,'at':time.time()}
         raise
     finally:
         item['seconds']=round(item['seconds']+time.monotonic()-started,3);item['calls']+=1;item['last_at']=time.time()

@@ -108,3 +108,20 @@ def test_pressure_copy_is_not_starved_by_manual_waiters_but_yields_to_real_link(
         with pytest.raises(Deferred):
             with account_slot(a):pass
     finally:urgent.reset(token)
+
+def test_subscription_missing_episode_precedes_bulk_library_import():
+    old=workflow.create_job('bulk',TV|{'episode':1})
+    sub=workflow.create_job('subscription',TV|{'episode':161},{'_subscription_id':str(uuid.uuid4())})
+    with db.tx() as c:c.execute("UPDATE jobs SET state='importing',next_run=now()-interval '1 day' WHERE id=%s",(old['id'],))
+    assert workflow.claim('worker')['id']==sub['id']
+
+def test_collection_page_cache_is_account_and_password_scoped(monkeypatch):
+    a=account();calls=[]
+    monkeypatch.setattr(feeds,'driver_addition',lambda a:{'cookie':'fixture=1'})
+    provider=feeds.Share115(a)
+    monkeypatch.setattr(provider,'request',lambda *a,**kw:calls.append(kw) or {'data':{'list':[{'fid':'1','n':'161 4K.mkv','s':100}],'count':1}})
+    url='https://115cdn.com/s/fixture123?password=abcd'
+    assert provider.scan(url)==provider.scan(url)
+    assert len(calls)==1
+    provider.scan(url.replace('abcd','efgh'))
+    assert len(calls)==2

@@ -111,7 +111,16 @@ class Share115:
         u=urlsplit(url);code=u.path.rstrip('/').rsplit('/',1)[-1]
         if not re.fullmatch(r'[A-Za-z0-9]{5,30}',code):raise UpstreamError('115 分享编号无效',permanent=True)
         password=(parse_qs(u.query).get('password') or parse_qs(u.query).get('receive_code') or [''])[0]
-        data=self.request('GET','/webapi/share/snap',params={'share_code':code,'receive_code':password,'cid':cid,'limit':100,'offset':offset,'format':'json'})['data']
+        # Different missing episodes may refer to the same collection. Reuse a
+        # short encrypted page snapshot, scoped to the receiving account and
+        # exact share credentials. Transfer and range filtering remain per-file.
+        key=digest('share-page:'+str(self.row['id'])+'\0'+code+'\0'+password+'\0'+str(cid)+'\0'+str(offset))
+        with db.tx() as c:cached=c.execute('SELECT value FROM source_search_cache WHERE key=%s AND expires_at>now()',(key,)).fetchone()
+        if cached:data=unseal(cached['value'])
+        else:
+            data=self.request('GET','/webapi/share/snap',params={'share_code':code,'receive_code':password,'cid':cid,'limit':100,'offset':offset,'format':'json'})['data']
+            if not isinstance(data,dict) or not isinstance(data.get('list'),list):raise UpstreamError('分享目录快照无效，未缓存')
+            with db.tx() as c:c.execute("INSERT INTO source_search_cache(key,value,expires_at) VALUES(%s,%s,now()+interval '5 minutes') ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",(key,seal(data)))
         return data,{'share_code':code,'receive_code':password}
 
     def destination(self,feed):

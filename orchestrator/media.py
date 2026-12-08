@@ -314,6 +314,20 @@ def nfo(meta, identity, filename=None,size=0):
 
 @tracked('organize')
 def organize(job, files, meta):
+    # Independent queue lanes may target episodes of the same show. Serialize
+    # its file decisions and manifest merge across processes; crash closes flock.
+    import fcntl
+    identity=job['identity']
+    key=':'.join(str(identity.get(k,'')) for k in ('library_id','source','media_id','media_type'))
+    locks=local_path(config.ROOT/'metadata'/'_locks',[config.ROOT/'metadata'],exists=False)
+    locks.mkdir(parents=True,exist_ok=True)
+    fd=os.open(locks/(digest(key)+'.lock'),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'a') as guard:
+        try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise Deferred('同一作品正在整理，稍后自动合并文件清单',retry_after=5)
+        return _organize(job,files,meta)
+
+def _organize(job,files,meta):
     identity=job['identity']
     folder=safe_name(meta['_title'])+' ['+identity.get('source','tmdb')+'id='+str(identity['media_id'])+']'
     from . import libraries

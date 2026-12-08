@@ -69,6 +69,26 @@ def test_parallel_workflow_claims_have_distinct_persistent_leases():
     assert workflow.claim('extra') is None
 
 
+def test_parallel_episode_organizing_serializes_same_show_not_other_titles(monkeypatch):
+    entered=threading.Event();release=threading.Event()
+    def work(job,*args):
+        if job['identity']['media_id']==123 and job['identity'].get('episode')==1:
+            entered.set();release.wait(3)
+        return ['ok']
+    monkeypatch.setattr(media,'_organize',work)
+    first=workflow.create_job('one',IDENT|{'media_type':'tv','season':1,'episode':1})
+    second=workflow.create_job('two',IDENT|{'media_type':'tv','season':1,'episode':2})
+    other=workflow.create_job('other',IDENT|{'media_id':456})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future=pool.submit(media.organize,first,[],{})
+        try:
+            assert entered.wait(2)
+            with pytest.raises(Deferred,match='同一作品'):media.organize(second,[],{})
+            assert media.organize(other,[],{})==['ok']
+        finally:release.set();future.result(timeout=3)
+    assert media.organize(second,[],{})==['ok']
+
+
 def test_portraits_pause_at_storage_floor_without_limiting_posters(monkeypatch):
     monkeypatch.setattr(people.shutil,'disk_usage',lambda p:SimpleNamespace(free=1024**3,total=100*1024**3))
     db.save_setting('automation',{'people_images':True,'people_budget_mib':4096})

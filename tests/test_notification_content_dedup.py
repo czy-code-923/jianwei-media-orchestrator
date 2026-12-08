@@ -35,7 +35,7 @@ def test_legacy_notification_is_reused_but_force_resend_is_explicit():
 def test_new_version_keeps_its_own_announcement():
     parent,child,rid=jobs()
     with db.tx() as c:notifications.enqueue(c,parent)
-    second=resource('/drive/Movie.2024.1080p.mkv',IDENT)
+    second=resource('/drive/Movie.2024.1080p.mkv',IDENT,size=200)
     with db.tx() as c:c.execute('UPDATE resources SET provider_hash=%s WHERE id=%s',('b'*40,second))
     child['context']['files'][0].update(id=str(second),size=200)
     with db.tx() as c:

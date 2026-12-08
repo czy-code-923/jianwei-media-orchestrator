@@ -31,7 +31,7 @@ def enqueue(c,job,force=False):
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,212))',(key,))
         # Rolling-upgrade compatibility: a parent may complete after its child
         # already sent the old path-based event. Reuse that delivered evidence.
-        old=c.execute("SELECT j.context FROM notification_outbox n JOIN jobs j ON j.id=n.job_id WHERE j.asset_key=%s AND n.state IN ('pending','sent') ORDER BY n.created_at DESC LIMIT 100",(job['asset_key'],)).fetchall()
+        old=c.execute("SELECT j.context FROM notification_outbox n JOIN jobs j ON j.id=n.job_id WHERE j.asset_key=%s AND n.state IN ('pending','sent') ORDER BY n.sent_at DESC NULLS LAST,n.id LIMIT 100",(job['asset_key'],)).fetchall()
         if any(content_proofs(c,r['context'].get('files',[]))==proofs for r in old):return
     if force:key+=':'+uuid.uuid4().hex
     identity=job['identity'];size=sum(f.get('size',0) for f in job['context'].get('files',[]))

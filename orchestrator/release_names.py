@@ -14,7 +14,7 @@ def years(text):
     # A number glued to a title is not a release date (唐探1900). When a
     # numeric English title precedes the real date, the last date is the one
     # adjacent to release tags; preserve the title's earlier number.
-    return [m for m in re.finditer(r'(?<![\w])(?:19|20)\d{2}(?!\d)',normalize(text)) if m.start()>0 and int(m[0])<=date.today().year+1]
+    return [m for m in re.finditer(r'(?<![\w])(?:19|20)\d{2}(?![A-Za-z0-9])',normalize(text)) if m.start()>0 and int(m[0])<=date.today().year+1]
 
 def scope(text):
     from .naming import number
@@ -81,7 +81,9 @@ def titles(text,strip_year=True):
     # plausible release year with a preceding title is removed.
     from datetime import date
     dates=years(text)
-    if dates and strip_year:text=text[:dates[-1].start()]
+    if dates and strip_year:
+        chosen=dates[0] if len({m[0] for m in dates})==1 else dates[-1]
+        text=text[:chosen.start()]
     text=re.split(r'\[(?:\d{1,3})(?:v\d)?\]|\s-\s\d{1,3}(?:v\d)?(?:$|\s)',text)[0]
     text=text.strip(' ._-')
     text=re.sub(r'(?i)[ ._-]+(?:the[ ._-]+)?complete[ ._-]+(?:series|collection|seasons?)$|[ ._-]+(?:全集|全系列)$','',text)

@@ -67,6 +67,17 @@ def parse(path):
     nearest_confirmed=bool(explicit and nearest==explicit[0])
     if nearest_confirmed:season_values=[explicit[0]]
     seasons=set(x for x in season_values if x is not None)
+    season_override=False
+    if len(seasons)>1 and explicit:
+        # A full release-title folder can have a stale Sxx label. Prefer the
+        # explicit per-file SxxEyy only when both full titles agree; a plain
+        # Season 02 folder or contradictory work names stay manual. The actual
+        # provider episode must still exist before recognition commits it.
+        from . import title_identity
+        parent=parts[-2] if len(parts)>1 else ''
+        a,b=clean_title(parent),clean_title(stem)
+        if a and b and title_identity.key(a)==title_identity.key(b):
+            seasons={explicit[0]};season_override=True
     if len(seasons)>1:return {'manual_reason':'文件夹与文件名的季数冲突，需手动指定'}
     season=next(iter(seasons),None)
     if not nearest_confirmed and season is not None and any(not low<=season<=high for low,high in season_ranges):return {'manual_reason':'单集季数不在文件夹合集范围内，需手动指定'}
@@ -108,6 +119,7 @@ def parse(path):
     years=release_years(stem)
     result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(years[-1][0]) if years else (parent_years[0] if parent_years else None)}
     result['year_candidates']=list(dict.fromkeys(x for x in [result['year'],*(parent_years[:1])] if x))
+    if season_override:result['season_evidence']='同片名完整发布文件夹季标冲突，采用文件明确SxxEyy并继续核实资料源季集'
     if tagged:result.update(source=tagged[-1][0].lower(),media_id=int(tagged[-1][1]))
     return result
 

@@ -24,6 +24,7 @@ def release_year(value,parsed,source):
 
 def exact(values,parsed,source):
     from . import title_identity
+    values=list({str(v['id']):v for v in values}.values())
     matches=[]
     years=parsed.get('year_candidates') or [parsed.get('year')]
     exact_count=sum(title_identity.matches_names(parsed['title'],[v.get(k,'') for k in ('title','name','original_title','original_name')],parsed.get('year')) for v in values)

@@ -93,3 +93,9 @@ def test_no_catalog_music_has_honest_local_identity_and_dedicated_library():
     assert identity['library_id']=='52' and identity['library_route_id']=='route'
     assert music.local_metadata(identity)['_title']=='莫愁乡'
     assert music.identify_local(r)==identity
+
+
+def test_only_matching_full_release_folder_can_yield_to_explicit_filename_scope():
+    p=naming.parse('/drive/Voltron.Legendary.Defender.2018.S08.1080p/Voltron.Legendary.Defender.2018.S07E09.1080p.mkv')
+    assert p['season']==7 and p['episode']==9 and p.get('season_evidence')
+    assert naming.parse('/drive/Voltron/Season 08/Other.S07E09.mkv').get('manual_reason')

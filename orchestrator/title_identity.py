@@ -28,6 +28,7 @@ def parts(value,year=None):
     candidates=titles(value,strip_year=False) or [str(value)]
     result=[]
     for text in candidates:
+        if year:text=re.sub(r'(?<!\w)'+re.escape(str(year))+r'(?!\w)','',text).strip(' ._-[]()')
         if year:text=re.sub(r'^'+re.escape(str(year))+r'[ ._-]+(?=\S.{1,})','',text)
         # Explicit release-language suffixes; do not remove an arbitrary word
         # such as "English" from the actual title Johnny English.

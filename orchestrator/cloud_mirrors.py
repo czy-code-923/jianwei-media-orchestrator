@@ -19,7 +19,7 @@ def checkpoint(task,ctx,**patch):
 def file_info(source,account,verify_path=True,details=False):
     api=Share115(account)
     if source['provider_file_id'].isdigit():values=api.request('GET','/files/get_info',params={'file_id':source['provider_file_id']}).get('data')
-    else:values=api.request('GET','/files/search',params={'aid':7,'cid':api.addition.get('root_folder_id') or '0','format':'json','offset':0,'limit':20,'search_value':posixpath.basename(source['path']),'type':4}).get('data')
+    else:values=api.request('GET','/files/search',params={'aid':1,'cid':api.addition.get('root_folder_id') or '0','format':'json','offset':0,'limit':20,'search_value':posixpath.basename(source['path']),'type':4}).get('data')
     if not isinstance(values,list):raise UpstreamError('云端副本来源索引尚未就绪')
     values=[v for v in values if str(v.get('fid','')).isdigit() and v.get('n')==posixpath.basename(source['path']) and int(v.get('s',-1))==source['size'] and source['provider_hash'] and str(v.get('sha','')).lower()==source['provider_hash'].lower()]
     # Provider search can repeat the same ID, or return identical files from

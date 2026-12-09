@@ -23,6 +23,14 @@ def test_parent_original_release_year_is_evidence_not_arbitrary_fuzzy_match():
     assert not metadata_policy.exact([{'id':2,'title':'热烈2','release_date':'2023-07-28'}],p,'tvmaze')
 
 
+def test_parent_marketing_date_does_not_replace_explicit_original_release_date():
+    p=naming.parse('/2025年电影/热烈 (2023) [2025年流媒体版][喜剧][黄渤 王一博] 4K 纯净版/One-and-Only.2025.2160p.WEB-DL.mkv')
+    assert p['title']=='热烈' and p['file_title']=='One-and-Only'
+    assert p['year_candidates']==[2025,2023]
+    assert naming.clean_title('Fight.Club.(1999).[2025 Remaster].2160p')=='Fight Club'
+    assert naming.parse('/电影/唐探1900 (2025)/唐探1900.Detective.Chinatown.1900.2025.2160p.mkv')['year']==2025
+
+
 def test_library_read_after_sync_is_local_and_does_not_fail_behind_import(monkeypatch):
     from fastapi import FastAPI
     app=FastAPI();libraries.install(app,lambda:None)

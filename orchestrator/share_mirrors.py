@@ -116,8 +116,10 @@ def step(task,source,origin,target):
     timed(task,'submit',restrict,receipt,origin,target)
     def intent():
         ctx['share_receive_intent']=int(time.time());cloud_mirrors.checkpoint(task,ctx)
-    timed(task,'submit',api.receive,unseal(receipt['secret']),receipt['file_id'],ctx['target_cid'],before_send=intent)
-    cloud_mirrors.checkpoint(task,ctx,share_received=True)
+    response=timed(task,'submit',api.receive,unseal(receipt['secret']),receipt['file_id'],ctx['target_cid'],before_send=intent)
+    # Keep the original provider receipt encrypted for diagnosing a positive
+    # envelope with an empty destination. It is not proof of a usable copy.
+    cloud_mirrors.checkpoint(task,ctx,share_received=True,share_receive_receipt=seal(response))
 
 def cleanup_one():
     with db.tx() as c:

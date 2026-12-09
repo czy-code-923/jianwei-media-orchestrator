@@ -16,6 +16,14 @@ def years(text):
     # adjacent to release tags; preserve the title's earlier number.
     return [m for m in re.finditer(r'(?<![\w])(?:19|20)\d{2}(?![A-Za-z0-9])',normalize(text)) if m.start()>0 and int(m[0])<=date.today().year+1]
 
+def release_year(text):
+    text=normalize(text);dates=years(text)
+    # An explicit work date outranks a later streaming/remaster marketing date.
+    explicit=[m for m in dates if text[m.start()-1] in '(（' and text[m.end():m.end()+1] in ')）']
+    if explicit:return explicit[0]
+    return (dates[0] if len({m[0] for m in dates})==1 else dates[-1]) if dates else None
+
+
 def scope(text):
     from .naming import number
     text=normalize(text)
@@ -80,9 +88,8 @@ def titles(text,strip_year=True):
     # Keep numeric titles (1917, 2001, Blade Runner 2049); only a trailing
     # plausible release year with a preceding title is removed.
     from datetime import date
-    dates=years(text)
-    if dates and strip_year:
-        chosen=dates[0] if len({m[0] for m in dates})==1 else dates[-1]
+    chosen=release_year(text)
+    if chosen and strip_year:
         text=text[:chosen.start()]
     text=re.split(r'\[(?:\d{1,3})(?:v\d)?\]|\s-\s\d{1,3}(?:v\d)?(?:$|\s)',text)[0]
     text=text.strip(' ._-')

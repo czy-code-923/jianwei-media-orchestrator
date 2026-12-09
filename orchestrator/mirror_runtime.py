@@ -66,7 +66,7 @@ def prepare(task,source,target,api):
     if ctx.get('directory_intent'):
         # A lost mkdir response is recovered by one scoped exact-name search,
         # never a blind second create or an unbounded scan of the mirror root.
-        values=api.request('GET','/files/search',params={'aid':7,'cid':root,'search_value':name,'offset':0,'limit':20,'format':'json'}).get('data')
+        values=api.request('GET','/files/search',params={'aid':1,'cid':root,'search_value':name,'offset':0,'limit':20,'format':'json'}).get('data')
         if not isinstance(values,list):raise UpstreamError('副本目录恢复查询无效',permanent=True)
         matches=[v for v in values if not v.get('fid') and v.get('n')==name and str(v.get('cid','')).isdigit()]
         if len(matches)!=1:raise UpstreamError('副本目录创建回执未确认，请核对；未重复创建目录',permanent=True)

@@ -105,9 +105,9 @@ def parse(path):
         if len(title)>=2:
             parents.append(title)
             from datetime import date
-            from .release_names import years as release_years
-            found=release_years(part)
-            parent_years.append(int(found[-1][0]) if found else None)
+            from .release_names import release_year
+            found=release_year(part)
+            parent_years.append(int(found[0]) if found else None)
     file_title=clean_title(stem)
     if not re.search(r'\w',file_title or '') or episode and re.fullmatch(r'\d{1,4}',file_title):file_title=''
     title=parents[0] if parents else file_title
@@ -115,9 +115,9 @@ def parse(path):
         return {'manual_reason':'命名无法可靠提取片名，保留原名并等待手动指定'}
     tv=episode is not None or season is not None or category in {k for k,_,t in libraries.CATALOG if t=='tvshows'}
     from datetime import date
-    from .release_names import years as release_years
-    years=release_years(stem)
-    result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(years[-1][0]) if years else (parent_years[0] if parent_years else None)}
+    from .release_names import release_year
+    year=release_year(stem)
+    result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(year[0]) if year else (parent_years[0] if parent_years else None)}
     result['year_candidates']=list(dict.fromkeys(x for x in [result['year'],*(parent_years[:1])] if x))
     if season_override:result['season_evidence']='同片名完整发布文件夹季标冲突，采用文件明确SxxEyy并继续核实资料源季集'
     if tagged:result.update(source=tagged[-1][0].lower(),media_id=int(tagged[-1][1]))

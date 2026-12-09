@@ -27,7 +27,7 @@ def cached(c,key):
     return unseal(r['ciphertext']) if r else None
 
 def get(key,connector,version,ttl,build):
-    owner=str(uuid.uuid4());operation='link:'+key;deadline=time.monotonic()+16
+    owner=db.owner_instance()+':'+str(uuid.uuid4());operation='link:'+key;deadline=time.monotonic()+16
     while True:
         with db.tx() as c:
             value=cached(c,key)

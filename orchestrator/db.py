@@ -31,15 +31,19 @@ def pool():
                                    kwargs={'row_factory': dict_row}, open=True)
     return _pool
 
+def owner_instance():
+    try:started=Path('/proc/1/stat').read_text().rsplit(')',1)[1].split()[19]
+    except (OSError,IndexError):started='unknown'
+    return socket.gethostname()+':'+started
+
+
 @contextmanager
 def tx():
     with pool().connection() as conn:
         with conn.transaction():
             # A container incarnation, not a timeout, lets the host prove an
             # interrupted owner is gone before recovering its API/job leases.
-            try:started=Path('/proc/1/stat').read_text().rsplit(')',1)[1].split()[19]
-            except (OSError,IndexError):started='unknown'
-            conn.execute("SELECT set_config('jianwei.owner',%s,true)",(socket.gethostname()+':'+started,))
+            conn.execute("SELECT set_config('jianwei.owner',%s,true)",(owner_instance(),))
             yield conn
 
 def migrate():

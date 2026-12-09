@@ -24,6 +24,7 @@ def test_host_recovery_proves_dead_owner_and_preserves_live_and_unknown(monkeypa
     assert m.recover(run,dc)['recovered']==3
     assert dead in calls[-1] and live not in calls[-1] and 'custom-host' not in calls[-1]
     assert 'playback_leases' not in calls[-1] and 'link_cache' not in calls[-1]
+    assert "DELETE FROM operation_leases WHERE key LIKE 'link:%'" in calls[-1]
     assert calls[1].startswith('SELECT coalesce')
 
 def test_host_recovery_never_releases_on_failed_inventory_or_live_drain(monkeypatch):
@@ -43,6 +44,15 @@ def test_account_and_workflow_leases_record_process_incarnation():
         with db.tx() as c:
             owner=c.execute('SELECT owner_instance FROM account_leases').fetchone()['owner_instance']
             assert ':' in owner and claimed['owner_instance']==owner
+
+def test_singleflight_records_container_incarnation_without_changing_cache_or_limits():
+    a=account();seen=[]
+    def build():
+        with db.tx() as c:seen.append(c.execute("SELECT owner FROM operation_leases WHERE key='link:owned-link-test'").fetchone()['owner'])
+        return {'url':'https://cdn.example.test/file'}
+    value,hit=link_flight.get('owned-link-test',a['id'],1,120,build)
+    assert not hit and seen[0].startswith(db.owner_instance()+':') and value['url'].startswith('https://')
+    with db.tx() as c:assert not c.execute("SELECT 1 FROM operation_leases WHERE key='link:owned-link-test'").fetchone()
 
 @pytest.mark.parametrize('path,title,year',[
  ('/115-main/2025年电影/罪证子弹3 Last.Bullet.2025.2160p.NF.WEB-DL.mkv','罪证子弹3 Last Bullet',2025),

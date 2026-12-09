@@ -2,6 +2,7 @@
 import json,pathlib,re
 
 TABLES=('jobs','replica_tasks','resource_automation','feed_entries','subscriptions','feeds')
+LINK_OWNER="(split_part(owner,':',1)||':'||split_part(owner,':',2))"
 def live_owners(containers,read_stat):
     live=set()
     for row in containers:
@@ -21,6 +22,7 @@ def recover(run,dc,drained=False):
         predicate='true'
     else:
         union=' UNION '.join('SELECT owner_instance FROM '+t+' WHERE '+('expires_at>now()' if t in tables[:3] else 'lease_until IS NOT NULL') for t in tables)
+        union+=" UNION SELECT "+LINK_OWNER+" AS owner_instance FROM operation_leases WHERE key LIKE 'link:%' AND owner ~ '^[0-9a-f]{12,64}:[0-9]{1,20}:[0-9a-f-]{36}$'"
         raw=dc('exec','-T','database','psql','-U','jianwei','-d','jianwei','-Atc','SELECT coalesce(json_agg(owner_instance),\'[]\') FROM ('+union+') s WHERE owner_instance IS NOT NULL')
         owners=json.loads(raw)
         if not any(owners):return {'recovered':0}
@@ -37,7 +39,8 @@ def recover(run,dc,drained=False):
         if not dead:return {'recovered':0}
         # Strict syntax above is the sole source of these SQL literals.
         predicate='owner_instance IN ('+','.join("'"+x+"'" for x in dead)+')'
-    statements=[]
+    link_predicate='true' if drained else LINK_OWNER+' IN ('+','.join("'"+x+"'" for x in dead)+')'
+    statements=["DELETE FROM operation_leases WHERE key LIKE 'link:%' AND "+link_predicate]
     for t in tables[:3]:statements.append('DELETE FROM '+t+' WHERE '+predicate)
     for t in TABLES:
         statements.append('UPDATE '+t+' SET lease_until=NULL'+(',lease_owner=NULL' if t=='jobs' else '')+' WHERE lease_until IS NOT NULL AND '+predicate)

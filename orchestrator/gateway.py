@@ -145,8 +145,8 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
         if preparing and not _spillover_waited and not dynamic_mirrors.ready_capacity(rows,viewer):
             from .play_deadline import remaining
             dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer,urgent=True,client={'ua':ua,'ip':ip,'item_id':item_id})
-            seconds=min(14,int(db.setting('gateway_policy',{}).get('spillover_wait_seconds',0)))
-            until=time.monotonic()+min(seconds,max(0,(remaining() or 16)-1.5))
+            seconds=min(18,int(db.setting('gateway_policy',{}).get('spillover_wait_seconds',0)))
+            until=time.monotonic()+min(seconds,max(0,(remaining() or 19)-1))
             known=[r['id'] for r in rows]
             # Wait only on a local verified mapping; never call copy APIs in the
             # HTTP request. A slow transfer cannot exhaust the playback budget.

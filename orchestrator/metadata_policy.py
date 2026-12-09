@@ -69,10 +69,24 @@ def match(parsed,source=''):
     for source in ([source] if source else order()):
         if not available[source]['configured'] or not supports(parsed['media_type'],source):continue
         try:
-            found=[]
+            found=[];observations=[]
             for query in title_identity.queries(parsed['title']):
-                found=exact(catalog.search(query,parsed['media_type'],source)['items'],parsed,source)
+                items=catalog.search(query,parsed['media_type'],source)['items']
+                observations.append((query,items))
+                found=exact(items,parsed,source)
                 if found:break
+            if not found and source in ('tmdb','tvdb') and parsed.get('file_title'):
+                # A provider may find a regional translation without listing it
+                # in aliases. Require the SAME canonical ID in an independent
+                # folder-title query and an exact filename-title query.
+                leaf=parsed['file_title'];leaf_key=title_identity.key(leaf)
+                alternatives=[v for q,items in observations if leaf_key not in title_identity.key(q) for v in items]
+                other_ids={int(v['id']) for v in alternatives}
+                if other_ids:
+                    values=next((items for q,items in observations if title_identity.key(q)==leaf_key),None)
+                    if values is None:values=catalog.search(leaf,parsed['media_type'],source)['items']
+                    strict=exact([v for v in values if int(v['id']) in other_ids],parsed|{'title':leaf},source)
+                    if len(strict)==1:found=strict
             if len(found)>1:return None,'资料源 '+source+' 返回同名多部，请手动指定，未使用后续资料源猜测'
             if not found:continue
             if source in ('tmdb','tvdb'):return {'source':source,'media_id':int(found[0]['id'])},''

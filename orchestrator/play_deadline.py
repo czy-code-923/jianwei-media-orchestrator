@@ -22,7 +22,7 @@ def timeout():
     return httpx.Timeout(min(12,left),connect=min(4,left),write=min(4,left),pool=min(1,left)) if left is not None else None
 
 @contextmanager
-def budget(seconds=16):
+def budget(seconds=19):
     prior=_end.get();token=_end.set(min(prior,time.monotonic()+seconds) if prior else time.monotonic()+seconds)
     try:yield
     finally:_end.reset(token)

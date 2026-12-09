@@ -84,3 +84,31 @@ def test_dian_disjoint_pack_ranges_keep_gaps_and_all_later_episodes():
     assert media.matches(c,ident|{'episode':72},['仙逆'])
     assert not media.matches(c,ident|{'episode':71},['仙逆'])
     assert not media.matches(c,ident|{'episode_start':70,'episode_end':73},['仙逆'])
+
+
+def test_explicit_movie_marketing_suffix_requires_same_complete_base(monkeypatch):
+    from orchestrator import title_identity
+    monkeypatch.setattr(title_identity,'alternative_aliases',lambda *a:None)
+    meta={'_title':'F1：狂飙飞车','original_title':'F1'}
+    ident={'source':'tmdb','media_id':1,'media_type':'movie'}
+    assert title_identity.compatible('F1：狂飙飞车 F1 The Movie',meta,ident)
+    assert not title_identity.compatible('F1：狂飙飞车 F1 The Movie 2',meta,ident)
+    assert not title_identity.compatible('F1：狂飙飞车 Avatar The Movie',meta,ident)
+
+
+def test_unlisted_regional_alias_needs_independent_query_same_canonical_id(monkeypatch):
+    from orchestrator import catalog,title_identity
+    monkeypatch.setattr(catalog,'available',lambda:[{'id':'tmdb','configured':True}])
+    monkeypatch.setattr(metadata_policy,'order',lambda:['tmdb'])
+    monkeypatch.setattr(title_identity,'alternative_aliases',lambda *a:None)
+    from orchestrator import media
+    monkeypatch.setattr(media,'metadata',lambda *a:{'_title':'新西游记','original_name':'The New Legends of Monkey','first_air_date':'2018-01-01'})
+    v={'id':71577,'name':'新西游记','original_name':'The New Legends of Monkey','first_air_date':'2018-01-01'}
+    p={'title':'新猴王传奇 The New Legends of Monkey','file_title':'The New Legends of Monkey','media_type':'tv','year':2018,'season':1}
+    monkeypatch.setattr(catalog,'search',lambda *a:{'items':[v]})
+    ident,_=metadata_policy.match(p);assert ident['media_id']==71577
+    def conflict(query,*args):
+        if query=='新猴王传奇':return {'items':[v|{'id':99,'name':'新猴王传奇','original_name':'Other Movie'}]}
+        return {'items':[v]}
+    monkeypatch.setattr(catalog,'search',conflict)
+    assert metadata_policy.match(p)[0] is None

@@ -135,7 +135,7 @@ def test_merged_upload_still_cleans_staging_only_after_proofs(monkeypatch):
 def test_cold_provider_can_use_twelve_seconds_without_exceeding_outer_budget():
     with budget():
         left=remaining();limits=timeout()
-        assert 15<left<=16 and limits.read==12 and limits.connect==4
+        assert 18<left<=19 and limits.read==12 and limits.connect==4
     with budget(5):
         assert timeout().read<=5 and timeout().connect<=4
 

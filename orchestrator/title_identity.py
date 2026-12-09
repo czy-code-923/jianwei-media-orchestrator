@@ -33,7 +33,9 @@ def parts(value,year=None):
         # such as "English" from the actual title Johnny English.
         text=re.sub(r'(?i)[ ._-]+(?:Hindi|Tamil|Telugu|Mandarin|Cantonese|Dual[ ._-]*Audio|Multi[ ._-]*Audio)$','',text)
         if re.search('['+CJK+']',text) and re.search('[A-Za-z]',text):
-            chunks=re.split(r'(?<=['+CJK+r'0-9])[ ._]+(?=[A-Za-z])|(?<=[A-Za-z0-9])[ ._]+(?=['+CJK+'])',text)
+            split=re.sub(r'(['+CJK+r'][0-9]*)[ ._]+(?=[A-Za-z])',r'\1\0',text)
+            split=re.sub(r'([A-Za-z][0-9]*)[ ._]+(?=['+CJK+'])',r'\1\0',split)
+            chunks=split.split('\0')
         else:chunks=[text]
         result.extend(x.strip(' -()（）') for x in chunks if key(x))
     return list(dict.fromkeys(result))
@@ -87,9 +89,17 @@ def alternative_aliases(meta,identity):
 
 def compatible(value,meta,identity):
     year=str(meta.get('release_date') or meta.get('first_air_date') or '')[:4]
-    if matches_names(value,names(meta),year):return True
-    alternative_aliases(meta,identity)
-    return matches_names(value,names(meta),year)
+    aliases=names(meta)
+    if matches_names(value,aliases,year):return True
+    alternative_aliases(meta,identity);aliases=names(meta)
+    if identity.get('media_type')=='movie':
+        # An explicit marketing suffix is accepted only when the entire base
+        # already names this same movie; never trim sequels or arbitrary words.
+        known={key(x) for x in aliases}
+        for part in parts(value,year):
+            base=re.sub(r'(?i)[ ._-]+the[ ._-]+movie$','',part)
+            if base!=part and key(base) in known:aliases.append(part)
+    return matches_names(value,aliases,year)
 
 
 def sample(path):

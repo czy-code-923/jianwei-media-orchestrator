@@ -317,7 +317,7 @@ def plan_hot():
 class Policy(BaseModel):
     primary_delete_cascade:bool=False
     primary_check_seconds:int=Field(default=120,ge=60,le=3600)
-    spillover_wait_seconds:int=Field(default=0,ge=0,le=14)
+    spillover_wait_seconds:int=Field(default=0,ge=0,le=18)
     hot_pool_enabled:bool|None=None
     hot_pool_limit:int=Field(default=20,ge=1,le=200)
     hot_pool_budget_gb:int=Field(default=500,ge=1,le=100000)

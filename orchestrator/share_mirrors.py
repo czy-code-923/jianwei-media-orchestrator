@@ -109,8 +109,14 @@ def step(task,source,origin,target):
             replicas.update(task,'verifying',ctx,0);return
         if entries:raise UpstreamError('副本目录有不一致文件，未覆盖',permanent=True)
         if ctx.get('share_receive_intent'):
-            if time.time()-ctx['share_receive_intent']>600:raise UpstreamError('转存回执超过十分钟未确认，请人工核对；未重复提交',permanent=True)
-            raise Deferred('等待网盘确认转存，保留主盘播放',retry_after=5)
+            elapsed=time.time()-ctx['share_receive_intent']
+            if elapsed>600:raise UpstreamError('转存回执超过十分钟未确认，请人工核对；未重复提交',permanent=True)
+            from .mirror_runtime import urgent
+            # A fresh successful receive commonly becomes visible on the next
+            # provider-paced read. Do not add five idle seconds to that path;
+            # long uncertain receipts get less frequent polling instead.
+            delay=2 if urgent.get() and elapsed<15 else 5 if elapsed<60 else 30
+            raise Deferred('等待网盘确认转存，保留主盘播放',retry_after=delay)
         ctx['share_empty_checked']=True;cloud_mirrors.checkpoint(task,ctx)
     receipt=create(task,source,origin)
     timed(task,'submit',restrict,receipt,origin,target)

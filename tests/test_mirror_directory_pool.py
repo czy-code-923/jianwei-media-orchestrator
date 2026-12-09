@@ -119,3 +119,21 @@ def test_prepared_directory_replica_expiry_uses_its_persisted_owner(monkeypatch,
         assert c.execute('SELECT available FROM resources WHERE id=%s',(source,)).fetchone()['available']
     assert bool(removed) is not wrong_path
     if removed:assert removed==[(secondary,'remove',{'dir':actual.rsplit('/',1)[0],'names':['payload.mp4']})]
+
+
+@pytest.mark.parametrize('age,foreground,delay',[(5,True,2),(5,False,5),(30,True,5),(70,True,30)])
+def test_receive_visibility_wait_is_short_only_for_fresh_pressure_copy(monkeypatch,age,foreground,delay):
+    from orchestrator import share_mirrors
+    a=account('A');task={'id':uuid.uuid4(),'context':{'target_cid':'42','share_receive_intent':time.time()-age}}
+    source={'path':'/A/file.mp4','size':100,'provider_hash':'abc'}
+    class API:
+        addition={}
+        def __init__(self,row):pass
+        def request(self,*args,**kw):return {'data':[]}
+        def receive(self,*args,**kw):pytest.fail('uncertain receive must not be repeated')
+    monkeypatch.setattr(share_mirrors,'Share115',API)
+    token=mirror_runtime.urgent.set(foreground)
+    try:
+        with pytest.raises(Deferred) as error:share_mirrors.step(task,source,a,a)
+        assert error.value.retry_after==delay
+    finally:mirror_runtime.urgent.reset(token)

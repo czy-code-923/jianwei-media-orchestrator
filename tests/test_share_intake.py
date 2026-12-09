@@ -136,7 +136,7 @@ def test_network_timeout_after_receive_intent_is_not_replayed(monkeypatch):
 def test_receive_intent_is_not_written_while_playback_has_priority(monkeypatch):
  cid=account();row=db.connectors('openlist')[0]
  with db.tx() as c:c.execute("INSERT INTO playback_demands(id,connector_id,expires_at) VALUES(%s,%s,now()+interval '1 minute')",(uuid.uuid4(),cid))
- provider=object.__new__(feeds.Share115);provider.row=row;provider.cookie='fixture'
+ provider=object.__new__(feeds.Share115);provider.row=row;provider.cookie='fixture';provider.priority=False
  monkeypatch.setattr(feeds,'endpoint',lambda *a:None)
  called=[]
  with pytest.raises(Deferred):provider.receive({'share_code':'fixture','receive_code':'code'},'123','0',before_send=lambda:called.append(True))

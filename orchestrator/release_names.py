@@ -11,6 +11,18 @@ def normalize(text):return unicodedata.normalize('NFKC',str(text)).replace('–'
 def scope(text):
     from .naming import number
     text=normalize(text)
+    # Canonical webpage scopes can enumerate disjoint ranges. Preserve every
+    # listed episode rather than widening gaps or stopping after the first run.
+    segments=re.findall(r'(?:第\s*)?(?<!\d)(\d{1,4})(?:\s*[-~至到]\s*(\d{1,4}))?\s*集',text)
+    if len(segments)>1 and re.search(r'[/、,，;；]',text):
+        seasons=re.findall(r'第\s*(\d{1,3})\s*季',text)
+        if len(set(seasons))>1:return {'conflict':True}
+        episodes=set()
+        for a,b in segments:
+            lo,hi=int(a),int(b or a)
+            if not 1<=lo<=hi<=10000:return {'conflict':True}
+            episodes.update(range(lo,hi+1))
+        return {'season':int(seasons[0]) if seasons else None,'start':min(episodes),'end':max(episodes),'episodes':sorted(episodes),'pack':True}
     # Standard season + explicit episodes, including e01-e20 and e01e02.
     m=re.search(r'(?i)(?<![A-Za-z0-9])S(\d{1,3})[ ._-]*E(\d{1,4})(?:(?:[ ._]*E(\d{1,4}))|(?:\s*[-~至到]\s*(?:S\d{1,3}[ ._-]*)?E?(\d{1,4})))?(?![A-Za-z0-9])',text)
     if m:
@@ -61,10 +73,11 @@ def titles(text):
     # plausible release year with a preceding title is removed.
     from datetime import date
     years=[m for m in re.finditer(r'(?<!\d)(?:19|20)\d{2}(?!\d)',text) if m.start()>0 and int(m[0])<=date.today().year+1]
-    if years:text=text[:years[-1].start()]
+    if years:text=text[:years[0].start()]
     text=re.split(r'\[(?:\d{1,3})(?:v\d)?\]|\s-\s\d{1,3}(?:v\d)?(?:$|\s)',text)[0]
     text=text.strip(' ._-')
     text=re.sub(r'(?i)[ ._-]+(?:the[ ._-]+)?complete[ ._-]+(?:series|collection|seasons?)$|[ ._-]+(?:全集|全系列)$','',text)
+    text=re.sub(r'(?:[ ._-]+)(?:内封|內封|内嵌|內嵌)(?:中字|字幕|简繁|簡繁|简中|繁中|簡中|繁中)*$', '',text)
     chunks=re.split(r'\s*[/|]\s*|[\[\]【】〖〗「」『』]',text)
     result=[]
     for chunk in chunks:

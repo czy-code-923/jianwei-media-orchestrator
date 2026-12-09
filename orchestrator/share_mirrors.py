@@ -106,7 +106,7 @@ def step(task,source,origin,target):
             OpenList(target).call('list',{'path':folder,'page':1,'per_page':20,'refresh':True})
             ctx.update(remote=remote,remote_fid=str(exact[0]['fid']),cloud_received=True,
                        native_copy_proof=save_copy_proof(task,source,target,remote,exact[0]['fid']))
-            replicas.update(task,'verifying',ctx,1);return
+            replicas.update(task,'verifying',ctx,0);return
         if entries:raise UpstreamError('副本目录有不一致文件，未覆盖',permanent=True)
         if ctx.get('share_receive_intent'):
             if time.time()-ctx['share_receive_intent']>600:raise UpstreamError('转存回执超过十分钟未确认，请人工核对；未重复提交',permanent=True)

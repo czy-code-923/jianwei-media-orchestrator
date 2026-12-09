@@ -113,6 +113,10 @@ def test_verified_upgrade_loads_image_and_rolls_back_source(tmp_path,monkeypatch
     monkeypatch.setattr(manager,'health',lambda:None)
     ownership=[]
     monkeypatch.setattr(manager.os,'chown',lambda path,uid,gid:ownership.append((path,uid,gid)))
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]/'scripts'))
+    import lease_recovery
+    drained=[]
+    monkeypatch.setattr(lease_recovery,'recover',lambda run,dc,drained=False:drained and {'recovered':0})
     manager.upgrade({'tag':'v'+version})
     # tarfile may also request chown(-1,-1) when tests run as root.
     assert [entry for entry in ownership if entry[1:]!=( -1,-1)]==[(tmp_path/'runtime/openlist-transfer',10004,10004)]

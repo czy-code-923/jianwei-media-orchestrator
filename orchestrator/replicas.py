@@ -204,12 +204,14 @@ def step(task):
         from .reconcile import fingerprint
         fid,sha=fingerprint(info)
         if ctx.get('method') in ('cloud115','share115') and sha and sha.lower()!=source['provider_hash'].lower():raise UpstreamError('云端副本强散列不一致',permanent=True)
-        link=target.link(remote,'JianweiReplica/1');endpoint(link)
+        from .mirror_runtime import playback_client,prime_link
+        play_client=playback_client(ctx);verify_ua=play_client.get('ua') or 'JianweiReplica/1'
+        link=target.link(remote,verify_ua);endpoint(link)
         from .adapters import VerifiedMediaURL
-        already_proven=isinstance(link,VerifiedMediaURL) and link.verified_ua=='JianweiReplica/1' and link.verified_total_size==source['size']
+        already_proven=isinstance(link,VerifiedMediaURL) and link.verified_ua==verify_ua and link.verified_total_size==source['size']
         if not already_proven:
             with httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
-                with client.stream('GET',link,headers={'User-Agent':'JianweiReplica/1','Range':'bytes=0-0'}) as response:
+                with client.stream('GET',link,headers={'User-Agent':verify_ua,'Range':'bytes=0-0'}) as response:
                     if response.status_code not in (200,206):raise UpstreamError('副本直链可用性尚未确认',response.status_code)
                     if response.status_code==206 and not response.headers.get('content-range','').endswith('/'+str(source['size'])):raise UpstreamError('副本直链大小与源不一致')
                     if not next(response.iter_bytes(chunk_size=1),b''):raise UpstreamError('副本直链返回空内容')
@@ -227,6 +229,9 @@ def step(task):
             first=bool(prior['retired_at']) or not prior['labels'].get('replica_verified_at')
             c.execute("UPDATE resources SET available=true,retired_at=NULL,expires_at=CASE WHEN %s THEN CASE WHEN %s>0 THEN now()+%s*interval '1 day' ELSE NULL END ELSE expires_at END,labels=labels||%s,mapping_version=mapping_version+1 WHERE id=%s",(first,days,days,Jsonb({'owned_replica':True,'replica_task':str(task['id']),'replica_of':str(source['id']),'retention_days':days,'dynamic_mirror':bool(ctx.get('dynamic')),'replica_method':ctx.get('method','server'),'replica_verified_at':prior['labels'].get('replica_verified_at') or int(time.time())}),saved['id']))
             c.execute('DELETE FROM remote_delete_receipts WHERE resource_id=%s',(saved['id'],))
+            if play_client:
+                version=c.execute('SELECT mapping_version FROM resources WHERE id=%s',(saved['id'],)).fetchone()['mapping_version']
+                prime_link(c,saved['id'],target_account,version,link,play_client)
         update(task,'cleaning',ctx);return
     if task['state']=='cleaning':
         if not ctx.get('verified') or not ctx.get('resource_id'):raise UpstreamError('副本缺少持久化校验凭证，保留暂存',permanent=True)
@@ -312,7 +317,7 @@ def plan_hot():
 class Policy(BaseModel):
     primary_delete_cascade:bool=False
     primary_check_seconds:int=Field(default=120,ge=60,le=3600)
-    spillover_wait_seconds:int=Field(default=0,ge=0,le=5)
+    spillover_wait_seconds:int=Field(default=0,ge=0,le=14)
     hot_pool_enabled:bool|None=None
     hot_pool_limit:int=Field(default=20,ge=1,le=200)
     hot_pool_budget_gb:int=Field(default=500,ge=1,le=100000)

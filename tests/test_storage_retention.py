@@ -29,8 +29,22 @@ def test_retention_preserves_unknown_files_and_symlinks(tmp_path):
     assert result['removed']==1 and outside.read_bytes()==b'preserve' and (folder/'important.txt').exists()
 
 def test_backup_count_and_capacity_boundaries():
-    for value in [{'backup_count':1},{'backup_budget_gb':1},{'enabled':'true'}]:
+    for value in [{'backup_count':0},{'backup_budget_gb':1},{'enabled':'true'}]:
         with pytest.raises(ValueError):maintenance.options(value)
+
+
+def test_single_snapshot_validates_latest_and_preserves_old_if_corrupt(tmp_path):
+    folder=tmp_path/'backups';folder.mkdir();(tmp_path/'runtime/host').mkdir(parents=True)
+    for i in range(1,4):
+        p=folder/f'20261209-0{i}0000.tar.age';p.write_bytes(b'valid')
+        p.with_name(p.name+'.sha256').write_text(hashlib.sha256(b'valid').hexdigest())
+    newest=folder/'20261209-030000.tar.age';newest.write_bytes(b'corrupt')
+    cfg=maintenance.options({'backup_count':1})
+    with pytest.raises(ValueError):maintenance.prune(tmp_path,cfg,{'file':'20261209-010000.tar.age'})
+    assert len(list(folder.glob('*.tar.age')))==3
+    newest.write_bytes(b'valid')
+    assert maintenance.prune(tmp_path,cfg,{'file':'20261209-010000.tar.age'})['retained']==1
+    assert newest.exists()
 
 def test_all_recovery_points_protected_does_not_rehash_without_deletion(tmp_path,monkeypatch):
     folder=tmp_path/'backups';folder.mkdir();(tmp_path/'runtime/host').mkdir(parents=True)

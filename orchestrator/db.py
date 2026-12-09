@@ -2,6 +2,7 @@ import json
 import atexit
 import threading
 import os
+import socket
 from contextlib import contextmanager
 from pathlib import Path
 from psycopg.rows import dict_row
@@ -33,6 +34,11 @@ def pool():
 def tx():
     with pool().connection() as conn:
         with conn.transaction():
+            # A container incarnation, not a timeout, lets the host prove an
+            # interrupted owner is gone before recovering its API/job leases.
+            try:started=Path('/proc/1/stat').read_text().rsplit(')',1)[1].split()[19]
+            except (OSError,IndexError):started='unknown'
+            conn.execute("SELECT set_config('jianwei.owner',%s,true)",(socket.gethostname()+':'+started,))
             yield conn
 
 def migrate():

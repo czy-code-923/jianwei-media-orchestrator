@@ -21,7 +21,7 @@ def ready_capacity(rows,viewer):
     return False
 
 
-def request(rows,viewer,urgent=False):
+def request(rows,viewer,urgent=False,client=None):
     cfg=replicas.policy()
     if not cfg.get('dynamic_enabled') or not rows:return False
     ids=list({r['connector_id'] for r in rows});chosen=None
@@ -40,6 +40,10 @@ def request(rows,viewer,urgent=False):
         source=chosen[1]
         reason='playback_overflow' if urgent else 'start_warmup' if warming else 'account_pressure'
         c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,%s,now()+interval '10 minutes') ON CONFLICT(source_id) DO UPDATE SET expires_at=excluded.expires_at,reason=CASE WHEN excluded.reason='playback_overflow' THEN excluded.reason ELSE mirror_demands.reason END",(source['id'],reason))
+        if client:
+            from .security import seal
+            value={k:str(client.get(k,''))[:1024] for k in ('ua','ip','item_id')}|{'viewer':viewer,'at':int(time.time())}
+            c.execute('UPDATE mirror_demands SET client_secret=%s WHERE source_id=%s',(seal(value),source['id']))
     return True
 
 
@@ -83,7 +87,10 @@ def one():
     selected=targets(demand|{'config':source['config']},accounts,cfg)
     queued=False
     if selected:
-        try:replicas.enqueue(demand['id'],selected[0]['id'],int(cfg['cold_retention_days']),dynamic=True,purpose='playback_pressure');queued=True
+        try:
+            replicas.enqueue(demand['id'],selected[0]['id'],int(cfg['cold_retention_days']),dynamic=True,purpose='playback_pressure');queued=True
+            if demand.get('client_secret'):
+                with db.tx() as c:c.execute("UPDATE replica_tasks SET context=context||%s WHERE source_id=%s AND target_id=%s AND state NOT IN ('completed','failed','expired')",(Jsonb({'playback_client':demand['client_secret']}),demand['id'],selected[0]['id']))
         except HTTPException as error:
             db.audit('mirror_wait',str(error.detail),demand['id'])
     # No burst retry when all eligible accounts are full / unavailable.

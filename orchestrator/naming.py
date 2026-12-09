@@ -57,10 +57,19 @@ def parse(path):
     episode=explicit[1] if explicit else None
     if episode is None and scope.get('start') and not scope.get('pack'):episode=scope['start']
     if scope.get('season') is not None:season_values.append(scope['season'])
+    # A matching nearest season folder plus explicit filename outranks stale
+    # outer collection labels. A direct parent/file disagreement stays manual.
+    nearest=None
+    for component in reversed(parts[:-1]):
+        value=media.release_scope(component)
+        if value.get('season') is not None:
+            nearest=value['season'];break
+    nearest_confirmed=bool(explicit and nearest==explicit[0])
+    if nearest_confirmed:season_values=[explicit[0]]
     seasons=set(x for x in season_values if x is not None)
     if len(seasons)>1:return {'manual_reason':'文件夹与文件名的季数冲突，需手动指定'}
     season=next(iter(seasons),None)
-    if season is not None and any(not low<=season<=high for low,high in season_ranges):return {'manual_reason':'单集季数不在文件夹合集范围内，需手动指定'}
+    if not nearest_confirmed and season is not None and any(not low<=season<=high for low,high in season_ranges):return {'manual_reason':'单集季数不在文件夹合集范围内，需手动指定'}
     if episode is None:
         match=re.search(r'(?i)(?:(?:第\s*)?(?<!\d)(\d{1,4})\s*[集话話](?=$|[ ._\-\[【(（])|(?:^|[ ._\[-])E(?:P)?[ ._-]*(\d{1,4})(?:\b|[ ._\]-]))',stem)
         if match:episode=int(match[1] or match[2])
@@ -76,20 +85,26 @@ def parse(path):
     category_map={n:k for k,n,_ in libraries.CATALOG}|{'国产电影':'chinese_movies'}
     category=next((category_map[x] for x in reversed(parts[:-1]) if x in category_map),'')
     generic=set(category_map)|{'见微媒体库','电影','剧集','动漫','Movies','TV','TV Shows','media','测试','见微副本','cloud','drive','library','downloads','staging','资源','合集','电视剧'}
-    parents=[]
+    parents=[];parent_years=[]
     for part in reversed(parts[1:-1]):
         if re.fullmatch(r'시즌\s*\d+|(?:제\s*)?\d+\s*기|第[零一二三四五六七八九十百千\d]+期',part):continue
+        if re.fullmatch(r'(?i)(?:(?:19|20)\d{2}年?|最新|热门|经典|新上|新片|高分|高清|4K|1080p|2160p|\s)*(?:电影|剧集|电视剧|合集|影视|资源|movies?|tv|series)(?:合集|资源|更新|\s)*',part):continue
         if part in generic or re.fullmatch(r'(?i)Season[ ._-]*\d+|S\d+|第[零一二三四五六七八九十\d]+季|[\d]+[pP]|[48][kK]|[0-9a-f-]{32,36}|(?:115|cloud|drive)[-_].*',part):continue
         title=clean_title(part)
-        if len(title)>=2 and not title.isdigit():parents.append(title)
+        if len(title)>=2:
+            parents.append(title)
+            from datetime import date
+            found=[m[0] for m in re.finditer(r'(?<![A-Za-z0-9])(?:19|20)\d{2}(?![A-Za-z0-9])',part) if m.start()>0 and int(m[0])<=date.today().year+1]
+            parent_years.append(int(found[0]) if found else None)
     file_title=clean_title(stem)
     if not re.search(r'\w',file_title or '') or episode and re.fullmatch(r'\d{1,4}',file_title):file_title=''
     title=parents[0] if parents else file_title
     if not title or len(title)>120 or re.search(r'\d{8,}|[0-9a-f]{16,}|\d{4}-\d{2}-\d{2}',title,re.I):
         return {'manual_reason':'命名无法可靠提取片名，保留原名并等待手动指定'}
     tv=episode is not None or season is not None or category in {k for k,_,t in libraries.CATALOG if t=='tvshows'}
-    years=re.findall(r'(?<![A-Za-z0-9])((?:19|20)\d{2})(?![A-Za-z0-9])',stem)
-    result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(years[-1]) if years else None}
+    from datetime import date
+    years=[m[0] for m in re.finditer(r'(?<![A-Za-z0-9])(?:19|20)\d{2}(?![A-Za-z0-9])',stem) if m.start()>0 and int(m[0])<=date.today().year+1]
+    result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(years[0]) if years else (parent_years[0] if parent_years else None)}
     if tagged:result.update(source=tagged[-1][0].lower(),media_id=int(tagged[-1][1]))
     return result
 

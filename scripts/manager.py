@@ -7,7 +7,7 @@ STATE=ROOT/'runtime/host'
 SOCKET=pathlib.Path('/run/jianwei/control.sock')
 REPO='czy-code-923/jianwei-media-orchestrator'
 lock=threading.Lock()
-HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py','deploy/chromium-seccomp.json','deploy/chromium.apparmor')
+HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py','scripts/lease_recovery.py','deploy/chromium-seccomp.json','deploy/chromium.apparmor')
 
 def run(args,timeout=600,input=None):
     r=subprocess.run(args,cwd=ROOT,capture_output=True,input=input,timeout=timeout)
@@ -86,7 +86,20 @@ def prune_images():
 def maintain_storage():
     from storage_maintenance import prune,options
     try:
-        result=prune(ROOT,options(read('storage-policy.json')),read('previous.json').get('backup'))
+        cfg=options(read('storage-policy.json'));previous=read('previous.json')
+        if cfg['backup_count']==1 and previous:
+            # Program rollback preserves the additive live DB. Single-snapshot
+            # mode keeps latest disaster recovery data, not historical states.
+            candidates=sorted((ROOT/'backups').glob('*.tar.age'),reverse=True)
+            if candidates and (len(candidates)>1 or previous.get('backup',{}).get('file')!=candidates[0].name):
+                latest=candidates[0];side=latest.with_name(latest.name+'.sha256')
+                if latest.is_symlink() or side.is_symlink() or not side.is_file():raise ValueError('Single snapshot is not verified')
+                wanted=side.read_text().strip().split()[0]
+                if hashlib.file_digest(latest.open('rb'),'sha256').hexdigest()!=wanted:raise ValueError('Single snapshot checksum failed')
+                if previous.get('backup',{}).get('file')!=latest.name:
+                    previous['backup']={'file':latest.name,'sha256':wanted,'single_snapshot':True}
+                    write('previous.json',previous)
+        result=prune(ROOT,cfg,previous.get('backup'))
         result['image_tags_removed']=len(prune_images());(STATE/'storage-warning.json').unlink(missing_ok=True);return result
     except (ValueError,RuntimeError,OSError):
         # Maintenance failure must not discard a valid backup or roll back a
@@ -211,6 +224,11 @@ def upgrade(body):
                     (ROOT/name).parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(tree/name,ROOT/name)
             transfer_directory()
             saveenv(old|{'JW_IMAGE':image,'JW_BROWSER_TOKEN':environ().get('JW_BROWSER_TOKEN') or secrets.token_urlsafe(32),'JW_BROWSER_APPARMOR':environ().get('JW_BROWSER_APPARMOR','docker-default')})
+            # Confirm all old app processes stopped before releasing legacy or
+            # owned leases. Durable transfer intents and real playback survive.
+            dc('stop','worker','api','scheduler')
+            from lease_recovery import recover
+            recover(run,dc,drained=True)
             dc('up','-d','--no-deps','openlist','collector','api','worker','scheduler');health()
             releases=ROOT/'releases';releases.mkdir(exist_ok=True)
             shutil.copyfile(temp/source,releases/source)
@@ -272,7 +290,7 @@ def execute(action,body):
     if action=='status':return read('status.json',{'phase':'idle'})|{'domain':read('domain.json'),'certificate':certificate_status(),'scheduled':read('scheduled.json'),'storage':storage_status()}
     if action=='storage_policy':
         from storage_maintenance import options
-        value=options(body);write('storage-policy.json',value);return {'message':'备份保留预算已保存；至少保留最近两份与当前回滚引用，清理在成功备份后执行'}
+        value=options(body);write('storage-policy.json',value);return {'message':'备份保留预算已保存；1份模式只保留最新校验恢复点，新备份成功前保留旧份；程序回滚保留，历史数据快照不保留'}
     if action=='storage_cleanup':
         return maintain_storage()
     if action=='check':return check()
@@ -302,6 +320,17 @@ def background(action,body):
 def submit(action,body):
     if not lock.acquire(blocking=False):raise ValueError('已有主机任务')
     threading.Thread(target=background,args=(action,body),daemon=True).start()
+
+def recover_leases():
+    from lease_recovery import recover
+    while True:
+        time.sleep(5)
+        try:
+            value=recover(run,dc)
+            if value.get('recovered'):write('lease-recovery.json',value|{'at':int(time.time())})
+        except Exception:
+            # Failed inventory/SQL/proc proof never grants extra capacity.
+            pass
 
 def scheduled():
     from datetime import datetime
@@ -375,6 +404,7 @@ if __name__=='__main__':
     if action=='serve':
         SOCKET.unlink(missing_ok=True)
         threading.Thread(target=scheduled,daemon=True).start()
+        threading.Thread(target=recover_leases,daemon=True).start()
         with Server(str(SOCKET),Handler) as server:
             os.chown(SOCKET,0,10004);SOCKET.chmod(0o660);server.serve_forever()
     elif action=='install':install()

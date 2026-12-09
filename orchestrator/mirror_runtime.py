@@ -82,3 +82,21 @@ def prepare(task,source,target,api):
     ctx['fresh_directory_cid']=cid
     ctx['fresh_directory_at']=time.time()
     return cid
+
+
+def playback_client(ctx):
+    from .security import unseal
+    value=unseal(ctx.get('playback_client',''))
+    if not value or not 0<=time.time()-value.get('at',0)<90:return {}
+    if not all(isinstance(value.get(k),str) and value[k] for k in ('ua','ip','viewer')):return {}
+    return value
+
+
+def prime_link(c,rid,account,version,link,client):
+    """Publish already-byte-verified URL only to its exact requester scope."""
+    from .security import digest,seal
+    from .link_flight import cache_seconds
+    key=digest(str(rid)+'\0'+client['viewer']+'\0'+client['ua']+'\0'+client['ip']+'\0'+str(version)+'\0redirect')
+    value={'url':str(link)};ttl=cache_seconds(value,int(account['config'].get('link_ttl',180)))
+    if ttl<=0:return
+    c.execute("INSERT INTO link_cache VALUES(%s,%s,%s,now()+%s*interval '1 second',%s) ON CONFLICT(cache_key) DO UPDATE SET ciphertext=excluded.ciphertext,expires_at=excluded.expires_at,mapping_version=excluded.mapping_version",(key,account['id'],seal(value),ttl,version))

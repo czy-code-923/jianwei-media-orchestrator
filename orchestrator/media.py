@@ -86,6 +86,7 @@ def matches(candidate, identity, titles):
             return int(identity['episode']) in scope['episodes'] if scope.get('episodes') else scope.get('start',0)<=int(identity['episode'])<=scope.get('end',0) if scope.get('start') else bool(scope.get('pack') and scope.get('season')==season)
         if identity.get('episode_start') or identity.get('episode_end'):
             low=int(identity.get('episode_start') or 1);high=int(identity.get('episode_end') or low)
+            if scope.get('episodes'):return all(x in scope['episodes'] for x in range(low,high+1))
             if scope.get('pack'):return not scope.get('start') or scope['start']<=low and scope['end']>=high
             ep=episode_number(name)
             return bool(ep and low<=ep[1]<=high)

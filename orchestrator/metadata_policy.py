@@ -48,6 +48,19 @@ def exact(values,parsed,source):
             season=metadata.get('_season') or next((x for x in metadata.get('_seasons',[]) if int(x.get('season_number',0))==int(parsed['season'])),{})
             valid_year=valid_year or str(season.get('air_date','')).startswith(str(parsed['year']))
         if hit and valid_year:matches.append(value)
+    # A translated folder can return several same-name films. The actual
+    # filename is independent evidence; never pick a fuzzy search first hit.
+    leaf=parsed.get('file_title')
+    if len(matches)>1 and leaf and title_identity.key(leaf)!=title_identity.key(parsed['title']):
+        narrowed=[]
+        for value in matches[:8]:
+            aliases=[value.get(k,'') for k in ('title','name','original_title','original_name')]
+            hit=title_identity.matches_names(leaf,aliases,parsed.get('year'))
+            if not hit and source in ('tmdb','tvdb'):
+                ident={'source':source,'media_id':int(value['id']),'media_type':parsed['media_type']}
+                meta=media.metadata(ident,parsed['title']);hit=title_identity.compatible(leaf,meta,ident)
+            if hit:narrowed.append(value)
+        if narrowed:matches=narrowed
     return matches
 
 def match(parsed,source=''):

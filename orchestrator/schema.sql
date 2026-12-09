@@ -182,3 +182,45 @@ CREATE TABLE IF NOT EXISTS cloud_share_receipts(id uuid PRIMARY KEY,owner_key te
 CREATE TABLE IF NOT EXISTS dian_unlocks(connector_id uuid NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,candidate text NOT NULL,day date NOT NULL,cost integer NOT NULL CHECK(cost>=0),state text NOT NULL,secret text NOT NULL DEFAULT '',PRIMARY KEY(connector_id,candidate));
 CREATE TABLE IF NOT EXISTS mirror_heat(viewer text NOT NULL,item_id text NOT NULL,media_source_id text NOT NULL,last_seen timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(viewer,item_id,media_source_id));
 CREATE INDEX IF NOT EXISTS mirror_heat_recent ON mirror_heat(last_seen);
+
+-- Host-proven container incarnation ownership; never applied to playback leases.
+CREATE OR REPLACE FUNCTION jw_lease_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.lease_until IS NOT NULL AND (TG_OP='INSERT' OR NEW.lease_until IS DISTINCT FROM OLD.lease_until) THEN
+  NEW.owner_instance:=nullif(current_setting('jianwei.owner',true),'');
+ END IF;
+ RETURN NEW;
+END $$;
+ALTER TABLE account_leases ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE account_leases ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+ALTER TABLE account_waiters ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE account_waiters ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+ALTER TABLE account_task_waiters ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE account_task_waiters ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE jobs ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+DROP TRIGGER IF EXISTS jw_owner ON jobs;
+CREATE TRIGGER jw_owner BEFORE INSERT OR UPDATE OF lease_until ON jobs FOR EACH ROW EXECUTE FUNCTION jw_lease_owner();
+ALTER TABLE replica_tasks ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE replica_tasks ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+DROP TRIGGER IF EXISTS jw_owner ON replica_tasks;
+CREATE TRIGGER jw_owner BEFORE INSERT OR UPDATE OF lease_until ON replica_tasks FOR EACH ROW EXECUTE FUNCTION jw_lease_owner();
+ALTER TABLE resource_automation ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE resource_automation ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+DROP TRIGGER IF EXISTS jw_owner ON resource_automation;
+CREATE TRIGGER jw_owner BEFORE INSERT OR UPDATE OF lease_until ON resource_automation FOR EACH ROW EXECUTE FUNCTION jw_lease_owner();
+ALTER TABLE feed_entries ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE feed_entries ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+DROP TRIGGER IF EXISTS jw_owner ON feed_entries;
+CREATE TRIGGER jw_owner BEFORE INSERT OR UPDATE OF lease_until ON feed_entries FOR EACH ROW EXECUTE FUNCTION jw_lease_owner();
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE subscriptions ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+DROP TRIGGER IF EXISTS jw_owner ON subscriptions;
+CREATE TRIGGER jw_owner BEFORE INSERT OR UPDATE OF lease_until ON subscriptions FOR EACH ROW EXECUTE FUNCTION jw_lease_owner();
+
+ALTER TABLE mirror_demands ADD COLUMN IF NOT EXISTS client_secret text NOT NULL DEFAULT '';
+
+ALTER TABLE feeds ADD COLUMN IF NOT EXISTS owner_instance text;
+ALTER TABLE feeds ALTER COLUMN owner_instance SET DEFAULT nullif(current_setting('jianwei.owner',true),'');
+DROP TRIGGER IF EXISTS jw_owner ON feeds;
+CREATE TRIGGER jw_owner BEFORE INSERT OR UPDATE OF lease_until ON feeds FOR EACH ROW EXECUTE FUNCTION jw_lease_owner();

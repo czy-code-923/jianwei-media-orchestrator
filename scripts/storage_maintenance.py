@@ -5,11 +5,12 @@ DEFAULT={'enabled':True,'backup_count':3,'backup_budget_gb':16}
 
 def options(value=None):
     value=DEFAULT|(value or {})
-    if type(value['enabled']) is not bool or type(value['backup_count']) is not int or not 2<=value['backup_count']<=30 or type(value['backup_budget_gb']) is not int or not 10<=value['backup_budget_gb']<=500:raise ValueError('备份保留份数2–30、容量10–500GiB')
+    if type(value['enabled']) is not bool or type(value['backup_count']) is not int or not 1<=value['backup_count']<=30 or type(value['backup_budget_gb']) is not int or not 10<=value['backup_budget_gb']<=500:raise ValueError('备份保留份数1–30、容量10–500GiB')
     return value
 
 def plan(files,cfg,protected=()):
     ordered=sorted(files,key=lambda x:x['name'],reverse=True)
+    if cfg['backup_count']==1:return ordered[1:]
     keep={f['name'] for f in ordered[:2]}|set(protected)
     used=sum(f['size'] for f in ordered if f['name'] in keep);days={n[:8] for n in keep}
     # Keep an older daily snapshot before redundant same-day upgrade backups.
@@ -28,14 +29,14 @@ def prune(root,cfg,previous=None):
     for p in folder.iterdir():
         if re.fullmatch(r'\d{8}-\d{6}\.tar\.age',p.name) and p.is_file() and not p.is_symlink():files.append({'name':p.name,'size':p.stat().st_size})
     ordered=sorted(files,key=lambda x:x['name'],reverse=True)
-    if len(ordered)<3:return {'removed':0,'bytes':0}
+    if len(ordered)<2:return {'removed':0,'bytes':0}
     protected=[previous['file']] if previous and previous.get('file') else []
     removed=plan(files,cfg,protected)
     if not removed:return {'removed':0,'bytes':0,'retained':len(files)}
     # New backups have independent checksums. On legacy installations one
     # verified rollback receipt is required before deleting older snapshots.
     proven=0
-    for f in ordered[:2]:
+    for f in ordered[:1 if cfg['backup_count']==1 else 2]:
         p=folder/f['name'];side=p.with_name(p.name+'.sha256')
         expected=side.read_text().strip().split()[0] if side.is_file() and not side.is_symlink() else (previous or {}).get('sha256') if f['name']==(previous or {}).get('file') else ''
         if expected:

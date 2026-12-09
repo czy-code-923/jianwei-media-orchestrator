@@ -141,11 +141,12 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
         primary_lifecycle.touch(rows)
     if enforce and method!='HEAD' and connector_id is None:
         from . import dynamic_mirrors
-        preparing=dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer)
+        preparing=dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer,client={'ua':ua,'ip':ip,'item_id':item_id})
         if preparing and not _spillover_waited and not dynamic_mirrors.ready_capacity(rows,viewer):
             from .play_deadline import remaining
-            seconds=min(5,int(db.setting('gateway_policy',{}).get('spillover_wait_seconds',0)))
-            until=time.monotonic()+min(seconds,max(0,(remaining() or 16)-5))
+            dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer,urgent=True,client={'ua':ua,'ip':ip,'item_id':item_id})
+            seconds=min(14,int(db.setting('gateway_policy',{}).get('spillover_wait_seconds',0)))
+            until=time.monotonic()+min(seconds,max(0,(remaining() or 16)-1.5))
             known=[r['id'] for r in rows]
             # Wait only on a local verified mapping; never call copy APIs in the
             # HTTP request. A slow transfer cannot exhaust the playback budget.
@@ -191,7 +192,7 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
                 # Re-check after the serialized admission decision. Concurrent
                 # requests can all have observed an empty pool before reserve().
                 from . import dynamic_mirrors
-                dynamic_mirrors.request([x for x in rows if x['config'].get('redirect_compatible') and drive_capabilities.mode(x['config']) in ('direct','auto')],viewer,urgent=True)
+                dynamic_mirrors.request([x for x in rows if x['config'].get('redirect_compatible') and drive_capabilities.mode(x['config']) in ('direct','auto')],viewer,urgent=True,client={'ua':ua,'ip':ip,'item_id':item_id})
             continue
         # 缓存隔离至账号、资源、UA、客户端 IP 和映射版本。
         key=digest(str(r['id'])+'\0'+viewer+'\0'+ua+'\0'+ip+'\0'+str(r['mapping_version'])+'\0'+mode)

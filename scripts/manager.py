@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Root-only host operations, exposed to the API through a bounded Unix socket."""
-import contextlib,fcntl,hashlib,hmac,http.server,json,os,pathlib,re,secrets,shutil,socketserver,subprocess,sys,tarfile,tempfile,threading,time,urllib.request
+import contextlib,fcntl,hashlib,hmac,http.server,json,os,pathlib,re,secrets,shutil,socketserver,stat,subprocess,sys,tarfile,tempfile,threading,time,urllib.request
 ROOT=pathlib.Path(os.getenv('JW_INSTALL_ROOT','/srv/jianwei-media'))
 LEGACY=pathlib.Path(os.getenv('JW_LEGACY_ROOT','/srv/emby-cloud'))
 STATE=ROOT/'runtime/host'
@@ -369,6 +369,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raw=json.dumps(result).encode();self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
         except Exception:self.send_error(400,'Operation rejected')
 class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):daemon_threads=True
+def prepare_control():
+    # /run is volatile. Recreate the local-only credential on every boot,
+    # before accepting API calls; never expose a management TCP listener.
+    directory=SOCKET.parent
+    if directory.is_symlink():raise ValueError('Unsafe host control directory')
+    directory.mkdir(exist_ok=True)
+    os.chown(directory,0,10004);directory.chmod(0o750)
+    key=directory/'control.key'
+    if key.is_symlink():raise ValueError('Unsafe host control key')
+    if not key.exists():
+        fd=os.open(key,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o640)
+        with os.fdopen(fd,'w') as stream:stream.write(secrets.token_hex(32))
+    info=key.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_uid!=0 or not re.fullmatch('[a-f0-9]{64}',key.read_text().strip()):raise ValueError('Invalid host control key')
+    os.chown(key,0,10004);key.chmod(0o640)
+
 def install():
     if ROOT!=pathlib.Path(__file__).resolve().parents[1]:raise ValueError('请将完整发布包放入安装目录后执行')
     STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -387,10 +403,7 @@ def install():
     for p in [ROOT/'runtime/data',LEGACY/'runtime/media/jianwei']:
         p.mkdir(parents=True,exist_ok=True);os.chown(p,10004,10004)
     (LEGACY/'runtime/media/jianwei').chmod(0o755)
-    SOCKET.parent.mkdir(exist_ok=True);os.chown(SOCKET.parent,0,10004);SOCKET.parent.chmod(0o750)
-    key=SOCKET.parent/'control.key'
-    if not key.exists():key.write_text(secrets.token_hex(32))
-    os.chown(key,0,10004);key.chmod(0o640)
+    prepare_control()
     unit='[Unit]\nDescription=Jianwei verified host manager\nAfter=docker.service\n[Service]\nExecStart=/usr/bin/python3 '+str(ROOT/'scripts/manager.py')+' serve\nRestart=on-failure\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n'
     pathlib.Path('/etc/systemd/system/jianwei-manager.service').write_text(unit)
     pathlib.Path('/etc/systemd/system/jianwei-media-backup.service').write_text('[Unit]\nDescription=Jianwei encrypted data backup\nAfter=docker.service\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/bin/sh '+str(ROOT/'scripts/backup-daily.sh')+'\n')
@@ -402,6 +415,7 @@ if __name__=='__main__':
     if os.geteuid()!=0:raise SystemExit('Run as root')
     action=sys.argv[1]
     if action=='serve':
+        prepare_control()
         SOCKET.unlink(missing_ok=True)
         threading.Thread(target=scheduled,daemon=True).start()
         threading.Thread(target=recover_leases,daemon=True).start()

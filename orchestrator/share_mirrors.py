@@ -82,6 +82,24 @@ def prepare_copy(task,source,origin,target,api,remote):
     except Exception as error:errors.append(error)
     if errors:raise errors[0]
 
+def destination_listing(task,source,origin,api):
+    def read():return timed(task,'verify',api.request,'GET','/files',params={'aid':1,'cid':task['context']['target_cid'],'offset':0,'limit':20,'format':'json'})
+    if task['context'].get('share_receive_intent'):return read()
+    # A reserved directory's bounded empty check and the source account's
+    # idempotent share preparation are independent. Observe BOTH completions
+    # before releasing the task lease; receive still waits for all checks.
+    from contextvars import copy_context
+    from .mirror_runtime import prepare_pool
+    destination=prepare_pool.submit(copy_context().run,read)
+    sharing=prepare_pool.submit(copy_context().run,create,task,source,origin)
+    errors=[];value=None
+    try:value=destination.result()
+    except Exception as error:errors.append(error)
+    try:sharing.result()
+    except Exception as error:errors.append(error)
+    if errors:raise errors[0]
+    return value
+
 def step(task,source,origin,target):
     ctx=task['context'];api=Share115(target)
     from .mirror_directories import folder as owned_folder
@@ -93,7 +111,7 @@ def step(task,source,origin,target):
         ctx['share_empty_checked']=True
     # The exact destination is checked first on every uncertain receive replay.
     if ctx.get('share_receive_intent') or not ctx.get('share_empty_checked'):
-        listing=timed(task,'verify',api.request,'GET','/files',params={'aid':1,'cid':ctx['target_cid'],'offset':0,'limit':20,'format':'json'})
+        listing=destination_listing(task,source,origin,api)
         if 'path' in listing:
             from .path_repair import native_path
             if native_path(target,listing,name,str(api.addition.get('root_folder_id') or '0'))!=remote:

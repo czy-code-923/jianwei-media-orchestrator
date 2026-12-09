@@ -28,10 +28,11 @@ async function open(policy,action='sync-dispatch'){
  assert.equal(helpers.split('\n').length,3,'Use the actual shipped form controls');
  const ctx=vm.createContext({window:{},esc:s=>String(s??'').replaceAll('&','&amp;').replaceAll('"','&quot;')});
  vm.runInContext(helpers,ctx);
+ vm.runInContext(fs.readFileSync(path.join(root,'source-ui.js'),'utf8'),ctx);ctx.JWSource=ctx.window.JWSource;
  vm.runInContext(fs.readFileSync(path.join(root,'features.js'),'utf8'),ctx);
  const calls=[];let modal;
  const h={field:ctx.field,select:ctx.select,check:ctx.check,
-  api:async(...args)=>{calls.push(args);return action==='subscription-dispatch'?policy:{dispatch_policy:policy};},
+  api:async(...args)=>{calls.push(args);if(args[0]==='sources')return {items:[{id:'fixture-source',name:'测试PT',settings:{}}]};return action==='subscription-dispatch'?policy:{dispatch_policy:policy};},
   modal:(title,html,save)=>{modal={title,html,save};return modal;}};
  await ctx.window.JWFeatures.action(action,'',h);
  return {modal,calls};
@@ -43,9 +44,9 @@ test('dispatch dialog uses real form controls and preserves configured values',a
  assert.match(modal.html,/name="reconcile_enabled"/);
  const form=new Map([['mode','manual'],['reconcile_seconds','300']]);
  await modal.save(form);
- assert.equal(calls[1][0],'sync/dispatch');assert.equal(calls[1][1],'PUT');
- const payload=JSON.parse(JSON.stringify(calls[1][2]));
- assert.deepEqual(payload,{mode:'manual',hold_unstarted:false,reconcile_enabled:false,reconcile_seconds:300});
+ assert.equal(calls.at(-1)[0],'sync/dispatch');assert.equal(calls.at(-1)[1],'PUT');
+ const payload=JSON.parse(JSON.stringify(calls.at(-1)[2]));
+ assert.deepEqual(payload,{mode:'manual',hold_unstarted:false,apply_unstarted:false,reconcile_enabled:false,reconcile_seconds:300});
 });
 
 test('subscription confirmation default saves independently from request dispatch',async()=>{
@@ -64,8 +65,16 @@ test('default local reconciliation is visible and can be submitted',async()=>{
  assert.match(modal.html,/name="reconcile_enabled" checked/);
  assert.match(modal.html,/name="reconcile_seconds" type="number" value="120"/);
  await modal.save(new Map([['mode','manual'],['reconcile_enabled','on'],['reconcile_seconds','120']]));
- assert.equal(calls[1][2].reconcile_enabled,true);
- assert.equal(calls[1][2].hold_unstarted,false);
+ assert.equal(calls.at(-1)[2].reconcile_enabled,true);
+ assert.equal(calls.at(-1)[2].hold_unstarted,false);
+});
+
+test('global request source selection is shown, preserved and submitted separately',async()=>{
+ const {modal,calls}=await open({mode:'auto',source_mode:'only',site_ids:['fixture-source']});
+ assert.match(modal.html,/value="only" selected/);assert.match(modal.html,/name="site:fixture-source" checked/);
+ assert.match(modal.html,/与自动追新默认来源独立/);
+ await modal.save(new Map([['mode','auto'],['source_mode','prefer'],['site:fixture-source','on'],['apply_unstarted','on'],['reconcile_seconds','120']]));
+ const payload=calls.at(-1)[2];assert.equal(payload.source_mode,'prefer');assert.deepEqual(Array.from(payload.site_ids),['fixture-source']);assert.equal(payload.apply_unstarted,true);
 });
 
 test('gateway hot and cold retention controls submit independent numeric deadlines',async()=>{

@@ -526,12 +526,15 @@ def control(action,body=None):
     path=os.getenv('JW_CONTROL_SOCKET','/run/jianwei/control.sock')
     key_path=Path('/run/jianwei/control.key')
     if not key_path.exists():
-        raise HTTPException(503,'主机管理服务未安装')
-    with httpx.Client(transport=httpx.HTTPTransport(uds=path),timeout=30) as client:
-        response=client.post('http://localhost/action',headers={'X-Control-Key':key_path.read_text().strip()},json={'action':action,'body':body or {}})
-        if response.status_code!=200:
-            raise HTTPException(400,'主机操作未完成，请查看系统更新状态')
-        return response.json()
+        raise HTTPException(503,'主机管理通道缺少控制密钥，请检查主机服务启动与本机目录挂载')
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=path),timeout=30) as client:
+            response=client.post('http://localhost/action',headers={'X-Control-Key':key_path.read_text().strip()},json={'action':action,'body':body or {}})
+            if response.status_code!=200:
+                raise HTTPException(400,'主机操作未完成，请查看系统更新状态')
+            return response.json()
+    except httpx.TransportError:
+        raise HTTPException(503,'主机管理通道暂不可用，请检查主机服务与本机套接字挂载') from None
 
 @app.get('/api/system/status',dependencies=[Depends(admin)])
 def host_status():

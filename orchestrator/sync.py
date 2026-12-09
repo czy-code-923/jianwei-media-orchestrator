@@ -43,7 +43,8 @@ def ingest(item, c):
         quota=int(db.system()['user_active_quota'])
         active_count=c.execute("SELECT count(*) AS n FROM requests WHERE requester=%s AND status IN ('accepted','downloading') AND job_id IS NOT NULL AND require_key<>%s",(requester,key)).fetchone()['n']
         if not job and (quota<=0 or active_count<quota):
-            job=workflow.create_job(item['title'],identity,{'execution_mode':'auto','_request_origin':True},conn=c,hold_for_dispatch=dispatch_policy()['mode']=='manual')
+            dispatch=dispatch_policy()
+            job=workflow.create_job(item['title'],identity,{'execution_mode':'auto','_request_origin':True,**{k:dispatch[k] for k in ('source_mode','site_ids')}},conn=c,hold_for_dispatch=dispatch['mode']=='manual')
         elif not job:
             db.audit('quota','用户活动求片配额已满，等待前序任务结束',key,conn=c)
     c.execute('INSERT INTO requests(require_key,job_id,revision,sequence,remote_job,requester,status,payload) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(require_key) DO UPDATE SET job_id=COALESCE(excluded.job_id,requests.job_id),revision=greatest(requests.revision,excluded.revision),remote_job=excluded.remote_job,status=excluded.status,payload=excluded.payload,updated_at=now()',
@@ -60,7 +61,10 @@ def ingest(item, c):
             c.execute("UPDATE jobs SET cancel_requested=true WHERE id=%s AND state NOT IN ('completed','failed','cancelled')",(previous['job_id'],))
         c.execute("UPDATE outbox SET sent_at=now(),last_error='管理员已撤回或结束请求' WHERE require_key=%s AND sent_at IS NULL",(key,))
 
-def dispatch_policy():return {'mode':'auto','reconcile_enabled':True,'reconcile_seconds':120}|db.setting('request_dispatch',{})
+def dispatch_policy():
+    from .sources import normalize
+    default=normalize(db.setting('policy',{}))
+    return {'mode':'auto','reconcile_enabled':True,'reconcile_seconds':120,**{k:default[k] for k in ('source_mode','site_ids')}}|db.setting('request_dispatch',{})
 
 def pull():
     rows=db.connectors('twilight')

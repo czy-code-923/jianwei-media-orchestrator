@@ -140,3 +140,55 @@ def test_request_source_rejects_missing_and_invalid_sources(monkeypatch):
         assert client.post('/api/requests/waiting/execute',headers=headers,json={'source_mode':'only','site_ids':[]}).status_code==400
         assert client.post('/api/requests/waiting/execute',headers=headers,json={'source_mode':'only','site_ids':[str(uuid.uuid4())]}).status_code==409
         assert client.post('/api/requests/waiting/execute',headers=headers,json={'source_mode':'only','site_ids':['bad']}).status_code==422
+
+
+def test_global_request_sources_are_snapshots_and_do_not_change_subscriptions():
+    from orchestrator.api import app
+    from test_sources_and_retention import source
+    sid=source();other=source('rss')
+    db.save_setting('subscription_dispatch',{'mode':'manual'})
+    with TestClient(app) as client:
+        headers=client_login(client)
+        saved=client.put('/api/sync/dispatch',headers=headers,json={'mode':'auto','source_mode':'only','site_ids':[sid]})
+        assert saved.status_code==200 and saved.json()['dispatch_policy']['site_ids']==[sid]
+        with db.tx() as c:sync.ingest(request('one'),c)
+        first=workflow.claim('existing-worker')
+        assert first['policy']['source_mode']=='only' and first['policy']['site_ids']==[sid]
+        assert client.put('/api/sync/dispatch',headers=headers,json={'mode':'auto','source_mode':'prefer','site_ids':[other],'apply_unstarted':True}).json()['source_updated']==0
+        with db.tx() as c:
+            assert c.execute('SELECT policy FROM jobs WHERE id=%s',(first['id'],)).fetchone()['policy']['site_ids']==[sid]
+            sync.ingest(request('two',media_id=124),c)
+            new=c.execute('SELECT * FROM jobs WHERE id<>%s',(first['id'],)).fetchone()
+            assert new['policy']['source_mode']=='prefer' and new['policy']['site_ids']==[other]
+        assert db.setting('subscription_dispatch',{})=={'mode':'manual'}
+        assert client.put('/api/sync/dispatch',headers=headers,json={'mode':'manual'}).json()['dispatch_policy']['site_ids']==[other]
+
+
+def test_apply_global_sources_updates_only_unstarted_requests_without_releasing_hold():
+    from orchestrator.api import app
+    from test_sources_and_retention import source
+    sid=source();db.save_setting('request_dispatch',{'mode':'manual'})
+    with db.tx() as c:
+        sync.ingest(request('held'),c);sync.ingest(request('ordered',media_id=124),c)
+        ordered=c.execute("SELECT job_id FROM requests WHERE require_key='ordered'").fetchone()['job_id']
+        c.execute("UPDATE jobs SET context=context||'{\"torrent_hash\":\"existing\"}' WHERE id=%s",(ordered,))
+    independent=workflow.create_job('independent',IDENT|{'media_id':125})
+    with TestClient(app) as client:
+        headers=client_login(client)
+        result=client.put('/api/sync/dispatch',headers=headers,json={'mode':'auto','source_mode':'only','site_ids':[sid],'apply_unstarted':True})
+        assert result.status_code==200 and result.json()['source_updated']==1
+        with db.tx() as c:
+            held=c.execute("SELECT j.* FROM jobs j JOIN requests r ON r.job_id=j.id WHERE r.require_key='held'").fetchone()
+            assert held['policy']['site_ids']==[sid] and held['context']['dispatch_hold'] and held['state']=='blocked'
+            assert c.execute('SELECT policy FROM jobs WHERE id=%s',(ordered,)).fetchone()['policy']['site_ids']==[]
+            assert c.execute('SELECT policy FROM jobs WHERE id=%s',(independent['id'],)).fetchone()['policy']['site_ids']==[]
+
+
+def test_global_request_source_validation_rejects_missing_deleted_and_empty_only():
+    from orchestrator.api import app
+    from test_sources_and_retention import source
+    sid=source(deleted=True)
+    with TestClient(app) as client:
+        headers=client_login(client)
+        for selection,status in [({'source_mode':'only','site_ids':[]},400),({'source_mode':'only','site_ids':[sid]},409),({'source_mode':'prefer','site_ids':[str(uuid.uuid4())]},409),({'source_mode':'only','site_ids':['bad']},400)]:
+            assert client.put('/api/sync/dispatch',headers=headers,json={'mode':'auto',**selection}).status_code==status

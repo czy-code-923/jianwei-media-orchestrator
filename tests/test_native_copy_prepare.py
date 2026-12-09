@@ -33,6 +33,38 @@ def test_failed_source_does_not_lose_completed_directory_receipt(monkeypatch):
     with pytest.raises(adapters.UpstreamError):share_mirrors.prepare_copy(task,{}, {}, {},None,'/B/dir/file.mkv')
     assert task['context']['target_cid']=='123' and saved[-1]['remote']=='/B/dir/file.mkv'
 
+
+def test_reserved_destination_check_overlaps_source_preparation_without_receiving(monkeypatch):
+    barrier=threading.Barrier(2);seen=[];task={'id':uuid.uuid4(),'context':{'target_cid':'123'}}
+    class Target:
+        def request(self,*args,**kwargs):
+            barrier.wait(timeout=2);seen.append(('target',mirror_runtime.urgent.get()));return {'data':[]}
+    def create(*args):
+        barrier.wait(timeout=2);seen.append(('source',mirror_runtime.urgent.get()));return {'id':1}
+    monkeypatch.setattr(share_mirrors,'create',create)
+    monkeypatch.setattr(share_mirrors,'timed',lambda task,phase,fn,*a,**kw:fn(*a,**kw))
+    token=mirror_runtime.urgent.set(True)
+    try:assert share_mirrors.destination_listing(task,{}, {},Target())=={'data':[]}
+    finally:mirror_runtime.urgent.reset(token)
+    assert sorted(seen)==[('source',True),('target',True)]
+    task['context']['share_receive_intent']=int(time.time());seen.clear()
+    class Recovery:
+        def request(self,*args,**kwargs):return {'data':[]}
+    assert share_mirrors.destination_listing(task,{}, {},Recovery())=={'data':[]}
+    assert seen==[] # An uncertain receive never starts another share preparation.
+
+
+def test_failed_destination_waits_for_source_receipt_before_lease_can_release(monkeypatch):
+    done=threading.Event();task={'id':uuid.uuid4(),'context':{'target_cid':'123'}}
+    class Target:
+        def request(self,*args,**kwargs):raise adapters.UpstreamError('target failed')
+    def create(*args):
+        time.sleep(.05);done.set();return {'id':1}
+    monkeypatch.setattr(share_mirrors,'create',create)
+    monkeypatch.setattr(share_mirrors,'timed',lambda task,phase,fn,*a,**kw:fn(*a,**kw))
+    with pytest.raises(adapters.UpstreamError,match='target failed'):share_mirrors.destination_listing(task,{}, {},Target())
+    assert done.is_set()
+
 def test_native_proof_is_bound_to_account_hash_path_and_short_expiry(monkeypatch):
     task={'id':uuid.uuid4(),'context':{'target_cid':'123'}};source={'size':10,'provider_hash':'a'*40};target={'id':uuid.uuid4()}
     task['context']['native_copy_proof']=mirror_runtime.save_copy_proof(task,source,target,'/B/dir/file','456')

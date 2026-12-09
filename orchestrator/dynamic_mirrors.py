@@ -67,6 +67,7 @@ def targets(source,accounts,cfg):
             if mode(a) not in ('direct','auto') or not a.get('redirect_compatible') or a.get('provider_capabilities',{}).get('no_upload'):continue
             if not cfg.get('auto_targets',True) and str(cid) not in cfg['target_accounts']:continue
             if account.get('circuit_until') and account['circuit_until'].timestamp()>time.time():continue
+            if account.get('health',{}).get('direct_backoff_until',0)>time.time():continue
             cloud=native(source,account)
             if not cloud and not cfg.get('allow_server_copy',False):continue
             free=account.get('health',{}).get('free_bytes')
@@ -78,7 +79,7 @@ def targets(source,accounts,cfg):
             owned=c.execute("SELECT coalesce(sum(size),0) AS n FROM resources WHERE connector_id=%s AND retired_at IS NULL AND labels->>'owned_replica'='true'",(cid,)).fetchone()['n']
             pending_bytes=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.target_id=%s AND t.state NOT IN ('completed','failed','expired')",(cid,)).fetchone()['n']
             if owned+pending_bytes+source['size']>int(cfg.get('mirror_budget_gb',2000))*1024**3:continue
-            ranked.append(((not cloud,family(source)!=family(account),(used['playing']+pending)/limit,-float(a.get('weight',1)),str(cid)),account))
+            ranked.append(((not cloud,family(source)!=family(account),(used['playing']+used['background']+pending)/limit,-float(a.get('weight',1)),max(0,float(account.get('health',{}).get('latency_ms',0)))/1000,str(cid)),account))
     return [a for _,a in sorted(ranked,key=lambda x:x[0])]
 
 

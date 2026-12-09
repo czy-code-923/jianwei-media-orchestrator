@@ -29,6 +29,9 @@ def prune(root,cfg,previous=None):
         if re.fullmatch(r'\d{8}-\d{6}\.tar\.age',p.name) and p.is_file() and not p.is_symlink():files.append({'name':p.name,'size':p.stat().st_size})
     ordered=sorted(files,key=lambda x:x['name'],reverse=True)
     if len(ordered)<3:return {'removed':0,'bytes':0}
+    protected=[previous['file']] if previous and previous.get('file') else []
+    removed=plan(files,cfg,protected)
+    if not removed:return {'removed':0,'bytes':0,'retained':len(files)}
     # New backups have independent checksums. On legacy installations one
     # verified rollback receipt is required before deleting older snapshots.
     proven=0
@@ -39,8 +42,6 @@ def prune(root,cfg,previous=None):
             if not re.fullmatch(r'[a-f0-9]{64}',expected) or hashlib.file_digest(p.open('rb'),'sha256').hexdigest()!=expected:raise ValueError('保留备份完整性校验失败，未清理')
             proven+=1
     if not proven:raise ValueError('缺少可核验的恢复点，未删除旧备份')
-    protected=[previous['file']] if previous and previous.get('file') else []
-    removed=plan(files,cfg,protected)
     journal={'at':int(time.time()),'removed':removed,'kept':[f for f in ordered if f not in removed]}
     receipt=root/'runtime/host/backup-retention.json';receipt.write_text(json.dumps(journal));receipt.chmod(0o600)
     for f in removed:

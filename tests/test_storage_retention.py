@@ -13,9 +13,10 @@ def test_backup_plan_keeps_two_latest_rollback_and_an_older_day():
 def test_retention_does_not_delete_without_proven_recovery_or_when_corrupt(tmp_path):
     folder=tmp_path/'backups';folder.mkdir();(tmp_path/'runtime/host').mkdir(parents=True)
     for name in ['20261207-030000','20261207-020000','20261207-010000']:(folder/(name+'.tar.age')).write_bytes(b'fixture')
-    with pytest.raises(ValueError,match='恢复点'):maintenance.prune(tmp_path,maintenance.DEFAULT)
+    cfg=maintenance.DEFAULT|{'backup_count':2}
+    with pytest.raises(ValueError,match='恢复点'):maintenance.prune(tmp_path,cfg)
     newest=folder/'20261207-030000.tar.age';newest.with_name(newest.name+'.sha256').write_text('a'*64)
-    with pytest.raises(ValueError,match='完整性'):maintenance.prune(tmp_path,maintenance.DEFAULT)
+    with pytest.raises(ValueError,match='完整性'):maintenance.prune(tmp_path,cfg)
     assert len(list(folder.glob('*.tar.age')))==3
 
 def test_retention_preserves_unknown_files_and_symlinks(tmp_path):
@@ -30,3 +31,10 @@ def test_retention_preserves_unknown_files_and_symlinks(tmp_path):
 def test_backup_count_and_capacity_boundaries():
     for value in [{'backup_count':1},{'backup_budget_gb':1},{'enabled':'true'}]:
         with pytest.raises(ValueError):maintenance.options(value)
+
+def test_all_recovery_points_protected_does_not_rehash_without_deletion(tmp_path,monkeypatch):
+    folder=tmp_path/'backups';folder.mkdir();(tmp_path/'runtime/host').mkdir(parents=True)
+    for n in range(1,4):(folder/f'20261207-0{n}0000.tar.age').write_bytes(b'fixture')
+    monkeypatch.setattr(maintenance.hashlib,'file_digest',lambda *a:pytest.fail('No deletion planned; no repeated scan of large protected backups'))
+    result=maintenance.prune(tmp_path,maintenance.DEFAULT,{'file':'20261207-010000.tar.age'})
+    assert result=={'removed':0,'bytes':0,'retained':3}

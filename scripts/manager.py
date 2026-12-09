@@ -215,8 +215,10 @@ def upgrade(body):
             releases=ROOT/'releases';releases.mkdir(exist_ok=True)
             shutil.copyfile(temp/source,releases/source)
             progress('completed',version=version)
-            try:prune_images()
-            except (RuntimeError,OSError):write('storage-warning.json',{'at':int(time.time()),'message':'应用健康，历史镜像维护待重试'})
+            # previous.json now points to this upgrade's recovery snapshot.
+            # Re-evaluate retention immediately instead of keeping the obsolete
+            # protected snapshot until tomorrow's backup.
+            maintain_storage()
         except Exception:rollback();raise
     return {'message':'版本已更新'}
 def certificate(body,renew=False):

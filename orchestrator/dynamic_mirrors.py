@@ -9,7 +9,7 @@ def family(row):return scheduling.profile(row['config'].get('driver',''))['provi
 
 def native(a,b):return a['config'].get('driver')==b['config'].get('driver')=='115 Cloud'
 
-def ready_capacity(rows,viewer):
+def ready_capacity(rows,viewer,allow_background=False):
     """Advisory local check only; reserve() still enforces the atomic limit."""
     with db.tx() as c:
         for r in rows:
@@ -17,17 +17,17 @@ def ready_capacity(rows,viewer):
             if r.get('health',{}).get('direct_backoff_until',0)>time.time():continue
             total,limit,_=play_capacity.limits(r['config']);used=play_capacity.usage(c,r['connector_id'])
             if c.execute('SELECT 1 FROM playback_leases WHERE connector_id=%s AND viewer=%s AND expires_at>now()',(r['connector_id'],viewer)).fetchone():return True
-            if used['playing']<limit and used['playing']+used['background']<total:return True
+            if used['playing']<limit and (allow_background or used['playing']+used['background']<total):return True
     return False
 
 
-def request(rows,viewer,urgent=False,client=None):
+def request(rows,viewer,urgent=False,client=None,plan_only=False,after_admission=False):
     cfg=replicas.policy()
     if not cfg.get('dynamic_enabled') or not rows:return False
     ids=list({r['connector_id'] for r in rows});chosen=None
     with db.tx() as c:
         own=c.execute('SELECT 1 FROM playback_leases WHERE viewer=%s AND connector_id=ANY(%s) AND expires_at>now()',(viewer,ids)).fetchone()
-        if own:return False
+        if own and not after_admission:return False
         warming=bool(cfg.get('warm_on_play') and len(ids)==1)
         for r in rows:
             if r['config'].get('playback_enabled') is False:continue
@@ -37,6 +37,7 @@ def request(rows,viewer,urgent=False,client=None):
             if used['playing']<trigger and not warming:return False
             if chosen is None or used['playing']/limit>chosen[0]:chosen=(used['playing']/limit,r)
         if not chosen:return False
+        if plan_only:return True
         source=chosen[1]
         reason='playback_overflow' if urgent else 'start_warmup' if warming else 'account_pressure'
         c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,%s,now()+interval '10 minutes') ON CONFLICT(source_id) DO UPDATE SET expires_at=excluded.expires_at,reason=CASE WHEN excluded.reason='playback_overflow' THEN excluded.reason ELSE mirror_demands.reason END",(source['id'],reason))

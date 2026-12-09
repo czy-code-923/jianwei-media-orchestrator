@@ -139,10 +139,20 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
     if method!='HEAD':
         from . import primary_lifecycle
         primary_lifecycle.touch(rows)
+    prepare_after_link=False
     if enforce and method!='HEAD' and connector_id is None:
         from . import dynamic_mirrors
-        preparing=dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer,client={'ua':ua,'ip':ip,'item_id':item_id})
-        if preparing and not _spillover_waited and not dynamic_mirrors.ready_capacity(rows,viewer):
+        eligible=[r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')]
+        # A background reader can yield through reserve()'s existing foreground
+        # demand protocol. Do not spend the whole copy wait before asking that
+        # reader to close, leaving no budget to sign the available origin URL.
+        ready=dynamic_mirrors.ready_capacity(rows,viewer,allow_background=True)
+        # With a usable origin slot, first resolve its link. Publishing a copy
+        # demand here races this very request for the single account API slot.
+        # Full-pool demands still start immediately and wait for a ready copy.
+        preparing=dynamic_mirrors.request(eligible,viewer,client={'ua':ua,'ip':ip,'item_id':item_id},plan_only=ready)
+        prepare_after_link=bool(ready and preparing)
+        if preparing and not _spillover_waited and not ready:
             from .play_deadline import remaining
             dynamic_mirrors.request([r for r in rows if r['config'].get('redirect_compatible') and drive_capabilities.mode(r['config']) in ('direct','auto')],viewer,urgent=True,client={'ua':ua,'ip':ip,'item_id':item_id})
             seconds=min(18,int(db.setting('gateway_policy',{}).get('spillover_wait_seconds',0)))
@@ -151,6 +161,8 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
             # Wait only on a local verified mapping; never call copy APIs in the
             # HTTP request. A slow transfer cannot exhaust the playback budget.
             while time.monotonic()<until:
+                if dynamic_mirrors.ready_capacity(rows,viewer):
+                    return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id,True)
                 with db.tx() as c:
                     ready=c.execute("SELECT 1 FROM resources r JOIN connectors a ON a.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND NOT(r.id=ANY(%s)) AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND a.enabled AND a.config->>'playback_enabled' IS DISTINCT FROM 'false' AND a.config->>'redirect_compatible'='true' AND (a.circuit_until IS NULL OR a.circuit_until<now()) LIMIT 1",(source_item_id or item_id,media_source_id,media_source_id,known)).fetchone()
                 if ready:return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id,True)
@@ -242,6 +254,15 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
                 with db.tx() as c:
                     c.execute('UPDATE resources SET verified_at=now() WHERE id=%s',(r['id'],))
                     db.audit('resolve','已签发播放引用；实际播放以 Emby 事件为准',r['id'],{'account':str(r['connector_id']),'mode':mode},conn=c)
+            if prepare_after_link:
+                try:dynamic_mirrors.request(eligible,viewer,client={'ua':ua,'ip':ip,'item_id':item_id},after_admission=True)
+                except Exception:
+                    # Optional warming cannot turn an already-proven origin
+                    # URL into a failed playback request. A subsequent request
+                    # can plan again; no copy success is fabricated here.
+                    try:db.audit('mirror_wait','主盘直链已就绪，副本规划暂未完成，后续请求自动复核',r['id'])
+                    except Exception:pass
+                prepare_after_link=False
             return result(value)
         except Exception as e:
             from .play_deadline import SlowResolution

@@ -22,13 +22,33 @@ def file_info(source,account,verify_path=True):
     else:values=api.request('GET','/files/search',params={'aid':7,'cid':api.addition.get('root_folder_id') or '0','format':'json','offset':0,'limit':20,'search_value':posixpath.basename(source['path']),'type':4}).get('data')
     if not isinstance(values,list):raise UpstreamError('云端副本来源索引尚未就绪')
     values=[v for v in values if str(v.get('fid','')).isdigit() and v.get('n')==posixpath.basename(source['path']) and int(v.get('s',-1))==source['size'] and source['provider_hash'] and str(v.get('sha','')).lower()==source['provider_hash'].lower()]
+    # Provider search can repeat the same ID, or return identical files from
+    # several folders. Neither proves that the configured source is ambiguous.
+    values=list({str(v['fid']):v for v in values}.values())
+    identity=source['provider_file_id']
+    if len(values)>1 and identity:
+        exact=[v for v in values if identity in [str(v.get(k,'')) for k in ('fid','pc','pick_code','pickcode')]]
+        if len(exact)==1:values=exact
+    path_proven=False
+    if 1<len(values)<=4:
+        from .path_repair import native_path
+        root=str(api.addition.get('root_folder_id') or '0');parents={};exact=[]
+        for value in values:
+            cid=str(value.get('cid',''))
+            if not cid.isdigit():continue
+            if cid not in parents:parents[cid]=api.request('GET','/files',params={'aid':1,'cid':cid,'offset':0,'limit':1,'format':'json'})
+            listing=parents[cid]
+            # A search hit outside a restricted mount is never a candidate.
+            if isinstance(listing.get('path'),list) and root not in [str(v.get('cid','')) for v in listing['path']]:continue
+            if native_path(account,listing,value['n'],root)==source['path']:exact.append(value)
+        values=exact;path_proven=len(values)==1
     if len(values)!=1:raise UpstreamError('云端副本来源缺少唯一强散列证明，未创建分享或复制',permanent=True)
     value=values[0]
     if str(value.get('aid','1')) not in ('1',''):raise UpstreamError('副本来源已移出正常文件区，等待删除或路径核对',permanent=True)
     # A stable ID plus exact hash/size/name proves the source. A whole-account
     # mount has no narrower path boundary to traverse again. Restricted mounts
     # still verify the returned parent path before sharing any file.
-    if verify_path and str(api.addition.get('root_folder_id') or '0')!='0':
+    if verify_path and not path_proven and str(api.addition.get('root_folder_id') or '0')!='0':
         listing=api.request('GET','/files',params={'aid':1,'cid':value['cid'],'offset':0,'limit':1,'format':'json'})
         from .path_repair import native_path
         if native_path(account,listing,value['n'],str(api.addition.get('root_folder_id') or '0'))!=source['path']:raise UpstreamError('来源文件已移动，等待原映射修复；未跨目录猜测',permanent=True)

@@ -26,7 +26,8 @@ def one():
     row,cursor=claimed
     try:
         cloud=OpenList(row)
-        data=cloud.list(cursor['path'],cursor['page'])
+        from .scan_schedule import page_turn
+        with page_turn(row):data=cloud.list(cursor['path'],cursor['page'])
         content=data.get('content')
         # OpenList 成功响应的空目录使用 content:null,total:0。
         # 缺少总数、非零总数或上游失败均不能作为空目录处理。

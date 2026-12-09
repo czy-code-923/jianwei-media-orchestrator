@@ -1,4 +1,6 @@
 import uuid
+import time,threading
+from concurrent.futures import ThreadPoolExecutor
 from psycopg.types.json import Jsonb
 import pytest
 from orchestrator import db,indexer,scan_schedule,workflow,recognition
@@ -80,9 +82,9 @@ def test_continuation_pages_precede_starting_unrelated_directories():
 
 def test_blocked_account_does_not_spend_hourly_scan_budget():
     cid=source('openlist')
-    with db.tx() as c:c.execute("INSERT INTO account_task_waiters VALUES(%s,%s,now()+interval '1 minute')",(uuid.uuid4(),cid))
+    with db.tx() as c:c.execute("INSERT INTO account_waiters VALUES(%s,%s,now()+interval '1 minute')",(uuid.uuid4(),cid))
     assert scan_schedule.claim() is None and not db.setting('scan_account_budget')
-    with db.tx() as c:c.execute('DELETE FROM account_task_waiters')
+    with db.tx() as c:c.execute('DELETE FROM account_waiters')
     assert scan_schedule.claim()
 
 
@@ -115,3 +117,37 @@ def test_scheduled_job_deferral_retries_without_failure_or_pause(monkeypatch):
     monkeypatch.setattr(workflow,'step',lambda job:workflow.transition(job,'completed',100))
     assert workflow.work_once('fixture')
     with db.tx() as c:assert c.execute('SELECT state FROM jobs WHERE id=%s',(job['id'],)).fetchone()['state']=='completed'
+
+
+def test_scan_fair_turn_does_not_leak_or_increase_api_concurrency():
+    cid=source('openlist',interval_seconds=1)
+    with db.tx() as c:a=c.execute('SELECT * FROM connectors WHERE id=%s',(cid,)).fetchone()
+    def bulk():
+        with operation(),account_slot(a):return True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with scan_schedule.page_turn(a):
+            with pytest.raises(Deferred,match='目录分页'):pool.submit(bulk).result(timeout=3)
+            with account_slot(a):
+                with db.tx() as c:assert c.execute("SELECT count(*) AS n FROM account_leases WHERE scope IN ('api','link')").fetchone()['n']==1
+        with db.tx() as c:
+            assert not c.execute("SELECT 1 FROM account_leases WHERE scope='scan-priority'").fetchone()
+            assert not c.execute('SELECT 1 FROM account_task_waiters').fetchone()
+            c.execute('UPDATE connectors SET next_allowed=now()')
+        assert pool.submit(bulk).result(timeout=3)
+
+
+def test_scan_waits_for_inflight_call_but_playback_bypasses_fair_turn():
+    cid=source('openlist',interval_seconds=1);started=threading.Event()
+    with db.tx() as c:a=c.execute('SELECT * FROM connectors WHERE id=%s',(cid,)).fetchone()
+    def background():
+        with account_slot(a):started.set();time.sleep(.2)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first=pool.submit(background);assert started.wait(timeout=2)
+        with scan_schedule.page_turn(a):
+            with account_slot(a):
+                with db.tx() as c:assert c.execute("SELECT count(*) AS n FROM account_leases WHERE scope='api'").fetchone()['n']==1
+        first.result(timeout=3)
+        with db.tx() as c:c.execute('UPDATE connectors SET next_allowed=now()')
+        def play():
+            with account_slot(a,'link'):return True
+        with scan_schedule.page_turn(a):assert pool.submit(play).result(timeout=3)

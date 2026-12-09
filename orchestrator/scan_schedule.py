@@ -1,7 +1,28 @@
 """Persistent per-account page budgets; no force-refresh and no catch-up bursts."""
-import time
+import time,uuid
+from contextvars import ContextVar
+from contextlib import contextmanager
 from psycopg.types.json import Jsonb
 from . import db,automation
+
+page_active=ContextVar('bounded_directory_page',default=False)
+
+
+def page_wait(config):return min(15,max(4,int(config.get('interval_seconds',5))+1))
+
+
+@contextmanager
+def page_turn(account):
+    # One page per existing account budget, not a second API concurrency slot.
+    # Give that admitted page a short fair turn amongst bulk/manual tasks;
+    # actual playback and native pressure-copy requests still take precedence.
+    lease=uuid.uuid4();token=page_active.set(True)
+    try:
+        with db.tx() as c:c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'scan-priority',now()+%s*interval '1 second')",(lease,account['id'],max(8,page_wait(account['config'])+2)))
+        yield
+    finally:
+        page_active.reset(token)
+        with db.tx() as c:c.execute('DELETE FROM account_leases WHERE id=%s',(lease,))
 
 def claim():
     from .background_budget import busy
@@ -32,9 +53,8 @@ def claim():
             # I/O. The account_slot lock still rechecks races before sending.
             blocked=c.execute("""SELECT
               EXISTS(SELECT 1 FROM account_waiters WHERE connector_id=%s AND expires_at>now()) OR
-              EXISTS(SELECT 1 FROM account_task_waiters WHERE connector_id=%s AND expires_at>now()) OR
               EXISTS(SELECT 1 FROM playback_demands WHERE connector_id=%s AND expires_at>now()) OR
-              EXISTS(SELECT 1 FROM account_leases WHERE connector_id=%s AND expires_at>now() AND scope IN ('link','mirror-priority')) AS blocked""",(account['id'],)*4).fetchone()['blocked']
+              EXISTS(SELECT 1 FROM account_leases WHERE connector_id=%s AND expires_at>now() AND scope IN ('link','mirror-priority')) AS blocked""",(account['id'],)*3).fetchone()['blocked']
             if blocked:continue
             gate.update(pages=gate['pages']+1,next=now+cfg['scan_spacing_seconds']);gates[key]=gate
             c.execute("INSERT INTO settings(key,value) VALUES('scan_account_budget',%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",(Jsonb(gates),))

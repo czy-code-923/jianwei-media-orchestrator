@@ -12,7 +12,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import RedirectResponse,Response
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
-from . import config, db
+from . import config, db, play_capacity
 from .adapters import OpenList, UpstreamError, Deferred,DirectFileDenied,CloudObjectMissing
 from .security import digest, endpoint, seal, unseal
 from . import stream_proxy,drive_capabilities
@@ -287,10 +287,25 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
     if missing:raise HTTPException(409,'所选版本的网盘路径暂未找到，请刷新影片资料或在媒体管家重新定位；其他版本及账号未被停用')
     if denied:raise HTTPException(424,'网盘拒绝此文件的原文件直链权限，请检查会员、授权或切换已验证副本；未使用VPS视频代理')
     if capacity:
-        raise HTTPException(429,'共享槽位繁忙，后台已收到让出请求，请重试或选择健康副本',headers={'Retry-After':'2'})
+        headers={'Retry-After':'2'}
+        if method=='GET' and pending_native_copy([r['id'] for r in rows]):headers['X-JW-Replica-Pending']='1'
+        raise HTTPException(429,'共享槽位繁忙，后台已收到让出请求，请重试或选择健康副本',headers=headers)
     if rows and not candidates:
         raise HTTPException(409,'当前没有可用302副本；全局仅302策略已关闭VPS视频代理' if redirect_only else '当前副本没有已验证302能力，且未开启流式代理；请配置代理或使用兼容副本/本地留存')
     raise HTTPException(404,'没有已验证可用于 302 的健康副本')
+
+def pending_native_copy(source_ids):
+    """A trusted, media-scoped hint; never retry provider bans or a full pool."""
+    if not source_ids:return False
+    with db.tx() as c:
+        rows=c.execute("SELECT a.id,a.config,a.health FROM replica_tasks t JOIN connectors a ON a.id=t.target_id WHERE t.source_id=ANY(%s) AND t.state NOT IN ('completed','failed','expired') AND t.next_run<=now()+interval '5 seconds' AND coalesce((t.context->>'playback_priority_at')::bigint,0)>extract(epoch FROM now())-90 AND t.context->>'method' IN ('share115','cloud115') AND a.enabled AND (a.circuit_until IS NULL OR a.circuit_until<now())",(source_ids,)).fetchall()
+        for a in rows:
+            cfg=a['config'];health=a['health']
+            if cfg.get('playback_enabled') is False or cfg.get('receive_mirror') is False or not cfg.get('redirect_compatible'):continue
+            if health.get('ok') is False or health.get('direct_backoff_until',0)>time.time():continue
+            used=play_capacity.usage(c,a['id']);_,limit,_=play_capacity.limits(cfg)
+            if used['playing']<limit:return True
+    return False
 
 @app.get('/health')
 def health():

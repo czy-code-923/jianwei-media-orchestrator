@@ -242,7 +242,7 @@ def one(manual_only=False):
             next_cursor=batch['cursor']+1
             c.execute("UPDATE resource_automation SET cursor=%s,results=results||%s,state=%s,lease_until=NULL,attempts=0,last_error='',updated_at=now() WHERE id=%s AND cursor=%s",(next_cursor,Jsonb([result]),'completed' if next_cursor==len(batch['ids']) else 'running',batch['id'],batch['cursor']))
     except Deferred as error:
-        with db.tx() as c:c.execute("UPDATE resource_automation SET lease_until=NULL,next_run=now()+%s*interval '1 second',last_error=%s WHERE id=%s",(min(3600,max(5,error.retry_after)),redacted_error(error),batch['id']))
+        with db.tx() as c:c.execute("UPDATE resource_automation SET lease_until=NULL,next_run=now()+%s*interval '1 second',last_error=%s,updated_at=now() WHERE id=%s",(min(3600,max(5,error.retry_after)),redacted_error(error),batch['id']))
     except Exception as error:
         if isinstance(error,UpstreamError) and not error.permanent:
             # One unavailable metadata source must not hold all later files at

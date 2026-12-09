@@ -35,12 +35,16 @@ def one():
         if not isinstance(content,list):
             from .adapters import UpstreamError
             raise UpstreamError('网盘没有返回有效目录快照',retry_after=120)
+        total=data.get('total')
+        if type(total) is not int or total<0 or len(content)>100 or any(not isinstance(e,dict) or not isinstance(e.get('name'),str) or not e['name'] for e in content) or (not content and total>0):
+            from .adapters import UpstreamError
+            raise UpstreamError('目录分页不完整或总数无效，保留原索引并重试',retry_after=120)
     except Exception as e:
         from .security import redacted_error
         from .adapters import Deferred
         if isinstance(e,Deferred):
             with db.tx() as c:
-                c.execute("UPDATE index_cursors SET next_run=now()+%s*interval '1 second',lease_until=NULL WHERE connector_id=%s AND path=%s",(max(10,e.retry_after),row['id'],cursor['path']))
+                c.execute("UPDATE index_cursors SET next_run=now()+%s*interval '1 second',last_error=%s,lease_until=NULL WHERE connector_id=%s AND path=%s",(max(10,e.retry_after),redacted_error(e),row['id'],cursor['path']))
             return True
         attempt=cursor['failures']+1
         delay=max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,10)))+random.randint(0,30)
@@ -55,6 +59,18 @@ def one():
         started=cursor['scan_started_at']
         if cursor['page']==1:
             started=c.execute('UPDATE index_cursors SET scan_started_at=now() WHERE connector_id=%s AND path=%s RETURNING scan_started_at',(row['id'],cursor['path'])).fetchone()['scan_started_at']
+        state=cursor.get('scan_state') or {}
+        previous=set(state.get('seen',[])) if cursor['page']>1 else set()
+        names=[hashlib.sha256(e['name'].encode()).hexdigest() for e in content]
+        seen=previous|set(names)
+        # A changed/split directory or stale legacy continuation is not a
+        # complete snapshot. Observe safe additions, then restart this directory
+        # at a bounded interval; never infer deletion from an incomplete pass.
+        consistent=(len(names)==len(set(names)) and not previous.intersection(names)
+                    and (cursor['page']==1 or state.get('total')==total and state.get('page')==cursor['page']-1))
+        more=cursor['page']*100<total
+        complete=consistent and len(seen)==total and not more
+        restart=not consistent or not more and not complete or len(seen)>100000
         for entry in content:
             name=entry.get('name','')
             if not name or '/' in name or '\\' in name or name in ('.','..'):
@@ -70,12 +86,12 @@ def one():
             else:
                 from . import subtitles
                 subtitles.observe(c,row,path,entry)
-        total=int(data.get('total',len(content)))
-        more=cursor['page']*100<total and bool(content)
-        if not more:reconcile.missing(c,row['id'],cursor['path'],started)
-        c.execute("UPDATE index_cursors SET page=%s,next_run=now()+%s*interval '1 second',last_success=now(),fingerprint=%s,failures=0,last_error='',lease_until=NULL WHERE connector_id=%s AND path=%s",
-                  (cursor['page']+1 if more else 1,30 if more else max(3600,int(db.system()['index_interval'])),
-                   hashlib.sha256(json.dumps(content,sort_keys=True).encode()).hexdigest(),row['id'],cursor['path']))
+        if complete:reconcile.missing(c,row['id'],cursor['path'],started)
+        delay=120 if restart else 30 if more else max(3600,int(db.system()['index_interval']))
+        saved={} if restart or complete else {'total':total,'page':cursor['page'],'seen':sorted(seen)}
+        c.execute("UPDATE index_cursors SET page=%s,scan_state=%s,next_run=now()+%s*interval '1 second',last_success=now(),fingerprint=%s,failures=0,last_error=%s,lease_until=NULL WHERE connector_id=%s AND path=%s",
+                  (1 if restart or not more else cursor['page']+1,Jsonb(saved),delay,
+                   hashlib.sha256(json.dumps(content,sort_keys=True).encode()).hexdigest(),'分页快照变化或未完整，保留索引并重新核对本目录' if restart else '',row['id'],cursor['path']))
     # 不支持变化游标的驱动做有界低频分页对账；删除由单资源可用性复核处理。
     return True
 

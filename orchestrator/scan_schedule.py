@@ -17,7 +17,7 @@ def claim():
         c.execute('SELECT pg_advisory_xact_lock(67922156)')
         for row in accounts:
             c.execute('INSERT INTO index_cursors(connector_id,path) VALUES(%s,%s) ON CONFLICT DO NOTHING',(row['id'],row['config'].get('root','/')))
-        candidates=c.execute('SELECT * FROM index_cursors WHERE connector_id=ANY(%s) AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY next_run,connector_id,path FOR UPDATE SKIP LOCKED', (list(by_id),)).fetchall()
+        candidates=c.execute('SELECT * FROM index_cursors WHERE connector_id=ANY(%s) AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY (page>1) DESC,next_run,connector_id,path FOR UPDATE SKIP LOCKED', (list(by_id),)).fetchall()
         gates=c.execute("SELECT value FROM settings WHERE key='scan_account_budget'").fetchone()
         gates=dict(gates['value']) if gates else {}
         for cursor in candidates:
@@ -25,6 +25,17 @@ def claim():
             key=str(cursor['connector_id']);gate=gates.get(key,{})
             if now-int(gate.get('window',0))>=3600:gate={'window':now,'pages':0,'next':0}
             if gate.get('next',0)>now or gate['pages']>=cfg['scan_pages_per_hour']:continue
+            account=by_id[cursor['connector_id']]
+            if account.get('circuit_until') and account['circuit_until'].timestamp()>time.time():continue
+            # Admission failures do not discover a page. Avoid spending the
+            # entire hourly scan budget on requests known to be blocked before
+            # I/O. The account_slot lock still rechecks races before sending.
+            blocked=c.execute("""SELECT
+              EXISTS(SELECT 1 FROM account_waiters WHERE connector_id=%s AND expires_at>now()) OR
+              EXISTS(SELECT 1 FROM account_task_waiters WHERE connector_id=%s AND expires_at>now()) OR
+              EXISTS(SELECT 1 FROM playback_demands WHERE connector_id=%s AND expires_at>now()) OR
+              EXISTS(SELECT 1 FROM account_leases WHERE connector_id=%s AND expires_at>now() AND scope IN ('link','mirror-priority')) AS blocked""",(account['id'],)*4).fetchone()['blocked']
+            if blocked:continue
             gate.update(pages=gate['pages']+1,next=now+cfg['scan_spacing_seconds']);gates[key]=gate
             c.execute("INSERT INTO settings(key,value) VALUES('scan_account_budget',%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",(Jsonb(gates),))
             # Crash recovery retries after this lease; account budgets survive restarts.

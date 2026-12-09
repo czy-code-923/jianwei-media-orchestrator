@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS subscriptions(
  next_run timestamptz NOT NULL DEFAULT now(), last_error text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now());
 ALTER TABLE index_cursors ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0;
 ALTER TABLE index_cursors ADD COLUMN IF NOT EXISTS last_error text NOT NULL DEFAULT '';
+ALTER TABLE index_cursors ADD COLUMN IF NOT EXISTS scan_state jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE index_cursors ADD COLUMN IF NOT EXISTS lease_until timestamptz;
 CREATE TABLE IF NOT EXISTS cleanup_receipts(
  job_id uuid NOT NULL REFERENCES jobs(id), path text NOT NULL, proof jsonb NOT NULL,

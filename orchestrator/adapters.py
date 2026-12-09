@@ -102,7 +102,6 @@ def account_slot(row, scope='api'):
     from .mirror_runtime import urgent
     from .probe_guard import active as probing
     foreground=(manual.get() or urgent.get()) and scope!='link'
-    keep_waiter=False
     waiter=uuid.uuid4()
     if scope=='link':
         with db.tx() as c:
@@ -114,15 +113,15 @@ def account_slot(row, scope='api'):
             c.execute("INSERT INTO account_task_waiters VALUES(%s,%s,now()+interval '2 minutes')",(waiter,row['id']))
     try:
         with _account_slot(row,scope,waiter if scope=='link' else None):yield
-    except Deferred as error:
-        if foreground:
-            keep_waiter=True
-            with db.tx() as c:c.execute("UPDATE account_task_waiters SET expires_at=now()+%s*interval '1 second' WHERE id=%s",(min(120,max(15,error.retry_after+20)),waiter))
-        raise
     finally:
         if scope=='link':
             with db.tx() as c:c.execute('DELETE FROM account_waiters WHERE id=%s',(waiter,))
-        elif foreground and not keep_waiter:
+        elif foreground:
+            # Deferred returns control to a durable task queue. This call is
+            # no longer waiting for an API slot; leaving its random waiter
+            # behind makes repeated manual retries starve scans indefinitely.
+            # A retry registers a fresh waiter, while real in-flight calls keep
+            # their lease and playback always retains the highest priority.
             with db.tx() as c:c.execute('DELETE FROM account_task_waiters WHERE id=%s',(waiter,))
 
 @contextmanager

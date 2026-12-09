@@ -418,6 +418,7 @@ def _expire_claim(row):
     if not row['expires_at'] or time.time()-row['expires_at'].timestamp()<600:return False
     with db.tx() as c:
         source=c.execute('SELECT * FROM resources WHERE id=%s AND available AND verified_at IS NOT NULL AND retired_at IS NULL',(row['source_id'],)).fetchone()
+        task=c.execute('SELECT * FROM replica_tasks WHERE id=%s AND source_id=%s AND target_id=%s',(row['task_id'],row['source_id'],row['connector_id'])).fetchone()
         prior=c.execute('SELECT * FROM remote_delete_receipts WHERE resource_id=%s',(row['id'],)).fetchone()
         active=c.execute('SELECT 1 FROM playback_leases WHERE item_id=%s AND connector_id=%s AND expires_at>now() LIMIT 1',(row['emby_item_id'],row['connector_id'])).fetchone()
     if active:return False
@@ -425,7 +426,9 @@ def _expire_claim(row):
     accounts={x['id']:x for x in db.connectors('openlist')}
     if row['connector_id'] not in accounts or source['connector_id'] not in accounts:return False
     remote=OpenList(accounts[row['connector_id']]);primary=OpenList(accounts[source['connector_id']])
-    root=accounts[row['connector_id']]['config']['root'].rstrip('/')+'/见微副本/'+str(row['task_id'])+'/'
+    if not task or task['context'].get('resource_id')!=str(row['id']):raise UpstreamError('副本任务与资源所有权不一致，未清理',permanent=True)
+    from .mirror_directories import folder as owned_folder
+    root=owned_folder(task,accounts[row['connector_id']])+'/'
     if not row['path'].startswith(root) or '/' in row['path'][len(root):] or row['connector_id']==source['connector_id']:raise UpstreamError('副本清理路径未通过所有权核验',permanent=True)
     if int(primary.stat(source['path']).get('size',-1))!=source['size']:return False
     if not prior and int(remote.stat(row['path']).get('size',-1))!=row['size']:return False

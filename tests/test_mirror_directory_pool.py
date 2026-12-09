@@ -97,3 +97,25 @@ def test_share_receive_explicitly_executes_and_preserves_before_send(monkeypatch
     assert api.receive({'share_code':'fixture','receive_code':'test'},'123','456',before_send=before)['state']
     assert calls[0][1]['data']['is_check']==0 and calls[0][1]['before_send'] is before
     assert calls[0][1]['data']['cid']=='456' and calls[0][1]['data']['file_id']=='123'
+
+
+@pytest.mark.parametrize('wrong_path',[False,True])
+def test_prepared_directory_replica_expiry_uses_its_persisted_owner(monkeypatch,wrong_path):
+    from test_expansion import replica_fixture
+    main,secondary,source,target,tid,path=replica_fixture();name=str(uuid.uuid4());removed=[]
+    actual=path.replace(str(tid),name)
+    with db.tx() as c:
+        c.execute("UPDATE replica_tasks SET context=context||%s WHERE id=%s",(__import__('psycopg').types.json.Jsonb({'directory_name':name,'directory_pool_reserved':str(tid)}),tid))
+        c.execute('UPDATE resources SET path=%s WHERE id=%s',((path if wrong_path else actual),target))
+    class Cloud:
+        def __init__(self,row):self.row=row
+        def stat(self,p):return {'size':10}
+        def call(self,op,body):removed.append((self.row['id'],op,body))
+    monkeypatch.setattr(replicas,'OpenList',Cloud)
+    assert replicas.expire_one()
+    with db.tx() as c:
+        r=c.execute('SELECT available,retired_at FROM resources WHERE id=%s',(target,)).fetchone()
+        assert r['available'] is wrong_path and bool(r['retired_at']) is not wrong_path
+        assert c.execute('SELECT available FROM resources WHERE id=%s',(source,)).fetchone()['available']
+    assert bool(removed) is not wrong_path
+    if removed:assert removed==[(secondary,'remove',{'dir':actual.rsplit('/',1)[0],'names':['payload.mp4']})]

@@ -4,12 +4,12 @@ from . import db
 
 
 def tick():
-    from . import background_budget, dynamic_mirrors, replicas, observability
+    from . import background_budget, dynamic_mirrors, replicas, observability,mirror_directories
     if db.system()['paused'] or background_budget.busy():
         return
     # Demand planning only reads local pressure/mappings. The copy worker still
     # owns its durable lease, account pacing, backoff and verification receipts.
-    for name, action in (('dynamic-mirror-demand', dynamic_mirrors.one), ('replica', replicas.one)):
+    for name, action in (('dynamic-mirror-demand', dynamic_mirrors.one), ('replica', replicas.one),('mirror-empty-directories',mirror_directories.one)):
         try:
             action()
         except Exception as error:

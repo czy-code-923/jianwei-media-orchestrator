@@ -150,7 +150,8 @@ def range_hash(account,path,check,size):
 
 def step(task,source,source_account,target_account):
     ctx=task['context'];target=Share115(target_account)
-    folder=target_account['config']['root'].rstrip('/')+'/见微副本/'+str(task['id'])
+    from .mirror_directories import folder as owned_folder
+    folder=owned_folder(task,target_account)
     remote=folder+'/'+safe_name(posixpath.basename(source['path']))
     cloud_path(remote,target_account['config']['root'])
     if not ctx.get('target_cid'):

@@ -476,29 +476,28 @@ def step(job):
             ctx['artwork_synced']=True
             transition(job,'importing',96,ctx,5)
             return
-        if identity['media_type']!='music':
-            for f in ctx['files']:
-                if f['id'] in ctx.get('native_probed',[]):continue
-                with db.tx() as c:resource=c.execute('SELECT emby_item_id,emby_source_id,labels FROM resources WHERE id=%s',(f['id'],)).fetchone()
-                if not resource or not resource['emby_item_id']:raise Deferred('等待文件映射提交后再探测媒体',retry_after=60)
-                info=emby.probe(resource['emby_item_id'],resource['emby_source_id'])
-                source=next((s for s in info['MediaSources'] if s.get('Id')==resource['emby_source_id'] and s.get('MediaStreams')),None)
-                if not source:
-                    # Emby can replace provisional STRM source IDs after probe.
-                    # Rebind only a unique exact owned path and verified size.
-                    exact=[s for s in info['MediaSources'] if f['id'] in s.get('Path','') and s.get('MediaStreams') and int(s.get('Size') or 0)==int(f['size'])]
-                    if len(exact)==1:source=exact[0]
-                if not source or not source.get('MediaStreams'):raise Deferred('原生媒体版本仍在更新，等待重新探测',retry_after=60)
-                labels=media.native_labels(resource['labels'],{'MediaSources':[source]})
-                new_source=str(source.get('Id') or resource['emby_source_id'])
-                with db.tx() as c:
-                    c.execute('UPDATE resources SET labels=labels||%s,emby_source_id=%s WHERE id=%s',(Jsonb(labels),new_source,f['id']))
-                    if new_source!=resource['emby_source_id']:
-                        c.execute("UPDATE resources SET emby_source_id=%s,mapping_version=mapping_version+1 WHERE labels->>'replica_of'=%s AND emby_item_id=%s AND emby_source_id=%s",(new_source,f['id'],resource['emby_item_id'],resource['emby_source_id']))
-                        c.execute('DELETE FROM link_cache')
-                ctx.setdefault('native_probed',[]).append(f['id'])
-                transition(job,'importing',97,ctx,5)
-                return
+        for f in ctx['files']:
+            if f['id'] in ctx.get('native_probed',[]):continue
+            with db.tx() as c:resource=c.execute('SELECT emby_item_id,emby_source_id,labels FROM resources WHERE id=%s',(f['id'],)).fetchone()
+            if not resource or not resource['emby_item_id']:raise Deferred('等待文件映射提交后再探测媒体',retry_after=60)
+            info=emby.probe(resource['emby_item_id'],resource['emby_source_id'])
+            source=next((s for s in info['MediaSources'] if s.get('Id')==resource['emby_source_id'] and s.get('MediaStreams')),None)
+            if not source:
+                # Emby can replace provisional STRM source IDs after probe.
+                # Rebind only a unique exact owned path and verified size.
+                exact=[s for s in info['MediaSources'] if f['id'] in s.get('Path','') and s.get('MediaStreams') and int(s.get('Size') or 0)==int(f['size'])]
+                if len(exact)==1:source=exact[0]
+            if not source or not source.get('MediaStreams'):raise Deferred('原生媒体版本仍在更新，等待重新探测',retry_after=60)
+            labels=media.native_labels(resource['labels'],{'MediaSources':[source]})
+            new_source=str(source.get('Id') or resource['emby_source_id'])
+            with db.tx() as c:
+                c.execute('UPDATE resources SET labels=labels||%s,emby_source_id=%s WHERE id=%s',(Jsonb(labels),new_source,f['id']))
+                if new_source!=resource['emby_source_id']:
+                    c.execute("UPDATE resources SET emby_source_id=%s,mapping_version=mapping_version+1 WHERE labels->>'replica_of'=%s AND emby_item_id=%s AND emby_source_id=%s",(new_source,f['id'],resource['emby_item_id'],resource['emby_source_id']))
+                    c.execute('DELETE FROM link_cache')
+            ctx.setdefault('native_probed',[]).append(f['id'])
+            transition(job,'importing',97,ctx,5)
+            return
         cleanup_uploaded(job)
         from . import replicas
         replicas.plan_job(job)

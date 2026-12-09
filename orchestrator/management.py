@@ -83,6 +83,7 @@ class GatewaySettings(BaseModel):
     playback_limit:int|None=Field(default=None,ge=1,le=100)
     background_limit:int|None=Field(default=None,ge=1,le=100)
     probe_limit:int|None=Field(default=None,ge=0,le=2)
+    native_id_links:bool|None=None
     delivery_mode:str|None=Field(default=None,pattern='^(direct|proxy|auto|off)$')
     stream_proxy_enabled:bool|None=None
     max_concurrent:int=Field(default=2,ge=1,le=100)
@@ -406,7 +407,8 @@ def install(app,admin):
         with db.tx() as c:
             loads=c.execute("SELECT c.id,(SELECT count(*) FROM playback_starts s WHERE s.connector_id=c.id AND s.created_at>now()-coalesce((c.config->>'play_window_seconds')::int,60)*interval '1 second') AS starts,(SELECT count(*) FROM account_leases a WHERE a.connector_id=c.id AND a.scope='download' AND a.expires_at>now()) AS downloads,(SELECT count(*) FROM account_leases a WHERE a.connector_id=c.id AND a.scope LIKE 'probe:%%' AND a.expires_at>now()) AS probes FROM connectors c WHERE c.kind='openlist'").fetchall()
         from .scheduling import PROFILES,profile
-        return {'account_load':loads,'leases':leases,'hot':hot,'profiles':[profile(k) for k in PROFILES],'settings':db.setting('gateway_policy',{'overflow':'retry','retry_after':10,'hot_threshold':3,'max_replicas':3,'auto_replicate':False})}
+        from .mirror_directories import snapshot
+        return {'directory_pool':snapshot(),'account_load':loads,'leases':leases,'hot':hot,'profiles':[profile(k) for k in PROFILES],'settings':db.setting('gateway_policy',{'overflow':'retry','retry_after':10,'hot_threshold':3,'max_replicas':3,'auto_replicate':False})}
 
     @app.put('/api/gateway/accounts/{cid}',dependencies=[Depends(admin)])
     def gateway_account(cid:uuid.UUID,body:GatewaySettings):
@@ -416,6 +418,7 @@ def install(app,admin):
         if body.probe_limit is not None and body.probe_limit>min(total,body.background_limit or total):raise HTTPException(400,'资料探测上限不能超过共享后台上限')
         with db.tx() as c:current=c.execute("SELECT * FROM connectors WHERE id=%s AND kind='openlist'",(cid,)).fetchone()
         if not current:raise HTTPException(404,'网盘账号不存在')
+        if body.native_id_links and current['config'].get('driver')!='115 Cloud':raise HTTPException(409,'稳定编号取源目前仅适用于已验证的115 Cloud驱动')
         from .tv_playback import only_proxy
         if body.delivery_mode in ('direct','auto') and (not current['config'].get('redirect_compatible') or only_proxy(current['config'])):
             raise HTTPException(409,'请先用该账号的样本完成302直链验证，再选择包含直链的策略')
@@ -428,6 +431,7 @@ def install(app,admin):
         cfg={'mirror_trigger':body.mirror_trigger,'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'background_reserved_slots':body.background_reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
         cfg|={'playback_limit':body.playback_limit or min(total,int(current['config'].get('playback_limit',total))),'background_limit':body.background_limit or min(total,int(current['config'].get('background_limit',1)))}
         if body.probe_limit is not None:cfg['probe_limit']=body.probe_limit
+        if body.native_id_links is not None:cfg['native_id_links']=body.native_id_links
         for key in ('interval_seconds','concurrency'):
             if getattr(body,key) is not None:cfg[key]=getattr(body,key)
         if body.stream_proxy_enabled is not None:cfg['stream_proxy_enabled']=body.stream_proxy_enabled

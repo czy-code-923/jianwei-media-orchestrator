@@ -4,6 +4,7 @@ The provider response is still bound to the account, file ID, name and size;
 anonymous Range verification is mandatory before any URL reaches a player.
 """
 import json,os,posixpath,re,time
+import httpx
 from . import db
 from .adapters import UpstreamError,CloudObjectMissing,DirectFileDenied,account_slot,anonymous_media_link
 
@@ -26,12 +27,14 @@ def download(account,file_id,pickcode,name,size,ua):
     from .network_pool import provider_client
     from .security import endpoint
     from .play_deadline import timeout
+    from .mirror_runtime import urgent
     if not str(file_id).isdigit() or not re.fullmatch(r'[a-zA-Z0-9]{10,30}',str(pickcode)):
         raise UpstreamError('115文件编号或取源凭证无效',permanent=True)
     key=os.urandom(16);payload=rsa_encrypt(json.dumps({'pickcode':pickcode}).encode(),key).decode()
     endpoint('https://proapi.115.com/app/chrome/downurl')
     with account_slot(account,'link'),provider_client() as client:
-        kwargs={'timeout':timeout()} if timeout() is not None else {}
+        bounded=timeout()
+        kwargs={'timeout':bounded} if bounded is not None else {'timeout':httpx.Timeout(6,connect=3,write=6,pool=2)} if urgent.get() else {}
         r=client.post('https://proapi.115.com/app/chrome/downurl',params={'t':int(time.time())},data={'data':payload},headers={'Cookie':Share115(account).cookie,'User-Agent':ua},**kwargs)
         if r.status_code!=200:raise UpstreamError('115稳定编号取源暂未完成',r.status_code,120)
         if len(r.content)>131072:raise UpstreamError('115取源响应超过安全预算',permanent=True)

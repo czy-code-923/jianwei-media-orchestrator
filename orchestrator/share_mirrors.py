@@ -84,7 +84,8 @@ def prepare_copy(task,source,origin,target,api,remote):
 
 def step(task,source,origin,target):
     ctx=task['context'];api=Share115(target)
-    folder=target['config']['root'].rstrip('/')+'/见微副本/'+str(task['id'])
+    from .mirror_directories import folder as owned_folder
+    folder=owned_folder(task,target)
     name=__import__('posixpath').basename(source['path']);remote=folder+'/'+name
     if not ctx.get('target_cid'):
         prepare_copy(task,source,origin,target,api,remote)

@@ -95,10 +95,18 @@ class Share115:
         host='https://115cdn.com' if path.startswith('/webapi/share/snap') else 'https://webapi.115.com'
         endpoint(host)
         from .network_pool import provider_client
+        from .mirror_runtime import urgent
+        pressure=urgent.get()
+        # Interactive copies cannot inherit the bulk control-plane 40-second
+        # read timeout. Only a GET can be automatically retried after this
+        # short timeout; POST uncertainty must retain its existing receipt.
+        if pressure:kwargs.setdefault('timeout',httpx.Timeout(6,connect=3,write=6,pool=2))
         with account_slot(self.row),provider_client() as client:
             if before_send:before_send()
             try:r=client.request(method,host+path,headers={'Cookie':self.cookie,'User-Agent':'Mozilla/5.0','Referer':'https://115.com/'},**kwargs)
-            except httpx.HTTPError as e:raise UpstreamError('115 分享连接失败') from e
+            except httpx.HTTPError as e:
+                if pressure and method.upper()=='GET':raise Deferred('115查询短时超时，保留副本进度并快速重试',retry_after=2) from e
+                raise UpstreamError('115 分享连接失败（'+type(e).__name__+'）',retry_after=2 if pressure else 60) from e
             if r.status_code==429:raise UpstreamError('115 分享接口限流，等待退避',429,600)
             if r.status_code!=200:raise UpstreamError('115 分享接口暂不可用',r.status_code,600)
             try:data=r.json()

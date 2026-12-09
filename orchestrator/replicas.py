@@ -66,7 +66,7 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False,purpose='manual')
         if old:
             unresolved=c.execute("SELECT 1 FROM cloud_share_receipts WHERE task_id=%s AND state<>'revoked' LIMIT 1",(old['id'],)).fetchone()
             if unresolved:raise HTTPException(409,'上次副本分享尚未确认撤销，请先处理分享验证告警；未重复创建分享')
-            for field in ('target_cid','remote'):
+            for field in ('target_cid','remote','directory_name','directory_pool_reserved'):
                 if old['context'].get(field):context[field]=old['context'][field]
         budget=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.created_at>=date_trunc('day',now()) AND t.state<>'failed'").fetchone()['n']
         if budget+source['size']>float(cfg['daily_budget_gb'])*1024**3:raise HTTPException(409,'副本每日容量预算已满，请调整预算或次日再试')
@@ -83,6 +83,10 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False,purpose='manual')
         pending=c.execute("SELECT coalesce(sum(r.size),0) AS n FROM replica_tasks t JOIN resources r ON r.id=t.source_id WHERE t.target_id=%s AND t.state NOT IN ('completed','failed','expired')",(target_id,)).fetchone()['n']
         if used+pending+source['size']>int(cfg['mirror_budget_gb'])*1024**3:raise HTTPException(409,'目标盘的本地副本容量预算已满；等待到期回收或调整副本预算')
         task=uuid.uuid4()
+        if old:task=old['id']
+        if method in ('cloud115','share115') and not context.get('target_cid'):
+            from .mirror_directories import take
+            context.update(take(c,target,task))
         if old:
             task=old['id'];c.execute("UPDATE replica_tasks SET state='queued',attempts=0,error='',context=%s,next_run=now(),created_at=now() WHERE id=%s",(Jsonb(context),task))
         else:c.execute('INSERT INTO replica_tasks(id,source_id,target_id,context) VALUES(%s,%s,%s,%s)',(task,source_id,target_id,Jsonb(context)))
@@ -170,9 +174,11 @@ def step(task):
         cloud_mirrors.step(task,source,source_account,target_account);return
     path=config.ROOT/'staging'/'replicas'/str(task['id'])/'payload.part'
     target=OpenList(target_account)
-    folder=target_account['config']['root'].rstrip('/')+'/见微副本/'+str(task['id'])
-    remote=folder+'/'+safe_name(Path(source['path']).name)
+    from .mirror_directories import folder as owned_folder
+    folder=owned_folder(task,target_account)
+    remote=ctx.get('remote') or folder+'/'+safe_name(Path(source['path']).name)
     cloud_path(remote,target_account['config']['root'])
+    if str(Path(remote).parent)!=folder:raise UpstreamError('副本回执目录越界，未读取或清理其他目录',permanent=True)
     if task['state'] in ('queued','downloading'):
         if task['state']=='queued':update(task,'downloading',ctx)
         if path.exists() and path.stat().st_size==source['size']:download(source,source_account,path,int(cfg['copy_limit_kib']))
@@ -284,12 +290,12 @@ def one():
                 if not urgent.get() and c.execute("SELECT 1 FROM mirror_demands WHERE reason='playback_overflow' AND expires_at>now() LIMIT 1").fetchone():break
             if task['state'] in ('completed','failed','expired') or task['next_run'].timestamp()>time.time()+.1:break
     except Exception as e:
-        if isinstance(e,httpx.ReadTimeout):e=Deferred('来源读取暂慢，已保存断点；稍后继续并优先让出播放',retry_after=60)
+        if isinstance(e,httpx.ReadTimeout):e=Deferred('来源读取暂慢，已保存断点；稍后继续并优先让出播放',retry_after=2 if urgent.get() else 60)
         attempt=task['attempts']+(0 if isinstance(e,Deferred) else 1)
         # A confirmed receive is never submitted twice. Its subsequent GET /
         # Range verification can recover promptly from a transient read fault;
         # authentication and provider rate limits retain their normal backoff.
-        quick=(task['state']=='verifying' and task['context'].get('cloud_received') and attempt<=3
+        quick=((task['state']=='verifying' and task['context'].get('cloud_received') or task['context'].get('method')=='share115' and task['context'].get('purpose')=='playback_pressure' and task['context'].get('directory_intent')) and attempt<=3
                and not getattr(e,'permanent',False) and getattr(e,'status',0) in (0,404,408,500,502,503,504)
                and isinstance(e,(UpstreamError,httpx.TransportError)) and not isinstance(e,Deferred))
         delay=max(1,e.retry_after) if isinstance(e,Deferred) else min(8,2**attempt) if quick else max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))

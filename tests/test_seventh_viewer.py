@@ -21,13 +21,13 @@ def setup(monkeypatch):
 
 def test_seven_simultaneous_different_titles_queue_exact_overflow_even_when_all_prechecks_saw_empty(monkeypatch):
     a,b,ids=setup(monkeypatch);barrier=Barrier(7);original=dynamic_mirrors.request
-    def request(rows,viewer,urgent=False):
+    def request(rows,viewer,urgent=False,client=None):
         # Force the previously vulnerable interleaving: all 7 pre-checks run
         # before any serialized slot admission. Later retry checks run normally.
         if not getattr(__import__('threading').current_thread(),'checked',False):
             __import__('threading').current_thread().checked=True
-            result=original(rows,viewer);barrier.wait(timeout=10);return result
-        return original(rows,viewer,urgent=urgent)
+            result=original(rows,viewer,client=client);barrier.wait(timeout=10);return result
+        return original(rows,viewer,urgent=urgent,client=client)
     monkeypatch.setattr(dynamic_mirrors,'request',request)
     def start(i):
         try:gateway.choose('film'+str(i),'test','198.51.100.1',viewer='viewer'+str(i),media_source_id='v'+str(i));return i,200

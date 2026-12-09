@@ -79,7 +79,7 @@ def locate_native(task,resource,account):
         else:
             # Provider-side indexed search, ONE page. It is not fs/search or a
             # directory traversal. Fuzzy server results are verified locally.
-            response=provider.request('GET','/files/search',params={'aid':1,'cid':root_id,'format':'json','offset':0,'limit':20,'search_value':posixpath.basename(resource['path']),'type':4,'count_folders':1})
+            response=provider.request('GET','/files/search',params={'aid':1,'cid':root_id,'format':'json','offset':0,'limit':20,'search_value':resource.get('provider_hash') or posixpath.basename(resource['path']),'type':4,'count_folders':1})
             found=response.get('data');count=response.get('count')
             complete=isinstance(count,(int,str)) and str(count).isdigit() and int(count)<=20
         if not isinstance(found,list):raise UpstreamError('文件定位没有返回有效结果，未撤下媒体')

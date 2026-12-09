@@ -19,7 +19,7 @@ def checkpoint(task,ctx,**patch):
 def file_info(source,account,verify_path=True,details=False):
     api=Share115(account)
     if source['provider_file_id'].isdigit():values=api.request('GET','/files/get_info',params={'file_id':source['provider_file_id']}).get('data')
-    else:values=api.request('GET','/files/search',params={'aid':1,'cid':api.addition.get('root_folder_id') or '0','format':'json','offset':0,'limit':20,'search_value':posixpath.basename(source['path']),'type':4}).get('data')
+    else:values=api.request('GET','/files/search',params={'aid':1,'cid':api.addition.get('root_folder_id') or '0','format':'json','offset':0,'limit':20,'search_value':source.get('provider_hash') or posixpath.basename(source['path']),'type':4}).get('data')
     if not isinstance(values,list):raise UpstreamError('云端副本来源索引尚未就绪')
     values=[v for v in values if str(v.get('fid','')).isdigit() and v.get('n')==posixpath.basename(source['path']) and int(v.get('s',-1))==source['size'] and source['provider_hash'] and str(v.get('sha','')).lower()==source['provider_hash'].lower()]
     # Provider search can repeat the same ID, or return identical files from
@@ -52,6 +52,10 @@ def file_info(source,account,verify_path=True,details=False):
         listing=api.request('GET','/files',params={'aid':1,'cid':value['cid'],'offset':0,'limit':1,'format':'json'})
         from .path_repair import native_path
         if native_path(account,listing,value['n'],str(api.addition.get('root_folder_id') or '0'))!=source['path']:raise UpstreamError('来源文件已移动，等待原映射修复；未跨目录猜测',permanent=True)
+    if source.get('id') and not source['provider_file_id'].isdigit():
+        with db.tx() as c:
+            c.execute('UPDATE resources SET provider_file_id=%s WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s AND provider_file_id=%s',
+                      (str(value['fid']),source['id'],source['path'],source['size'],source['provider_hash'],source['provider_file_id']))
     return (api,str(value['fid']),value) if details else (api,str(value['fid']))
 
 

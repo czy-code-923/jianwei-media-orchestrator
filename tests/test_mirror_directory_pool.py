@@ -137,3 +137,26 @@ def test_receive_visibility_wait_is_short_only_for_fresh_pressure_copy(monkeypat
         with pytest.raises(Deferred) as error:share_mirrors.step(task,source,a,a)
         assert error.value.retry_after==delay
     finally:mirror_runtime.urgent.reset(token)
+
+
+
+def test_missing_file_id_uses_content_hash_not_provider_tokenized_filename(monkeypatch):
+    from orchestrator import cloud_mirrors
+    from psycopg.types.json import Jsonb
+    a=account('A');rid=mapped(a)
+    with db.tx() as c:
+        c.execute("UPDATE resources SET path='/A/功夫熊猫.Kung.Fu.Panda.S01E23.1080p.mkv',provider_file_id='',provider_hash=%s WHERE id=%s",('a'*40,rid))
+        r=c.execute('SELECT * FROM resources WHERE id=%s',(rid,)).fetchone()
+    calls=[]
+    class API:
+        addition={}
+        def __init__(self,row):pass
+        def request(self,method,path,**kwargs):
+            calls.append((path,kwargs))
+            return {'data':[{'fid':'123','n':r['path'].rsplit('/',1)[-1],'s':r['size'],'sha':'A'*40,'aid':'1'}]}
+    monkeypatch.setattr(cloud_mirrors,'Share115',API)
+    _,fid=cloud_mirrors.file_info(r,a)
+    assert fid=='123' and len(calls)==1
+    assert calls[0][1]['params']['search_value']=='a'*40 and calls[0][1]['params']['limit']==20
+    assert calls[0][1]['params']['aid']==1
+    with db.tx() as c:assert c.execute('SELECT provider_file_id FROM resources WHERE id=%s',(rid,)).fetchone()['provider_file_id']=='123'

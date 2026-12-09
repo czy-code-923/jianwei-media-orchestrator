@@ -50,3 +50,16 @@ def test_busy_optional_budget_allows_a_current_viewer_but_keeps_provider_backoff
         task=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(uuid.UUID(result['id']),)).fetchone()
         assert task['next_run'].timestamp()>time.time()+500 and task['error']=='provider 429 backoff'
         assert mirror_runtime.playback_urgent(task['context'])
+
+def test_dispatcher_itself_does_not_filter_current_overflow_as_optional_work(monkeypatch):
+    from orchestrator import mirror_service,mirror_directories,background_budget
+    a=account();rid=mapped(a);calls=[]
+    monkeypatch.setattr(background_budget,'busy',lambda:True)
+    monkeypatch.setattr(dynamic_mirrors,'one',lambda:calls.append('plan'))
+    monkeypatch.setattr(replicas,'one',lambda:calls.append('copy'))
+    monkeypatch.setattr(mirror_directories,'one',lambda:calls.append('optional-empty-folder'))
+    mirror_service.tick();assert calls==[]
+    with db.tx() as c:c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,'playback_overflow',now()+interval '10 minutes')",(rid,))
+    mirror_service.tick();assert calls==['plan','copy']
+    db.save_setting('system',db.system()|{'paused':True});calls.clear()
+    mirror_service.tick();assert calls==[]

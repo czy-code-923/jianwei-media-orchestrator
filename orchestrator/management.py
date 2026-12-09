@@ -77,6 +77,10 @@ class Attach(BaseModel):
     title:str=Field(default='',max_length=250)
     identity:dict=Field(default_factory=dict)
 
+class RequestExecution(BaseModel):
+    source_mode:str|None=Field(default=None,pattern='^(auto|prefer|only)$')
+    site_ids:list[uuid.UUID]|None=Field(default=None,max_length=100)
+
 class GatewaySettings(BaseModel):
     mirror_trigger:int=Field(default=0,ge=0,le=100)
     background_reserved_slots:int=Field(default=1,ge=0,le=100)
@@ -322,8 +326,7 @@ def install(app,admin):
         from .recognition import queue_resource
         return queue_resource(rid)
 
-    @app.post('/api/jobs/{jid}/execute',dependencies=[Depends(admin)])
-    def job_execute(jid:uuid.UUID):
+    def execute_job(jid:uuid.UUID,source_selection=None):
         with db.tx() as c:
             job=c.execute('SELECT * FROM jobs WHERE id=%s FOR UPDATE',(jid,)).fetchone()
             if not job:raise HTTPException(404,'任务不存在')
@@ -332,6 +335,16 @@ def install(app,admin):
             linked=c.execute('SELECT status FROM requests WHERE job_id=%s',(jid,)).fetchall()
             if linked and not any(x['status'] in ('accepted','downloading') for x in linked):raise HTTPException(409,'用户管理系统已结束或撤回此求片，不能继续执行')
             state=job['context'].get('_resume_state','searching') if job['state']=='blocked' else job['state']
+            if source_selection is not None:
+                from . import sources
+                selected=sources.normalize(job['policy']|source_selection)
+                changes={k:selected[k] for k in ('source_mode','site_ids')}
+                if any(job['policy'].get(k)!=v for k,v in changes.items()):
+                    if state!='searching' or job.get('lease_until') and job['lease_until'].timestamp()>time.time() or any(job['context'].get(k) for k in ('selected_candidate','candidate','torrent_hash','dian_feed_id')):
+                        raise HTTPException(409,'任务已开始检索或下单，不能覆盖下载源；请结束原任务后重试，避免重复下载与保种冲突')
+                    if any(sid not in sources.catalog() for sid in changes['site_ids']):raise HTTPException(409,'所选下载来源已移除，请刷新后重新选择')
+                    c.execute('UPDATE jobs SET policy=policy||%s WHERE id=%s',(Jsonb(changes),jid))
+                    db.audit('request_source','求片下载来源已明确选择；仍执行分享率、暂停、季集和容量保护',jid,changes,conn=c)
             c.execute('UPDATE jobs SET state=%s,next_run=now(),attempt=0,last_error=%s,context=context||%s WHERE id=%s',(state,'',Jsonb({'manual_run':True,'dispatch_hold':False,'execution_confirmed':True}),jid))
             if job['context'].get('dian_feed_id'):
                 fid=uuid.UUID(job['context']['dian_feed_id'])
@@ -340,14 +353,18 @@ def install(app,admin):
         db.audit('manual_execute','已提交立即执行，仍遵守账号限速和容量限制',jid)
         return {'ok':True}
 
+    @app.post('/api/jobs/{jid}/execute',dependencies=[Depends(admin)])
+    def job_execute(jid:uuid.UUID):return execute_job(jid)
+
     @app.post('/api/requests/{key}/execute',dependencies=[Depends(admin)])
-    def request_execute(key:str):
+    def request_execute(key:str,body:RequestExecution|None=None):
         from . import sync
         sync.pull()
         with db.tx() as c:request=c.execute('SELECT * FROM requests WHERE require_key=%s',(key,)).fetchone()
         if not request or not request['job_id']:raise HTTPException(409,'请求尚未审核或缺少已确认的 TMDB / TVDB 编号')
         if request['status'] not in ('accepted','downloading') or request['archived_at']:raise HTTPException(409,'求片已结束或删除，不能执行')
-        return job_execute(request['job_id'])
+        selection=body.model_dump(mode='json',exclude_none=True) if body else {}
+        return execute_job(request['job_id'],selection or None)
 
     @app.post('/api/jobs/{jid}/{action}',dependencies=[Depends(admin)])
     def archive_job(jid:uuid.UUID,action:str):

@@ -114,6 +114,7 @@ def binding(identity,meta=None):
     expected='/media/jianwei/catalog/'+key
     row=next((r for r in catalog if r['id']==explicit),None) if explicit else next((r for r in catalog if expected in r.get('paths',[])),None)
     if not row:raise Deferred('分类媒体库已移除或未绑定，请在媒体库分类重新绑定；资源文件保持',retry_after=900)
+    if str(row['id']) in db.setting('paused_library_ids',[]):raise Deferred('目标媒体库已停用，保留资源且不进行自动入库',retry_after=3600)
     if key=='documentary' and row.get('type'):raise Deferred('纪录片需要影视混合媒体库，请调整绑定',retry_after=900)
     kind={'movie':'movies','tv':'tvshows','series':'tvshows','music':'music'}[identity['media_type']]
     if row.get('type') and row['type']!=kind:raise Deferred('目标媒体库类型与资源不兼容，请重新绑定；未整理资源',retry_after=900)

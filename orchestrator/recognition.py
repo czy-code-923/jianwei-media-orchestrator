@@ -16,6 +16,8 @@ def mark(resource,state,reason,**details):
 
 def identify(resource,options=None):
     options=options or {}
+    from .library_routes import require_active
+    require_active(resource)
     from . import title_identity
     if resource['labels'].get('content_changed'):return mark(resource,'manual','此路径的文件内容已替换，请先手动确认资料身份；未复用旧封面或映射')
     if resource['emby_item_id'] and resource['verified_at']:return {'state':'skipped','reason':'已入库，未重复匹配或刮削'}
@@ -117,6 +119,8 @@ def alias_one():
 def queue_resource(rid,merge_only=False):
     with db.tx() as c:resource=c.execute('SELECT * FROM resources WHERE id=%s AND available AND retired_at IS NULL',(rid,)).fetchone()
     if not resource:raise HTTPException(404,'资源不存在、不可用或已移除')
+    from .library_routes import require_active
+    require_active(resource)
     if resource['labels'].get('content_changed'):raise HTTPException(409,'文件内容已变化，请先手动重新确认资料身份')
     if resource['emby_item_id'] and resource['verified_at']:return {'ok':True,'skipped':True,'message':'资源已入库，未重复刮削或生成STRM'}
     if not resource['connector_id']:raise HTTPException(409,'本地文件请使用导入入口')

@@ -63,6 +63,15 @@ def test_custom_library_path_wins_classification(tmp_path):
     value=IDENT|{'library_id':'private'}
     assert libraries.location(value,{'original_language':'en'},'Film')==config.ROOT/'library/private/Film'
 
+def test_paused_private_folder_never_falls_back_to_public_classification():
+    from orchestrator.adapters import Deferred
+    cid=uuid.uuid4()
+    db.save_setting('library_folder_routes',[{'id':'private-rule','account_id':str(cid),'path':'/disk/private','library_id':'private','enabled':False}])
+    value={'connector_id':cid,'path':'/disk/private/Film.mkv'}
+    assert library_routes.for_resource(value)['library_id']=='private'
+    with pytest.raises(Deferred):library_routes.require_active(value)
+    with pytest.raises(Deferred):library_routes.target(IDENT|{'library_id':'private','library_route_id':'private-rule'})
+
 
 def test_dedicated_library_rejects_shared_or_nested_public_paths():
     from orchestrator.adapters import Deferred

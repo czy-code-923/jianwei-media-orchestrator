@@ -93,7 +93,11 @@ window.JWFeatures=(()=>{
   if(a==='search-execute'){await JWExtra.prepare();return H.modal('执行选中的资源','<p>执行前仍会检查已有库、空间预算和站点限速。</p>'+H.check('upgrade','允许为已有媒体新增该版本',false)+H.check('collection_only','仅执行此合集明确范围，不扩展整部剧集',false)+H.check('subscribe','同时创建该剧集自动追新并执行',false)+JWExtra.storageFields({}),async f=>H.api('search/execute','POST',{result_id:id,upgrade:f.has('upgrade'),subscribe:f.has('subscribe'),collection_only:f.has('collection_only'),policy:JWExtra.storageData(f)}))}
   if(a==='new-job'){await JWExtra.prepare();return H.modal('创建媒体任务',identityForm()+qualityField('2160p')+JWSource.fields({})+H.check('run','创建后立即执行',true),async f=>{const job=await H.api('jobs','POST',{title:f.get('title'),identity:identity(f),policy:JWSource.data(f,{quality:f.get('quality')})});if(f.has('run')&&job.state!=='completed')await H.api('jobs/'+job.id+'/execute','POST',{})});}
   if(a==='run-job')return H.api('jobs/'+id+'/execute','POST',{});
-  if(a==='request-run')return H.api('requests/'+encodeURIComponent(id)+'/execute','POST',{});
+  if(a==='request-run'){
+   const request=cache.requests.find(x=>x.require_key===id);if(!request?.job_id)throw Error('求片任务已变化，请刷新列表');
+   const job=await H.api('jobs/'+request.job_id);await JWSource.prepare(H);
+   return H.modal('选择求片下载来源 · '+job.title,JWSource.fields(job.policy)+'<p class="field-help">确认后执行本条求片。可选择自动、优先或仅指定 PT / RSS 来源。已开始下载的任务保留原来源，不能改源重复下单。已有网盘资源请使用“匹配已有网盘”。</p>',async f=>{const p=JWSource.data(f);return H.api('requests/'+encodeURIComponent(id)+'/execute','POST',{source_mode:p.source_mode,site_ids:p.site_ids});});
+  }
   if(a==='resource-match'){const row=cache.resources.find(x=>x.id===id)||(await H.api('resources/item/'+id));return H.modal('指定或纠正资源资料',identityForm({...row.identity,title:row.path.split('/').pop().replace(/\.[^.]+$/,'')}),async f=>H.api('resources/'+id+'/match','POST',{identity:identity(f)}))}
   if(a==='resource-organize')return H.api('resources/'+id+'/organize','POST',{});
   if(a==='metadata-history'){

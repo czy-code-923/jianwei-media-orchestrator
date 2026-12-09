@@ -84,8 +84,9 @@ def driver_addition(row):
     return json.loads(mounted.get('addition') or '{}')
 
 class Share115:
-    def __init__(self,row):
+    def __init__(self,row,priority=False):
         self.row=row
+        self.priority=priority
         self.addition=driver_addition(row)
         self.cookie=self.addition.get('cookie','')
         if row['config'].get('driver')!='115 Cloud' or not self.cookie:raise UpstreamError('115 分享转存需要已授权的 115 Cloud 账号',permanent=True)
@@ -101,7 +102,7 @@ class Share115:
         # read timeout. Only a GET can be automatically retried after this
         # short timeout; POST uncertainty must retain its existing receipt.
         if pressure:kwargs.setdefault('timeout',httpx.Timeout(6,connect=3,write=6,pool=2))
-        with account_slot(self.row),provider_client() as client:
+        with account_slot(self.row,'link' if self.priority else 'api'),provider_client() as client:
             if before_send:before_send()
             try:r=client.request(method,host+path,headers={'Cookie':self.cookie,'User-Agent':'Mozilla/5.0','Referer':'https://115.com/'},**kwargs)
             except httpx.HTTPError as e:
@@ -113,6 +114,9 @@ class Share115:
             except ValueError as e:raise UpstreamError('115 返回验证页面，请在账号页处理授权',permanent=True) from e
             if data.get('state') is not True:
                 code=int(data.get('errno') or data.get('errNo') or data.get('code') or 0)
+                if code in (20018,31001) and path=='/files/get_info':
+                    from .adapters import CloudObjectMissing
+                    raise CloudObjectMissing()
                 raise UpstreamError('115 拒绝分享操作，请检查提取码、分享有效期或账号验证',code,600,code in (99,401,403,990009,4100008))
             return data
 

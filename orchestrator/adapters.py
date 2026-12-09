@@ -213,6 +213,10 @@ def _account_slot(row, scope='api',waiter=None):
     except Deferred:
         raise
     except UpstreamError as e:
+        if isinstance(e,(CloudObjectMissing,DirectFileDenied)):
+            # One removed or restricted file is not an account authentication
+            # failure and must not take all other media out of service.
+            raise
         if e.status==404 and row.get('kind') in ('tmdb','tvdb','bangumi','tvmaze','openlibrary','musicbrainz'):
             # A removed search result or absent season is not an account fault.
             # Do not let a few missing titles disable all metadata requests.
@@ -227,7 +231,7 @@ def _account_slot(row, scope='api',waiter=None):
         with db.tx() as c:
             metric='last_transfer_ms' if scope=='upload' else 'latency_ms'
             c.execute('UPDATE connectors SET failures=0,circuit_until=NULL,health=health||%s WHERE id=%s',
-                      (Jsonb({'ok': True, metric: round((time.monotonic()-started)*1000)}), row['id']))
+                      (Jsonb({'ok': True, 'status':200, 'message':'', metric: round((time.monotonic()-started)*1000)}), row['id']))
     finally:
         stopped.set();keeper.join(timeout=1)
         with db.tx() as c:

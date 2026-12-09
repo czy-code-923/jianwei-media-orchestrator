@@ -40,7 +40,10 @@ def download(account,file_id,pickcode,name,size,ua,priority=False):
         if len(r.content)>131072:raise UpstreamError('115取源响应超过安全预算',permanent=True)
         try:
             data=r.json()
-            if data.get('state') is not True:raise UpstreamError('115未确认此文件的下载权限',int(data.get('errno') or 0),120)
+            if data.get('state') is not True:
+                code=int(data.get('errno') or 0)
+                if code in (20018,31001):raise CloudObjectMissing()
+                raise UpstreamError('115未确认此文件的下载权限',code,120)
             values=json.loads(rsa_decrypt(data['data'].encode(),key))
         except (ValueError,TypeError,KeyError):raise UpstreamError('115取源响应未通过校验') from None
     value=values.get(str(file_id)) if isinstance(values,dict) else None
@@ -64,7 +67,7 @@ def resolve(resource,account,ua,priority=True):
     if cached.get('signature')==signature and 0<=time.time()-cached.get('at',0)<120:
         fid,pc=cached['fid'],cached['pc']
     else:
-        api,fid,value=file_info(resource,account,details=True)
+        api,fid,value=file_info(resource,account,details=True,priority=priority)
         pc=value.get('pc') or value.get('pick_code') or value.get('pickcode')
         if not pc:return None
         db.save_setting(key,seal({'signature':signature,'fid':fid,'pc':pc,'at':time.time()}))

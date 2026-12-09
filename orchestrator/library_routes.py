@@ -11,13 +11,20 @@ def rules():return db.setting('library_folder_routes',[])
 
 def for_resource(resource):
     cid=str(resource.get('connector_id') or '');path=resource['path']
-    matches=[r for r in rules() if r.get('enabled',True) and r['account_id']==cid and (path==r['path'] or path.startswith(r['path'].rstrip('/')+'/'))]
+    matches=[r for r in rules() if r['account_id']==cid and (path==r['path'] or path.startswith(r['path'].rstrip('/')+'/'))]
     return max(matches,key=lambda r:len(r['path'])) if matches else None
 
 
 def identity(resource,value):
     route=for_resource(resource)
     return value|{'library_id':route['library_id'],'library_route_id':route['id']} if route else value
+
+
+def require_active(resource):
+    from .adapters import Deferred
+    route=for_resource(resource)
+    if route and (not route.get('enabled',True) or route['library_id'] in db.setting('paused_library_ids',[])):
+        raise Deferred('专属媒体库已停用，保留目录绑定且不回退公共库；启用后继续',retry_after=3600)
 
 
 def owned_paths(row,catalog=None):
@@ -31,6 +38,9 @@ def target(identity):
     from .adapters import Deferred
     lid=identity.get('library_id')
     if not lid:return None
+    if str(lid) in db.setting('paused_library_ids',[]):raise Deferred('目标专属媒体库已停用，未入库或回退公共分类',retry_after=3600)
+    route=next((r for r in rules() if r['id']==identity.get('library_route_id')),None)
+    if route and not route.get('enabled',True):raise Deferred('专属目录入库规则已停用，未回退公共分类',retry_after=3600)
     row=next((r for r in db.setting('library_catalog_live',[]) if r['id']==str(lid)),None)
     if not row:raise Deferred('专属入库媒体库已移除，请修改文件夹绑定；未回退公共分类库',retry_after=900)
     expected={'movie':'movies','tv':'tvshows','music':'music'}.get(identity.get('media_type'))
@@ -49,11 +59,12 @@ class Route(BaseModel):
 
 class Routes(BaseModel):
     items:list[Route]=Field(default_factory=list,max_length=100)
+    paused_library_ids:list[str]|None=Field(default=None,max_length=100)
 
 
 def install(app,admin):
     @app.get('/api/libraries/folder-routes',dependencies=[Depends(admin)])
-    def view():return {'items':rules(),'libraries':db.setting('library_catalog_live',[])}
+    def view():return {'items':rules(),'libraries':db.setting('library_catalog_live',[]),'paused_library_ids':db.setting('paused_library_ids',[]),'presets':db.setting('dedicated_library_presets',[])}
     @app.post('/api/libraries/{lid}/ssd-directory',dependencies=[Depends(admin)])
     def prepare_directory(lid:str):
         import re
@@ -91,7 +102,15 @@ def install(app,admin):
             if not selected:raise HTTPException(409,'目标媒体库已移除，请刷新')
             if not owned_paths(selected):raise HTTPException(409,'请先给专属媒体库添加与其他库不重叠的SSD目录，例如 /media/jianwei/dedicated/'+r.library_id+'；不会将Emby直接绑定到网盘')
             values.append(r.model_dump(mode='json')|{'path':path})
-        db.save_setting('library_folder_routes',values);db.audit('library_folder_routes','专属文件夹入库绑定已保存；仅影响后续入库，不扩大观看权限')
+        if body.paused_library_ids is not None:
+            known={x['id'] for x in db.setting('library_catalog_live',[])}
+            if any(x not in known for x in body.paused_library_ids):raise HTTPException(409,'暂停名单包含已移除媒体库，请刷新')
+        with db.tx() as c:
+            from psycopg.types.json import Jsonb
+            settings={'library_folder_routes':values}
+            if body.paused_library_ids is not None:settings['paused_library_ids']=list(dict.fromkeys(body.paused_library_ids))
+            for key,value in settings.items():c.execute('INSERT INTO settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()',(key,Jsonb(value)))
+            db.audit('library_folder_routes','专属文件夹入库绑定与入库开关已保存；不扩大观看权限',conn=c)
         return {'ok':True}
 
 

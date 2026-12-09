@@ -55,8 +55,8 @@ def test_enqueued_native_copy_consumes_only_one_prepared_directory():
 
 
 def test_get_short_timeout_can_retry_but_post_uncertainty_is_not_deferred(monkeypatch):
-    obj=object.__new__(feeds.Share115);obj.row=account('A');obj.cookie='test-only'
-    monkeypatch.setattr(feeds,'account_slot',lambda row:nullcontext())
+    obj=object.__new__(feeds.Share115);obj.row=account('A');obj.cookie='test-only';obj.priority=False
+    monkeypatch.setattr(feeds,'account_slot',lambda row,scope='api':nullcontext())
     from orchestrator import network_pool
     class Client:
         def request(self,*args,**kw):

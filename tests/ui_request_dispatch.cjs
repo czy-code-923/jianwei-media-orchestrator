@@ -4,6 +4,23 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 
+test('Web and Mini App request execution submit an explicit source choice',async()=>{
+ for(const mini of [false,true]){
+  const root=path.join(__dirname,'../orchestrator/static');const esc=s=>String(s??'');
+  const ctx=vm.createContext({window:{},esc});
+  const helpers=fs.readFileSync(path.join(root,'app.js'),'utf8').split('\n').filter(x=>/^function (field|select|check)\(/.test(x)).join('\n');
+  vm.runInContext(helpers,ctx);vm.runInContext(fs.readFileSync(path.join(root,'source-ui.js'),'utf8'),ctx);ctx.JWSource=ctx.window.JWSource;
+  vm.runInContext(fs.readFileSync(path.join(root,'features.js'),'utf8'),ctx);
+  const calls=[];let modal;const sid='00000000-0000-4000-8000-000000000001';
+  const H={mini,esc,field:ctx.field,select:ctx.select,check:ctx.check,badge:()=>'',fmtDate:()=>'',head:()=>'',table:()=>'',pager:()=>'',
+   api:async(p,...args)=>{calls.push([p,...args]);if(p.startsWith('requests?'))return {items:[{require_key:'request/one',job_id:'job',status:'accepted',task_state:'blocked',awaiting_dispatch:true}]};if(p==='jobs/job')return {title:'测试剧',policy:{source_mode:'auto',site_ids:[]}};if(p==='sources')return {items:[{id:sid,name:'测试PT',settings:{}}]};return {};},
+   modal:(title,html,save)=>{modal={title,html,save};return modal;}};
+  await ctx.window.JWFeatures.render('requests',H);await ctx.window.JWFeatures.action('request-run','request/one',H);
+  assert.match(modal.html,/仅所选来源/);await modal.save(new Map([['source_mode','only'],['site:'+sid,'on']]));
+  const last=calls.at(-1);assert.equal(last[0],'requests/request%2Fone/execute');assert.equal(last[1],'POST');assert.equal(last[2].source_mode,'only');assert.deepEqual(Array.from(last[2].site_ids),[sid]);
+ }
+});
+
 async function open(policy,action='sync-dispatch'){
  const root=path.join(__dirname,'../orchestrator/static');
  const app=fs.readFileSync(path.join(root,'app.js'),'utf8');

@@ -113,3 +113,30 @@ def test_invalid_policy_and_unauthenticated_updates_are_rejected():
         headers=client_login(client)
         assert client.put('/api/sync/dispatch',headers=headers,json={'mode':'auto','hold_unstarted':True}).status_code==400
         assert client.put('/api/sync/dispatch',headers=headers,json={'mode':'invalid'}).status_code==422
+
+def test_request_source_selection_is_atomic_and_cannot_replace_an_order(monkeypatch):
+    from orchestrator.api import app
+    sid=uuid.uuid4()
+    with db.tx() as c:
+        c.execute("INSERT INTO connectors(id,kind,name,enabled,config) VALUES(%s,'rss','explicit fixture',true,'{}')",(sid,))
+        sync.ingest(request(),c)
+    monkeypatch.setattr(sync,'pull',lambda:None)
+    with TestClient(app) as client:
+        headers=client_login(client)
+        assert client.post('/api/requests/waiting/execute',headers=headers,json={'source_mode':'only','site_ids':[str(sid)]}).status_code==200
+        with db.tx() as c:
+            job=c.execute('SELECT * FROM jobs').fetchone()
+            assert job['policy']['source_mode']=='only' and job['policy']['site_ids']==[str(sid)]
+            c.execute("UPDATE jobs SET context=context||%s WHERE id=%s",(Jsonb({'torrent_hash':'existing-order'}),job['id']))
+        assert client.post('/api/requests/waiting/execute',headers=headers,json={'source_mode':'auto','site_ids':[]}).status_code==409
+        assert client.post('/api/requests/waiting/execute',headers=headers,json={}).status_code==200
+
+def test_request_source_rejects_missing_and_invalid_sources(monkeypatch):
+    from orchestrator.api import app
+    with db.tx() as c:sync.ingest(request(),c)
+    monkeypatch.setattr(sync,'pull',lambda:None)
+    with TestClient(app) as client:
+        headers=client_login(client)
+        assert client.post('/api/requests/waiting/execute',headers=headers,json={'source_mode':'only','site_ids':[]}).status_code==400
+        assert client.post('/api/requests/waiting/execute',headers=headers,json={'source_mode':'only','site_ids':[str(uuid.uuid4())]}).status_code==409
+        assert client.post('/api/requests/waiting/execute',headers=headers,json={'source_mode':'only','site_ids':['bad']}).status_code==422

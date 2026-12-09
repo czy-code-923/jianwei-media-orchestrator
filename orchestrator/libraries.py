@@ -183,8 +183,13 @@ def provision():
 def install(app,admin):
     @app.get('/api/libraries',dependencies=[Depends(admin)])
     def libraries():
-        rows=db.connectors('emby');existing=adapter(rows[0]).api('GET','/Library/VirtualFolders').json() if rows else []
-        if existing:record_catalog(existing)
+        # Reading a settings page must not race bulk imports for Emby's API
+        # slot. The worker refreshes this local catalog; sync only queues it.
+        catalog=db.setting('library_catalog_live',None)
+        if catalog is None:
+            rows=db.connectors('emby');existing=adapter(rows[0]).api('GET','/Library/VirtualFolders').json() if rows else []
+            if existing:record_catalog(existing)
+        else:existing=[{'Name':x['name'],'ItemId':x['id'],'Locations':x['paths'],'CollectionType':x['type']} for x in catalog]
         bindings=db.setting('library_bindings',{})
         items=[]
         for item in definitions():
@@ -196,7 +201,7 @@ def install(app,admin):
             compatible=bool(owned) and ((not expected and not actual) or (expected=='music' and actual=='music') or (expected and expected!='music' and actual in ('',expected)))
             if owned:item=item|{'emby_path':owned,'local_path':str(config.ROOT/'library'/Path(owned).relative_to('/media/jianwei'))}
             items.append(item|{'compatible':compatible,'library_id':str(linked['ItemId']) if linked else '', 'explicit_library_id':selected or '', 'library_name':linked['Name'] if linked else '', 'native_type':actual if linked else None})
-        return {'items':items,'retired':db.setting('library_catalog_retired',{}),'emby':[{'name':x['Name'],'id':str(x.get('ItemId')),'paths':x.get('Locations',[]),'type':x.get('CollectionType') or ''} for x in ordered(existing)]}
+        return {'items':items,'sync':db.setting('library_sync_status',{}),'retired':db.setting('library_catalog_retired',{}),'emby':[{'name':x['Name'],'id':str(x.get('ItemId')),'paths':x.get('Locations',[]),'type':x.get('CollectionType') or ''} for x in ordered(existing)]}
     @app.put('/api/libraries/bindings',dependencies=[Depends(admin)])
     def bind(body:LibraryBinding):
         expected=next((t for k,n,t in CATALOG if k==body.category),None)
@@ -233,8 +238,10 @@ def install(app,admin):
         return apply(adapter(rows[0]))
     @app.post('/api/libraries/sync',dependencies=[Depends(admin)])
     def synchronize():
+        import time
         db.save_setting('library_catalog_checked',0)
-        return {'ok':True,'message':'已排队检查Emby媒体库，并逐目录同步网盘；非空旧目录转入保留区'}
+        db.save_setting('library_sync_status',{'state':'queued','requested_at':int(time.time()),'message':'已排队检查Emby分类目录；每次只核对一个网盘文件夹，播放优先'})
+        return {'ok':True,'state':'queued','message':'已排队同步分类文件夹，后台自动继续；旧目录和资源保留'}
 
 
 def cloud_directory(account,identity,meta,title):
@@ -343,7 +350,7 @@ def place_resource(job,entry,meta):
     entry['path']=target
 
 
-def sync_one():
+def _sync_one():
     """One bounded folder mutation per pass; never recursively delete media."""
     import time
     from .adapters import OpenList
@@ -353,8 +360,9 @@ def sync_one():
     if time.time()-db.setting('library_catalog_checked',0)>900:
         raw=adapter(rows[0]).api('GET','/Library/VirtualFolders').json()
         record_catalog(raw)
-    with db.tx() as c:
-        if c.execute("SELECT 1 FROM jobs WHERE state IN ('uploading','verifying','importing') AND NOT cancel_requested LIMIT 1").fetchone():return False
+    # Creating a missing category directory never moves existing media. The
+    # normal account gate gives playback priority; continuous imports must not
+    # postpone this local catalog / bounded directory work forever.
     libraries=db.setting('library_catalog_live',[])
     for account in db.connectors('openlist'):
         if account['config'].get('read_only') or account['config'].get('driver') in ('QuarkTV','UCTV'):continue
@@ -374,3 +382,26 @@ def sync_one():
             db.audit('library_cloud_sync','媒体库已移除；网盘目录、资源及映射保留，后续入库等待重新绑定',account['id'])
             return True
     return False
+
+
+def sync_one():
+    import time
+    from .adapters import Deferred
+    try:
+        changed=_sync_one()
+        state=db.setting('library_sync_status',{})
+        if state.get('state') in ('queued','running','waiting'):
+            # Active imports deliberately defer cloud mutations. Only call a
+            # queued sync complete after all desired paths are recorded.
+            catalog=db.setting('library_catalog_live',[])
+            ready=db.setting('library_catalog_checked',0)>state.get('requested_at',0)
+            for account in db.connectors('openlist'):
+                if account['config'].get('read_only') or account['config'].get('driver') in ('QuarkTV','UCTV'):continue
+                saved=db.setting('cloud_folders:'+str(account['id']),{})
+                ready=ready and all(x['id'] in saved for x in catalog)
+            db.save_setting('library_sync_status',state|{'state':'completed' if ready else 'running','updated_at':int(time.time()),'message':'分类文件夹同步完成；已有文件保留' if ready else '按账号预算逐目录同步，后台任务与播放优先'})
+        return changed
+    except Deferred as error:
+        state=db.setting('library_sync_status',{})
+        if state:db.save_setting('library_sync_status',state|{'state':'waiting','message':error.safe_message,'updated_at':int(time.time())})
+        return False

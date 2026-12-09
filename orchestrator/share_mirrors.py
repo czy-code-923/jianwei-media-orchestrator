@@ -101,10 +101,9 @@ def step(task,source,origin,target):
         if not isinstance(entries,list):raise UpstreamError('副本目录快照无效')
         exact=[x for x in entries if x.get('fid') and x.get('n')==name and int(x.get('s',-1))==source['size'] and str(x.get('sha','')).lower()==source['provider_hash'].lower()]
         if len(exact)==1:
-            from .adapters import OpenList
             from .mirror_runtime import save_copy_proof
-            OpenList(target).call('list',{'path':folder,'page':1,'per_page':20,'refresh':True})
             ctx.update(remote=remote,remote_fid=str(exact[0]['fid']),cloud_received=True,
+                       remote_pickcode=exact[0].get('pc') or exact[0].get('pick_code') or exact[0].get('pickcode'),
                        native_copy_proof=save_copy_proof(task,source,target,remote,exact[0]['fid']))
             replicas.update(task,'verifying',ctx,0);return
         if entries:raise UpstreamError('副本目录有不一致文件，未覆盖',permanent=True)

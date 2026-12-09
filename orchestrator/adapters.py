@@ -581,6 +581,14 @@ class Emby(Adapter):
         return {'ok':True,'version':r.get('Version'),'capabilities':CAPABILITIES['emby']}
 
     def find(self, identity):
+        if identity.get('source')=='local_music':
+            from . import music,libraries
+            from .security import safe_name
+            meta=music.local_metadata(identity)
+            folder=safe_name(meta['_title'])+' [local_musicid='+str(identity['media_id'])+']'
+            path=str(libraries.location(identity,meta,folder)).replace(str(__import__('orchestrator.config',fromlist=['ROOT']).ROOT/'library'),'/media/jianwei')
+            values=self.api('GET','/Items',params={'Recursive':'true','IncludeItemTypes':'Audio','SearchTerm':meta['_title'],'Fields':'Path,MediaSources,MediaStreams,ProviderIds','Limit':100}).json().get('Items',[])
+            return [x for x in values if x.get('Path','').startswith(path.rstrip('/')+'/')]
         provider = identity.get('source','tmdb')
         kind = 'MusicAlbum' if identity.get('media_type')=='music' else 'Movie' if identity.get('media_type') == 'movie' else 'Series'
         if identity.get('source')=='musicbrainz':provider='MusicBrainzReleaseGroup'

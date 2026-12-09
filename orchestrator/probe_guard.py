@@ -41,7 +41,7 @@ def require_permission(resource):
         if not row or not row['enabled']:raise HTTPException(503,'探测账号不可用')
         if c.execute('SELECT 1 FROM playback_demands WHERE connector_id=%s AND expires_at>now()',(cid,)).fetchone():raise HTTPException(429,'前台请求优先，资料探测稍后重试',headers={'Retry-After':'10'})
         if c.execute('SELECT 1 FROM account_leases WHERE connector_id=%s AND scope=%s AND expires_at>now()',(cid,scope)).fetchone():return
-        cfg=row['config'];capacity=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
-        used=c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now())+(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS n",(cid,cid)).fetchone()['n']
-        if used>=capacity:raise HTTPException(429,'前台播放优先，媒体信息探测等待空闲槽位',headers={'Retry-After':'30'})
+        from . import play_capacity
+        cfg=row['config'];used=play_capacity.usage(c,cid)
+        if used['probes']>=play_capacity.probe_limit(cfg) or not play_capacity.background_allowed(cfg,used):raise HTTPException(429,'资料探测已达账号或共享后台预算，自动等待空闲槽位；播放优先',headers={'Retry-After':'10'})
         c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,%s,now()+interval '2 minutes')",(uuid.uuid4(),cid,scope))

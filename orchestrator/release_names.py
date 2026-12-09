@@ -8,6 +8,14 @@ GROUPS={'mteam','mteamtv','mweb','pterweb','ourtv','ubweb','hdsweb','hdsky','hda
 
 def normalize(text):return unicodedata.normalize('NFKC',str(text)).replace('–','-').replace('—','-').replace('～','~')[:4096]
 
+
+def years(text):
+    from datetime import date
+    # A number glued to a title is not a release date (唐探1900). When a
+    # numeric English title precedes the real date, the last date is the one
+    # adjacent to release tags; preserve the title's earlier number.
+    return [m for m in re.finditer(r'(?<![\w])(?:19|20)\d{2}(?!\d)',normalize(text)) if m.start()>0 and int(m[0])<=date.today().year+1]
+
 def scope(text):
     from .naming import number
     text=normalize(text)
@@ -60,7 +68,7 @@ def scope(text):
         ep=int(m[1] or m[2]);return {'season':season,'start':ep,'end':ep,'pack':False,'absolute':True} if ep>0 else {}
     return {'season':season,'pack':True} if season is not None else {}
 
-def titles(text):
+def titles(text,strip_year=True):
     """Keep bracketed Chinese names; remove technical/group wrappers, not keywords."""
     text=normalize(text)
     text=re.sub(r'(?i)[\[【](?:1080[pi]|2160[pi]|720[pi]|[48]K)(?:重编码|重編碼|重压|重壓|中字|字幕|简繁|簡繁|内封|內封|內嵌|内嵌)+[\]】]','',text)
@@ -72,8 +80,8 @@ def titles(text):
     # Keep numeric titles (1917, 2001, Blade Runner 2049); only a trailing
     # plausible release year with a preceding title is removed.
     from datetime import date
-    years=[m for m in re.finditer(r'(?<!\d)(?:19|20)\d{2}(?!\d)',text) if m.start()>0 and int(m[0])<=date.today().year+1]
-    if years:text=text[:years[0].start()]
+    dates=years(text)
+    if dates and strip_year:text=text[:dates[-1].start()]
     text=re.split(r'\[(?:\d{1,3})(?:v\d)?\]|\s-\s\d{1,3}(?:v\d)?(?:$|\s)',text)[0]
     text=text.strip(' ._-')
     text=re.sub(r'(?i)[ ._-]+(?:the[ ._-]+)?complete[ ._-]+(?:series|collection|seasons?)$|[ ._-]+(?:全集|全系列)$','',text)

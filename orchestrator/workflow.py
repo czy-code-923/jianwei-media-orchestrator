@@ -18,7 +18,7 @@ LABEL={'searching':'正在检索本地库与多源资源','downloading':'下载�
 
 def create_job(title, identity, policy=None, conn=None,resource_id=None,hold_for_dispatch=False):
     if not media.valid_identity(identity):raise ValueError('需要有效且独立的影视或音乐资料身份')
-    if not identity.get('media_id') or identity.get('source') not in ('tmdb','tvdb','musicbrainz'):
+    if not identity.get('media_id') or identity.get('source') not in ('tmdb','tvdb','musicbrainz','local_music'):
         raise ValueError('需要确认 TMDB/TVDB 编号')
     if identity.get('media_type') not in ('movie','tv','series','music'):
         raise ValueError('媒体类型必须是 movie 或 tv')

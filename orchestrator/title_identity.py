@@ -25,7 +25,7 @@ def _simplifier():return OpenCC('t2s')
 
 def parts(value,year=None):
     from .release_names import titles
-    candidates=titles(value) or [str(value)]
+    candidates=titles(value,strip_year=False) or [str(value)]
     result=[]
     for text in candidates:
         if year:text=re.sub(r'^'+re.escape(str(year))+r'[ ._-]+(?=\S.{1,})','',text)
@@ -33,8 +33,8 @@ def parts(value,year=None):
         # such as "English" from the actual title Johnny English.
         text=re.sub(r'(?i)[ ._-]+(?:Hindi|Tamil|Telugu|Mandarin|Cantonese|Dual[ ._-]*Audio|Multi[ ._-]*Audio)$','',text)
         if re.search('['+CJK+']',text) and re.search('[A-Za-z]',text):
-            split=re.sub(r'(['+CJK+r'][0-9]*)[ ._]+(?=[A-Za-z])',r'\1\0',text)
-            split=re.sub(r'([A-Za-z][0-9]*)[ ._]+(?=['+CJK+'])',r'\1\0',split)
+            split=re.sub(r'(['+CJK+r'][0-9]*)[ ._]*(?=[A-Za-z])',r'\1\0',text)
+            split=re.sub(r'([A-Za-z][0-9]*)[ ._]*(?=['+CJK+'])',r'\1\0',split)
             chunks=split.split('\0')
         else:chunks=[text]
         result.extend(x.strip(' -()（）') for x in chunks if key(x))

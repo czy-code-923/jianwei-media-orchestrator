@@ -6,8 +6,11 @@ def limits(cfg):
     total=max(1,int(cfg.get('play_max_concurrent',2))-int(cfg.get('play_reserved_slots',0)))
     return total,min(total,max(1,int(cfg.get('playback_limit',total)))),min(total,max(1,int(cfg.get('background_limit',1))))
 
+
+def probe_limit(cfg):return min(limits(cfg)[2],max(0,int(cfg.get('probe_limit',1))))
+
 def usage(c,cid):
-    return c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now()) AS playing,(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS background,EXISTS(SELECT 1 FROM playback_demands WHERE connector_id=%s AND expires_at>now()) AS demand",(cid,cid,cid)).fetchone()
+    return c.execute("SELECT (SELECT count(*) FROM playback_leases WHERE connector_id=%s AND expires_at>now()) AS playing,(SELECT count(*) FROM account_leases WHERE connector_id=%s AND (scope='download' OR scope LIKE 'probe:%%') AND expires_at>now()) AS background,(SELECT count(*) FROM account_leases WHERE connector_id=%s AND scope LIKE 'probe:%%' AND expires_at>now()) AS probes,EXISTS(SELECT 1 FROM playback_demands WHERE connector_id=%s AND expires_at>now()) AS demand",(cid,cid,cid,cid)).fetchone()
 
 def demand_id(cid,viewer,item):return uuid.uuid5(uuid.NAMESPACE_URL,'jianwei-play:'+str(cid)+':'+viewer+':'+item)
 

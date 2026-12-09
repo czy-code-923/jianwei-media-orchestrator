@@ -17,7 +17,7 @@ AUDIO={'.flac','.mp3','.m4a','.aac','.wav','.ape','.ogg','.opus','.dsf'}
 VIDEO = AUDIO | {'.mkv','.mp4','.avi','.m4v','.ts','.m2ts','.mov'}
 
 def valid_identity(identity):
-    if identity.get('source')=='musicbrainz':
+    if identity.get('source') in ('musicbrainz','local_music'):
         try:uuid.UUID(str(identity.get('media_id','')));return identity.get('media_type')=='music'
         except ValueError:return False
     try:return identity.get('source') in ('tmdb','tvdb') and int(identity.get('media_id',0))>0
@@ -211,14 +211,14 @@ def _metadata(identity, title, force=False):
         return cached
     source=identity.get('source','tmdb')
     rows=db.connectors(source)
-    if source=='musicbrainz':
+    if source in ('musicbrainz','local_music'):
         from . import music
-        data=music.metadata(identity)
+        data=music.local_metadata(identity) if source=='local_music' else music.metadata(identity)
     elif not rows:
         raise UpstreamError('尚未配置 '+source.upper()+' 元数据账号',permanent=True)
-    if source not in ('tmdb','tvdb','musicbrainz'):
+    if source not in ('tmdb','tvdb','musicbrainz','local_music'):
         raise UpstreamError('该资料源尚不支持自动匹配，请指定 TMDB/TVDB ID',permanent=True)
-    if source!='musicbrainz':
+    if source not in ('musicbrainz','local_music'):
         provider=TMDB(rows[0]) if source=='tmdb' else TVDB(rows[0])
         provider.refresh=force
         data=provider.metadata(identity)

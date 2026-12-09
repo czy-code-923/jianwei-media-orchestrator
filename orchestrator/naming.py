@@ -94,8 +94,9 @@ def parse(path):
         if len(title)>=2:
             parents.append(title)
             from datetime import date
-            found=[m[0] for m in re.finditer(r'(?<![A-Za-z0-9])(?:19|20)\d{2}(?![A-Za-z0-9])',part) if m.start()>0 and int(m[0])<=date.today().year+1]
-            parent_years.append(int(found[0]) if found else None)
+            from .release_names import years as release_years
+            found=release_years(part)
+            parent_years.append(int(found[-1][0]) if found else None)
     file_title=clean_title(stem)
     if not re.search(r'\w',file_title or '') or episode and re.fullmatch(r'\d{1,4}',file_title):file_title=''
     title=parents[0] if parents else file_title
@@ -103,8 +104,10 @@ def parse(path):
         return {'manual_reason':'命名无法可靠提取片名，保留原名并等待手动指定'}
     tv=episode is not None or season is not None or category in {k for k,_,t in libraries.CATALOG if t=='tvshows'}
     from datetime import date
-    years=[m[0] for m in re.finditer(r'(?<![A-Za-z0-9])(?:19|20)\d{2}(?![A-Za-z0-9])',stem) if m.start()>0 and int(m[0])<=date.today().year+1]
-    result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(years[0]) if years else (parent_years[0] if parent_years else None)}
+    from .release_names import years as release_years
+    years=release_years(stem)
+    result={'title':title,'file_title':file_title,'season':season,'episode':episode,'media_type':'tv' if tv else 'movie','category':category,'year':int(years[-1][0]) if years else (parent_years[0] if parent_years else None)}
+    result['year_candidates']=list(dict.fromkeys(x for x in [result['year'],*(parent_years[:1])] if x))
     if tagged:result.update(source=tagged[-1][0].lower(),media_id=int(tagged[-1][1]))
     return result
 

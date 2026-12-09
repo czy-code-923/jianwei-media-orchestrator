@@ -16,7 +16,7 @@ def checkpoint(task,ctx,**patch):
         ctx.update(patch);replicas.update(task,'cloud_copying',ctx,0)
 
 
-def file_info(source,account,verify_path=True):
+def file_info(source,account,verify_path=True,details=False):
     api=Share115(account)
     if source['provider_file_id'].isdigit():values=api.request('GET','/files/get_info',params={'file_id':source['provider_file_id']}).get('data')
     else:values=api.request('GET','/files/search',params={'aid':7,'cid':api.addition.get('root_folder_id') or '0','format':'json','offset':0,'limit':20,'search_value':posixpath.basename(source['path']),'type':4}).get('data')
@@ -52,7 +52,7 @@ def file_info(source,account,verify_path=True):
         listing=api.request('GET','/files',params={'aid':1,'cid':value['cid'],'offset':0,'limit':1,'format':'json'})
         from .path_repair import native_path
         if native_path(account,listing,value['n'],str(api.addition.get('root_folder_id') or '0'))!=source['path']:raise UpstreamError('来源文件已移动，等待原映射修复；未跨目录猜测',permanent=True)
-    return api,str(value['fid'])
+    return (api,str(value['fid']),value) if details else (api,str(value['fid']))
 
 
 def directory(api,parent,name):

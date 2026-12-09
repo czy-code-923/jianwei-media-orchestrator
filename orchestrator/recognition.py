@@ -21,6 +21,13 @@ def identify(resource,options=None):
     if resource['emby_item_id'] and resource['verified_at']:return {'state':'skipped','reason':'已入库，未重复匹配或刮削'}
     if title_identity.sample(resource['path']):return mark(resource,'skipped','样片或预告文件不作为正片自动入库')
     if resource['identity'].get('media_id') and not options.get('identity'):return {'state':'matched','identity':media.normalize_identity(resource['identity']),'reason':'沿用已确认资料'}
+    if Path(resource['path']).suffix.lower() in media.AUDIO:
+        from . import music
+        identity=music.identify_local(resource);meta=media.metadata(identity,Path(resource['path']).stem)
+        proposed=naming.standard_name(meta,identity,Path(resource['path']).name)
+        with db.tx() as c:
+            changed=c.execute("UPDATE resources SET identity=%s,asset_key=%s,labels=labels||%s WHERE id=%s AND identity=%s AND path=%s AND size=%s AND emby_item_id='' RETURNING id",(Jsonb(identity),media.asset_key(identity),Jsonb({'title':meta['_title'],'recognition':{'state':'matched','reason':'音乐文件采用独立本地资料身份；不冒充MusicBrainz专辑','proposed_name':proposed}}),resource['id'],Jsonb(resource['identity']),resource['path'],resource['size'])).fetchone()
+        return {'state':'matched','identity':identity,'proposed_name':proposed,'reason':'音乐文件与专属目录已确认'} if changed else {'state':'skipped','reason':'资源已变化'}
     parsed=naming.parse(resource['path'])
     if parsed.get('manual_reason') and options.get('identity') and options['identity'].get('season'):
         parsed=naming.parse('/'+Path(resource['path']).name)
@@ -237,7 +244,7 @@ def one(manual_only=False):
             title_identity.notice(resource,result['reason'])
         result.update(id=str(rid),path=resource['path'] if resource else '')
         if resource:
-            with db.tx() as c:c.execute("UPDATE resources SET labels=labels||jsonb_build_object('automation_snapshot',jsonb_build_array(path,size,provider_hash,identity,6)) WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s",(rid,resource['path'],resource['size'],resource['provider_hash']))
+            with db.tx() as c:c.execute("UPDATE resources SET labels=labels||jsonb_build_object('automation_snapshot',jsonb_build_array(path,size,provider_hash,identity,7)) WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s",(rid,resource['path'],resource['size'],resource['provider_hash']))
         with db.tx() as c:
             next_cursor=batch['cursor']+1
             c.execute("UPDATE resource_automation SET cursor=%s,results=results||%s,state=%s,lease_until=NULL,attempts=0,last_error='',updated_at=now() WHERE id=%s AND cursor=%s",(next_cursor,Jsonb([result]),'completed' if next_cursor==len(batch['ids']) else 'running',batch['id'],batch['cursor']))

@@ -25,12 +25,13 @@ def release_year(value,parsed,source):
 def exact(values,parsed,source):
     from . import title_identity
     matches=[]
+    years=parsed.get('year_candidates') or [parsed.get('year')]
     exact_count=sum(title_identity.matches_names(parsed['title'],[v.get(k,'') for k in ('title','name','original_title','original_name')],parsed.get('year')) for v in values)
     for value in values:
         date=str(value.get('first_air_date') or value.get('release_date') or '')
         season_year_check=bool(parsed.get('year') and not date.startswith(str(parsed['year'])) and parsed['media_type']=='tv' and parsed.get('season'))
         movie_year_check=bool(parsed.get('year') and not date.startswith(str(parsed['year'])) and parsed['media_type']=='movie' and source=='tmdb' and date[:4].isdigit() and abs(int(date[:4])-int(parsed['year']))<=1)
-        if parsed.get('year') and not date.startswith(str(parsed['year'])) and not season_year_check and not movie_year_check:continue
+        if parsed.get('year') and not any(date.startswith(str(y)) for y in years) and not season_year_check and not movie_year_check:continue
         names=[value.get(k,'') for k in ('title','name','original_title','original_name')]
         hit=title_identity.matches_names(parsed['title'],names,parsed.get('year'))
         metadata=None
@@ -42,7 +43,7 @@ def exact(values,parsed,source):
                 raise
             hit=title_identity.compatible(parsed['title'],metadata,{'source':source,'media_id':int(value['id']),'media_type':parsed['media_type']})
         date=str(value.get('first_air_date') or value.get('release_date') or '')
-        valid_year=not parsed.get('year') or date.startswith(str(parsed['year']))
+        valid_year=not parsed.get('year') or any(date.startswith(str(y)) for y in years)
         if hit and movie_year_check and exact_count<=3:valid_year=release_year(value,parsed,source)
         if season_year_check and metadata:
             season=metadata.get('_season') or next((x for x in metadata.get('_seasons',[]) if int(x.get('season_number',0))==int(parsed['season'])),{})
@@ -70,7 +71,8 @@ def match(parsed,source=''):
         if not available[source]['configured'] or not supports(parsed['media_type'],source):continue
         try:
             found=[];observations=[]
-            for query in title_identity.queries(parsed['title']):
+            queries=list(dict.fromkeys([*title_identity.queries(parsed['title']),*title_identity.queries(parsed.get('file_title') or parsed['title'])]))[:6]
+            for query in queries:
                 items=catalog.search(query,parsed['media_type'],source)['items']
                 observations.append((query,items))
                 found=exact(items,parsed,source)

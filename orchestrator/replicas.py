@@ -206,7 +206,11 @@ def step(task):
         if ctx.get('method') in ('cloud115','share115') and sha and sha.lower()!=source['provider_hash'].lower():raise UpstreamError('云端副本强散列不一致',permanent=True)
         from .mirror_runtime import playback_client,prime_link
         play_client=playback_client(ctx);verify_ua=play_client.get('ua') or 'JianweiReplica/1'
-        link=target.link(remote,verify_ua);endpoint(link)
+        if proof and ctx.get('remote_pickcode'):
+            from .cloud_links import download
+            link=download(target_account,ctx['remote_fid'],ctx['remote_pickcode'],Path(remote).name,source['size'],verify_ua)
+        else:link=target.link(remote,verify_ua)
+        endpoint(link)
         from .adapters import VerifiedMediaURL
         already_proven=isinstance(link,VerifiedMediaURL) and link.verified_ua==verify_ua and link.verified_total_size==source['size']
         if not already_proven:
@@ -221,6 +225,9 @@ def step(task):
             saved=c.execute('INSERT INTO resources(id,asset_key,connector_id,path,size,identity,labels,emby_item_id,emby_source_id,verified_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now()) ON CONFLICT(COALESCE(connector_id,\'00000000-0000-0000-0000-000000000000\'::uuid),path) DO UPDATE SET available=true,verified_at=now() RETURNING id',
                             (resource_id,source['asset_key'],target_account['id'],remote,source['size'],Jsonb(source['identity']),Jsonb(labels),source['emby_item_id'],source['emby_source_id'])).fetchone()
             c.execute('UPDATE resources SET provider_hash=%s,provider_file_id=%s WHERE id=%s',(source['provider_hash'],ctx.get('remote_fid') or fid or '',saved['id']))
+            if proof and ctx.get('remote_pickcode'):
+                from .cloud_links import remember
+                remember({'path':remote,'size':source['size'],'provider_hash':source['provider_hash'],'provider_file_id':ctx['remote_fid']},target_account,ctx['remote_fid'],ctx['remote_pickcode'])
             ctx['resource_id']=str(saved['id']);ctx['verified']=True
             days=int(ctx.get('retention_days',0))
             # Replaying verification after a crash must not extend an already
@@ -279,8 +286,17 @@ def one():
     except Exception as e:
         if isinstance(e,httpx.ReadTimeout):e=Deferred('来源读取暂慢，已保存断点；稍后继续并优先让出播放',retry_after=60)
         attempt=task['attempts']+(0 if isinstance(e,Deferred) else 1)
-        delay=max(1,e.retry_after) if isinstance(e,Deferred) else max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))
+        # A confirmed receive is never submitted twice. Its subsequent GET /
+        # Range verification can recover promptly from a transient read fault;
+        # authentication and provider rate limits retain their normal backoff.
+        quick=(task['state']=='verifying' and task['context'].get('cloud_received') and attempt<=3
+               and not getattr(e,'permanent',False) and getattr(e,'status',0) in (0,404,408,500,502,503,504)
+               and isinstance(e,(UpstreamError,httpx.TransportError)) and not isinstance(e,Deferred))
+        delay=max(1,e.retry_after) if isinstance(e,Deferred) else min(8,2**attempt) if quick else max(60,getattr(e,'retry_after',0),min(21600,30*2**min(attempt,9)))
         failed=getattr(e,'permanent',False) or attempt>=8
+        history=list(task['context'].get('retry_history',[]))[-9:]
+        history.append({'at':int(time.time()),'state':task['state'],'reason':redacted_error(e),'status':getattr(e,'status',0),'type':type(e).__name__,'delay':delay})
+        with db.tx() as c:c.execute("UPDATE replica_tasks SET context=jsonb_set(context,'{retry_history}',%s::jsonb) WHERE id=%s",(Jsonb(history),task['id']))
         if failed:db.audit('replica_error',redacted_error(e),task['id'])
         with db.tx() as c:c.execute("UPDATE replica_tasks SET state=CASE WHEN %s THEN 'failed' ELSE state END,attempts=%s,error=%s,next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(getattr(e,'permanent',False) or attempt>=8,attempt,redacted_error(e),delay,task['id']))
     finally:

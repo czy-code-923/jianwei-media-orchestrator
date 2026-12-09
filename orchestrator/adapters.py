@@ -152,11 +152,11 @@ def _account_slot(row, scope='api',waiter=None):
             if flags['open']:
                 raise Deferred('账号正在熔断，等待恢复或重新测试', retry_after=120)
             if scope!='link' and c.execute('SELECT 1 FROM playback_demands WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
-                raise Deferred('前台播放正在申请槽位，后台请求稍后继续',retry_after=10)
+                raise Deferred('前台播放正在申请槽位，后台请求稍后继续',retry_after=2 if urgent.get() else 10)
             if scope!='link' and c.execute('SELECT 1 FROM account_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
-                raise Deferred('播放直链正在排队，后台扫描与传输稍后继续',retry_after=10)
+                raise Deferred('播放直链正在排队，后台扫描与传输稍后继续',retry_after=2 if urgent.get() else 10)
             if scope!='link' and c.execute("SELECT 1 FROM account_leases WHERE connector_id=%s AND scope='link' AND expires_at>now() LIMIT 1",(row['id'],)).fetchone():
-                raise Deferred('播放直链正在签发，后台扫描与传输稍后继续',retry_after=10)
+                raise Deferred('播放直链正在签发，后台扫描与传输稍后继续',retry_after=2 if urgent.get() else 10)
             if scope!='link' and not urgent.get() and c.execute("SELECT 1 FROM account_leases WHERE connector_id=%s AND scope='mirror-priority' AND expires_at>now() LIMIT 1",(row['id'],)).fetchone():
                 raise Deferred('播放分流正在准备本账号副本，整理与传输稍后继续',retry_after=3)
             if scope!='link' and not urgent.get() and not probing.get() and not page_active.get() and c.execute("SELECT 1 FROM account_leases WHERE connector_id=%s AND scope='scan-priority' AND expires_at>now() LIMIT 1",(row['id'],)).fetchone():

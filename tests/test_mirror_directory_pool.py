@@ -72,3 +72,28 @@ def test_get_short_timeout_can_retry_but_post_uncertainty_is_not_deferred(monkey
         with pytest.raises(UpstreamError) as e:obj.request('POST','/files/add')
         assert not isinstance(e.value,Deferred)
     finally:mirror_runtime.urgent.reset(token)
+
+
+@pytest.mark.parametrize('gate',['demand','waiter','link'])
+@pytest.mark.parametrize('foreground,delay',[(False,10),(True,2)])
+def test_pressure_copy_keeps_real_play_priority_but_uses_short_recovery(gate,foreground,delay):
+    from orchestrator import adapters
+    a=account('A')
+    with db.tx() as c:
+        if gate=='demand':c.execute("INSERT INTO playback_demands VALUES(%s,%s,now()+interval '1 minute')",(uuid.uuid4(),a['id']))
+        elif gate=='waiter':c.execute("INSERT INTO account_waiters VALUES(%s,%s,now()+interval '1 minute')",(uuid.uuid4(),a['id']))
+        else:c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'link',now()+interval '1 minute')",(uuid.uuid4(),a['id']))
+    token=mirror_runtime.urgent.set(foreground)
+    try:
+        with pytest.raises(Deferred) as error:
+            with adapters.account_slot(a):pytest.fail('actual playing request must retain priority')
+        assert error.value.retry_after==delay
+    finally:mirror_runtime.urgent.reset(token)
+
+
+def test_share_receive_explicitly_executes_and_preserves_before_send(monkeypatch):
+    api=object.__new__(feeds.Share115);calls=[];before=lambda:None
+    monkeypatch.setattr(api,'request',lambda *args,**kwargs:calls.append((args,kwargs)) or {'state':True})
+    assert api.receive({'share_code':'fixture','receive_code':'test'},'123','456',before_send=before)['state']
+    assert calls[0][1]['data']['is_check']==0 and calls[0][1]['before_send'] is before
+    assert calls[0][1]['data']['cid']=='456' and calls[0][1]['data']['file_id']=='123'

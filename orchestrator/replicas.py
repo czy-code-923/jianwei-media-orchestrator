@@ -214,7 +214,7 @@ def step(task):
         play_client=playback_client(ctx);verify_ua=play_client.get('ua') or 'JianweiReplica/1'
         if proof and ctx.get('remote_pickcode'):
             from .cloud_links import download
-            link=download(target_account,ctx['remote_fid'],ctx['remote_pickcode'],Path(remote).name,source['size'],verify_ua)
+            link=download(target_account,ctx['remote_fid'],ctx['remote_pickcode'],Path(remote).name,source['size'],verify_ua,priority=bool(play_client))
         else:link=target.link(remote,verify_ua)
         endpoint(link)
         from .adapters import VerifiedMediaURL

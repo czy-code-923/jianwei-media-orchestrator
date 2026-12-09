@@ -70,13 +70,14 @@ def test_confirmed_copy_read_retry_is_short_and_history_survives_success(monkeyp
     assert t['context']['retry_history'][-1]['status']==503
 
 
-def test_native_download_requires_exact_identity_and_anonymous_bytes(monkeypatch):
+@pytest.mark.parametrize('priority,scope',[(False,'api'),(True,'link')])
+def test_native_download_requires_exact_identity_and_anonymous_bytes(monkeypatch,priority,scope):
     from orchestrator import cloud_links,network_pool,feeds
     from contextlib import contextmanager
     from p115cipher import rsa_encrypt
-    a=account();seen=[]
+    a=account();seen=[];slots=[]
     monkeypatch.setattr(feeds,'Share115',lambda row:type('Auth',(),{'cookie':'test-only'})())
-    monkeypatch.setattr(cloud_links,'account_slot',lambda *x:__import__('contextlib').nullcontext())
+    monkeypatch.setattr(cloud_links,'account_slot',lambda row,kind:slots.append(kind) or __import__('contextlib').nullcontext())
     monkeypatch.setattr('p115cipher.rsa_decrypt',lambda *x:json.dumps({'123':{'file_name':'Movie.mkv','file_size':'100','url':{'url':'https://cdn.example.test/file'}}}).encode())
     class Client:
         def post(self,*a,**kw):return httpx.Response(200,json={'state':True,'data':'encrypted'})
@@ -85,7 +86,8 @@ def test_native_download_requires_exact_identity_and_anonymous_bytes(monkeypatch
     monkeypatch.setattr(network_pool,'provider_client',client)
     monkeypatch.setattr(cloud_links,'anonymous_media_link',lambda url,ua:seen.append((url,ua)) or VerifiedMediaURL(url,100,ua))
     monkeypatch.setattr('orchestrator.security.endpoint',lambda *x,**kw:x[0])
-    assert cloud_links.download(a,'123','abcdefghijklmnopq','Movie.mkv',100,'player')
+    assert cloud_links.download(a,'123','abcdefghijklmnopq','Movie.mkv',100,'player',priority=priority)
+    assert slots==[scope]
     assert seen==[('https://cdn.example.test/file','player')]
     with pytest.raises(UpstreamError):cloud_links.download(a,'123','abcdefghijklmnopq','Different.mkv',100,'player')
 

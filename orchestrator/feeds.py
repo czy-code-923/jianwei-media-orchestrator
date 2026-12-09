@@ -176,7 +176,7 @@ class Share115:
 
     def receive(self,link,file_id,cid,before_send=None):
         if not str(file_id).isdigit() or not str(cid).isdigit():raise ValueError('目录或文件编号无效')
-        return self.request('POST','/share/receive',before_send=before_send,data={**link,'file_id':str(file_id),'cid':str(cid)})
+        return self.request('POST','/share/receive',before_send=before_send,data={**link,'file_id':str(file_id),'cid':str(cid),'is_check':0})
 
 def record_entry(feed,entry,secret,identity=None):
     fingerprint=digest(str(secret.get('fid') or secret.get('guid') or entry.get('url'))+'\0'+str(entry.get('size',0)))

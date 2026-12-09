@@ -219,7 +219,7 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
             try:
                 if mode=='proxy':return OpenList(connector).proxy_link(r['path'],ua,priority=enforce)
                 from . import cloud_links
-                target=cloud_links.resolve(r,connector,ua) if connector['config'].get('native_id_links') else None
+                target=cloud_links.resolve(r,connector,ua,priority=enforce) if connector['config'].get('native_id_links') else None
                 if target is None:target=OpenList(connector).link(r['path'],ua,priority=enforce)
                 from .adapters import VerifiedMediaURL
                 return {'url':str(target) if isinstance(target,VerifiedMediaURL) else verified_direct_url(target,ua)}

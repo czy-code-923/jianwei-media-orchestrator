@@ -21,7 +21,7 @@ def remember(resource,account,fid,pc):
     db.save_setting(key,seal({'signature':signature,'fid':fid,'pc':pc,'at':time.time()}))
 
 
-def download(account,file_id,pickcode,name,size,ua):
+def download(account,file_id,pickcode,name,size,ua,priority=False):
     from p115cipher import rsa_encrypt,rsa_decrypt
     from .feeds import Share115
     from .network_pool import provider_client
@@ -32,7 +32,7 @@ def download(account,file_id,pickcode,name,size,ua):
         raise UpstreamError('115文件编号或取源凭证无效',permanent=True)
     key=os.urandom(16);payload=rsa_encrypt(json.dumps({'pickcode':pickcode}).encode(),key).decode()
     endpoint('https://proapi.115.com/app/chrome/downurl')
-    with account_slot(account,'link'),provider_client() as client:
+    with account_slot(account,'link' if priority else 'api'),provider_client() as client:
         bounded=timeout()
         kwargs={'timeout':bounded} if bounded is not None else {'timeout':httpx.Timeout(6,connect=3,write=6,pool=2)} if urgent.get() else {}
         r=client.post('https://proapi.115.com/app/chrome/downurl',params={'t':int(time.time())},data={'data':payload},headers={'Cookie':Share115(account).cookie,'User-Agent':ua},**kwargs)
@@ -53,7 +53,7 @@ def download(account,file_id,pickcode,name,size,ua):
     return link
 
 
-def resolve(resource,account,ua):
+def resolve(resource,account,ua,priority=True):
     from .cloud_mirrors import file_info
     from .feeds import Share115
     from .security import digest,seal,unseal
@@ -68,4 +68,4 @@ def resolve(resource,account,ua):
         pc=value.get('pc') or value.get('pick_code') or value.get('pickcode')
         if not pc:return None
         db.save_setting(key,seal({'signature':signature,'fid':fid,'pc':pc,'at':time.time()}))
-    return download(account,fid,pc,posixpath.basename(resource['path']),resource['size'],ua)
+    return download(account,fid,pc,posixpath.basename(resource['path']),resource['size'],ua,priority=priority)

@@ -14,7 +14,9 @@ def take(c,account,task_id):
     value=unseal(row['value']) if row else {};items=value.get('items',[])
     valid=[x for x in items if x.get('mount')==account['config']['root'] and str(x.get('cid','')).isdigit() and time.time()-x.get('at',0)<86400]
     if not valid:return {}
-    item=valid[0];uuid.UUID(item['name'])
+    # Prefer the newest empty proof: a just-refilled folder can avoid a
+    # redundant pre-receive read. Older pool entries still get revalidated.
+    item=max(valid,key=lambda x:x['at']);uuid.UUID(item['name'])
     c.execute('UPDATE settings SET value=%s,updated_at=now() WHERE key=%s',(Jsonb(seal({'items':[x for x in items if x['name']!=item['name']]})),key(account)))
     return {'target_cid':item['cid'],'directory_name':item['name'],'directory_pool_reserved':str(task_id),'fresh_directory_cid':item['cid'],'fresh_directory_at':item['at']}
 
@@ -36,7 +38,11 @@ def one():
     with db.tx() as c:
         if c.execute("SELECT 1 FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND context->>'purpose'='playback_pressure' LIMIT 1").fetchone():return False
         if c.execute("SELECT 1 FROM mirror_demands WHERE expires_at>now() LIMIT 1").fetchone():return False
-    for account in db.connectors('openlist'):
+    accounts=db.connectors('openlist')
+    # Refill the most depleted pool first; a busy source account must not
+    # starve a receiving account's empty-directory preparation.
+    accounts.sort(key=lambda a:len(unseal(db.setting(key(a),'')).get('items',[]))/min(8,max(2,int(a['config'].get('play_max_concurrent',2)))))
+    for account in accounts:
         a=account['config']
         if a.get('driver')!='115 Cloud' or a.get('receive_mirror') is False or a.get('playback_enabled') is False or not a.get('redirect_compatible'):continue
         if account.get('circuit_until') and account['circuit_until'].timestamp()>time.time():continue
@@ -66,7 +72,7 @@ def one():
                 c.execute('INSERT INTO settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()',
                           (key(account),Jsonb(seal({'items':live+[{'name':name,'cid':made,'mount':a['root'],'at':time.time()}]}))))
             return True
-        except Deferred:return False
+        except Deferred:continue
         except UpstreamError as e:
             db.audit('mirror_directory_wait',e.safe_message,account['id']);return False
     return False

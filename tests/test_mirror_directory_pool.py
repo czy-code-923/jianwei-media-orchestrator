@@ -18,6 +18,14 @@ def test_pool_handoff_is_one_owner_and_keeps_original_empty_proof_age():
     with pytest.raises(ValueError):pool.folder({'id':uuid.uuid4(),'context':{'directory_name':'../../outside'}},a)
 
 
+def test_newest_empty_proof_is_consumed_without_refreshing_its_timestamp():
+    a=account('A');old,new=str(uuid.uuid4()),str(uuid.uuid4());now=time.time()
+    db.save_setting(pool.key(a),seal({'items':[{'name':old,'cid':'123','mount':'/A','at':now-120},{'name':new,'cid':'124','mount':'/A','at':now-2}]}))
+    with db.tx() as c:chosen=pool.take(c,a,uuid.uuid4())
+    assert chosen['directory_name']==new and chosen['fresh_directory_at']==now-2
+    assert unseal(db.setting(pool.key(a)))['items'][0]['name']==old
+
+
 def test_only_empty_directories_are_prepared_and_account_target_is_bounded(monkeypatch):
     a=account('A');db.save_setting('gateway_policy',{'dynamic_enabled':True})
     db.save_setting('mirror-root:'+str(a['id'])+':0',{'cid':'9','mount':'/A'});calls=[]

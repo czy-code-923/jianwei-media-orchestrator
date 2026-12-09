@@ -62,7 +62,7 @@ def test_concurrent_lanes_keep_manual_gates_and_hot_reload_without_interrupt(mon
     cfg=dict(queue_capacity.PRESETS['balanced']);release=threading.Event();calls=[];lock=threading.Lock()
     monkeypatch.setattr(automation,'settings',lambda:cfg)
     monkeypatch.setattr(automation,'in_window',lambda cfg:False)
-    monkeypatch.setattr(queue_capacity,'limits',lambda cfg:{k:v for k,v in cfg.items() if k.endswith('_concurrency')})
+    monkeypatch.setattr(queue_capacity,'decision',lambda cfg:{'effective':{k:v for k,v in cfg.items() if k.endswith('_concurrency')}})
     def action(kind,manual_only):
         with lock:calls.append((kind,manual_only))
         release.wait(3)
@@ -96,7 +96,7 @@ def test_dispatch_survives_unavailable_database_and_failed_error_logging(monkeyp
     def tick(self,owner):
         calls.append(owner)
         if len(calls)==1:raise RuntimeError('simulated database outage')
-        self.effective={'workflow_concurrency':1};recovered.set();return {}
+        self.effective={'workflow_concurrency':1};self.capacity={'effective':self.effective};recovered.set();return {}
     monkeypatch.setattr(queue_service.Lanes,'tick',tick)
     monkeypatch.setattr(observability,'error',lambda *a:(_ for _ in ()).throw(RuntimeError('audit database also offline')))
     stop,thread=queue_service.start('recover')

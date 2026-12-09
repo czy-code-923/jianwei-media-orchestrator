@@ -11,7 +11,9 @@ from .mirror_runtime import timed
 
 
 def checkpoint(task,ctx,**patch):
-    ctx.update(patch);replicas.update(task,'cloud_copying',ctx,0)
+    from .mirror_runtime import record_lock
+    with record_lock:
+        ctx.update(patch);replicas.update(task,'cloud_copying',ctx,0)
 
 
 def file_info(source,account,verify_path=True):

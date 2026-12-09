@@ -19,7 +19,7 @@ class Lanes:
 
     def tick(self,owner):
         from . import workflow,recognition,feeds
-        cfg=automation.settings();limits=queue_capacity.limits(cfg)
+        cfg=automation.settings();self.capacity=queue_capacity.decision(cfg);limits=self.capacity['effective']
         self.effective=limits
         manual=db.system()['paused'] or not automation.in_window(cfg)
         actions={'workflow_concurrency':lambda:workflow.work_once(owner,manual_only=manual),
@@ -47,7 +47,7 @@ def start(owner):
                 try:
                     active=lanes.tick(owner)
                     if time.monotonic()-last>=10:
-                        db.save_setting('queue_activity',{'at':int(time.time()),'running':active,'effective':lanes.effective});last=time.monotonic()
+                        db.save_setting('queue_activity',{'at':int(time.time()),'running':active,**lanes.capacity});last=time.monotonic()
                 except Exception as error:
                     report('queue-lanes',error)
                 stop.wait(1)

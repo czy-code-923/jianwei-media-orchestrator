@@ -1,5 +1,6 @@
 """Bounded native-copy tracing and directory preparation, separate from playback."""
-import time,uuid
+import time,uuid,threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from psycopg.types.json import Jsonb
@@ -8,6 +9,8 @@ from .adapters import UpstreamError,Deferred
 
 active=ContextVar('native_mirror_operation',default=False)
 urgent=ContextVar('playback_pressure_copy',default=False)
+record_lock=threading.RLock()
+prepare_pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='mirror-prepare')
 
 @contextmanager
 def phase(task,name):
@@ -21,11 +24,21 @@ def phase(task,name):
             item['last_wait']={'reason':e.safe_message,'seconds':e.retry_after,'at':time.time()}
         raise
     finally:
-        item['seconds']=round(item['seconds']+time.monotonic()-started,3);item['calls']+=1;item['last_at']=time.time()
-        with db.tx() as c:c.execute("UPDATE replica_tasks SET context=jsonb_set(context,'{timings}',%s::jsonb) WHERE id=%s",(Jsonb(timings),task['id']))
+        with record_lock:
+            item['seconds']=round(item['seconds']+time.monotonic()-started,3);item['calls']+=1;item['last_at']=time.time()
+            with db.tx() as c:c.execute("UPDATE replica_tasks SET context=jsonb_set(context,'{timings}',%s::jsonb) WHERE id=%s",(Jsonb(timings),task['id']))
 
 def timed(task,name,fn,*args,**kwargs):
     with phase(task,name):return fn(*args,**kwargs)
+
+def copy_proof(task,source,target,remote):
+    proof=task['context'].get('native_copy_proof',{})
+    signature=[str(task['id']),str(target['id']),remote,source['size'],source['provider_hash'],task['context'].get('target_cid')]
+    return proof if proof.get('signature')==signature and 0<=time.time()-proof.get('at',0)<30 and str(proof.get('fid','')).isdigit() else None
+
+def save_copy_proof(task,source,target,remote,fid):
+    return {'signature':[str(task['id']),str(target['id']),remote,source['size'],source['provider_hash'],task['context'].get('target_cid')],
+            'fid':str(fid),'at':time.time()}
 
 def prepare(task,source,target,api):
     from . import cloud_mirrors

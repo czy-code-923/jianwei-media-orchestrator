@@ -2,6 +2,7 @@
 import io
 import json
 import posixpath
+import re
 import time
 import threading
 import uuid
@@ -386,6 +387,8 @@ class OpenList(Adapter):
 
 class VerifiedMediaURL(str):
     """Only constructed after the same-UA anonymous bounded media probe."""
+    def __new__(cls,value,total_size=None,ua=''):
+        result=super().__new__(cls,value);result.verified_total_size=total_size;result.verified_ua=ua;return result
 
 def anonymous_media_link(url,ua):
     from .network_pool import range_client
@@ -409,7 +412,8 @@ def anonymous_media_link(url,ua):
                 # reuse TCP/TLS. Never drain a server that ignores Range.
                 if r.status_code==206 and r.headers.get('content-length')=='1' and next(stream,b''):
                     raise UpstreamError('免Cookie单字节范围响应长度不符')
-                return VerifiedMediaURL(url)
+                total=re.fullmatch(r'bytes 0-0/(\d+)',r.headers.get('content-range','')) if r.status_code==206 else None
+                return VerifiedMediaURL(url,int(total[1]) if total else None,ua)
     raise UpstreamError('免Cookie直链跳转次数超过限制')
 
 class MTeam(Adapter):

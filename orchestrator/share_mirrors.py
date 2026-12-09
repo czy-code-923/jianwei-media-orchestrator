@@ -62,13 +62,32 @@ def revoke(receipt,account):
     Share115(account).request('POST','/share/updateshare',data={'share_code':unseal(receipt['secret'])['share_code'],'action':'cancel'})
     with db.tx() as c:c.execute("UPDATE cloud_share_receipts SET state='revoked',secret='',lease_until=NULL,error='' WHERE id=%s",(receipt['id'],))
 
+def prepare_copy(task,source,origin,target,api,remote):
+    """Different accounts can prepare independently under their own API gates.
+
+    Both results are observed even on failure. Durable mkdir/share intents and
+    receipts survive either side completing first; an uncertain POST is never
+    replayed blindly. One fixed executor avoids leaking per-copy HTTP pools.
+    """
+    from contextvars import copy_context
+    from .mirror_runtime import prepare,prepare_pool
+    directory=prepare_pool.submit(copy_context().run,timed,task,'directory',prepare,task,source,target,api)
+    sharing=prepare_pool.submit(copy_context().run,create,task,source,origin)
+    errors=[]
+    try:
+        cid=directory.result()
+        cloud_mirrors.checkpoint(task,task['context'],target_cid=cid,remote=remote)
+    except Exception as error:errors.append(error)
+    try:sharing.result()
+    except Exception as error:errors.append(error)
+    if errors:raise errors[0]
+
 def step(task,source,origin,target):
     ctx=task['context'];api=Share115(target)
     folder=target['config']['root'].rstrip('/')+'/见微副本/'+str(task['id'])
     name=__import__('posixpath').basename(source['path']);remote=folder+'/'+name
     if not ctx.get('target_cid'):
-        from .mirror_runtime import prepare
-        cid=timed(task,'directory',prepare,task,source,target,api);cloud_mirrors.checkpoint(task,ctx,target_cid=cid,remote=remote);return
+        prepare_copy(task,source,origin,target,api,remote)
     if ctx.get('fresh_directory_cid')==ctx['target_cid'] and 0<=time.time()-ctx.get('fresh_directory_at',0)<30 and not ctx.get('share_receive_intent'):
         ctx['share_empty_checked']=True
     # The exact destination is checked first on every uncertain receive replay.
@@ -83,8 +102,10 @@ def step(task,source,origin,target):
         exact=[x for x in entries if x.get('fid') and x.get('n')==name and int(x.get('s',-1))==source['size'] and str(x.get('sha','')).lower()==source['provider_hash'].lower()]
         if len(exact)==1:
             from .adapters import OpenList
+            from .mirror_runtime import save_copy_proof
             OpenList(target).call('list',{'path':folder,'page':1,'per_page':20,'refresh':True})
-            ctx.update(remote=remote,remote_fid=str(exact[0]['fid']),cloud_received=True)
+            ctx.update(remote=remote,remote_fid=str(exact[0]['fid']),cloud_received=True,
+                       native_copy_proof=save_copy_proof(task,source,target,remote,exact[0]['fid']))
             replicas.update(task,'verifying',ctx,1);return
         if entries:raise UpstreamError('副本目录有不一致文件，未覆盖',permanent=True)
         if ctx.get('share_receive_intent'):

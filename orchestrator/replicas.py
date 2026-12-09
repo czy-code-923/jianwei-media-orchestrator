@@ -197,17 +197,22 @@ def step(task):
         ctx['remote']=remote;ctx['size']=source['size']
         update(task,'verifying',ctx,30);return
     if task['state']=='verifying':
-        info=target.stat(remote)
+        from .mirror_runtime import copy_proof
+        proof=copy_proof(task,source,target_account,remote) if ctx.get('method')=='share115' else None
+        info={'size':source['size'],'is_dir':False} if proof else target.stat(remote)
         if int(info.get('size',-1))!=source['size'] or info.get('is_dir'):raise UpstreamError('副本远端大小尚未通过校验')
         from .reconcile import fingerprint
         fid,sha=fingerprint(info)
         if ctx.get('method') in ('cloud115','share115') and sha and sha.lower()!=source['provider_hash'].lower():raise UpstreamError('云端副本强散列不一致',permanent=True)
         link=target.link(remote,'JianweiReplica/1');endpoint(link)
-        with httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
-            with client.stream('GET',link,headers={'User-Agent':'JianweiReplica/1','Range':'bytes=0-0'}) as response:
-                if response.status_code not in (200,206):raise UpstreamError('副本直链可用性尚未确认',response.status_code)
-                if response.status_code==206 and not response.headers.get('content-range','').endswith('/'+str(source['size'])):raise UpstreamError('副本直链大小与源不一致')
-                next(response.iter_bytes(chunk_size=1),b'')
+        from .adapters import VerifiedMediaURL
+        already_proven=isinstance(link,VerifiedMediaURL) and link.verified_ua=='JianweiReplica/1' and link.verified_total_size==source['size']
+        if not already_proven:
+            with httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
+                with client.stream('GET',link,headers={'User-Agent':'JianweiReplica/1','Range':'bytes=0-0'}) as response:
+                    if response.status_code not in (200,206):raise UpstreamError('副本直链可用性尚未确认',response.status_code)
+                    if response.status_code==206 and not response.headers.get('content-range','').endswith('/'+str(source['size'])):raise UpstreamError('副本直链大小与源不一致')
+                    if not next(response.iter_bytes(chunk_size=1),b''):raise UpstreamError('副本直链返回空内容')
         resource_id=uuid.uuid4()
         with db.tx() as c:
             labels={k:v for k,v in source['labels'].items() if k not in ('owned_replica','replica_task','replica_of','replica_verified_at','retention_days')}|{'replica_of':str(source['id']),'strm_anchor':source['labels'].get('strm_anchor') or str(source['id'])}

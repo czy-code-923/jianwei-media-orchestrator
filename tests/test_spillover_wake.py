@@ -54,6 +54,7 @@ def test_busy_optional_budget_allows_a_current_viewer_but_keeps_provider_backoff
 def test_dispatcher_itself_does_not_filter_current_overflow_as_optional_work(monkeypatch):
     from orchestrator import mirror_service,mirror_directories,background_budget
     a=account();rid=mapped(a);calls=[]
+    db.save_setting('system',db.system()|{'paused':False})
     monkeypatch.setattr(background_budget,'busy',lambda:True)
     monkeypatch.setattr(dynamic_mirrors,'one',lambda:calls.append('plan'))
     monkeypatch.setattr(replicas,'one',lambda:calls.append('copy'))

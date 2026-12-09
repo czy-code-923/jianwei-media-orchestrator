@@ -92,6 +92,20 @@ def playback_client(ctx):
     return value
 
 
+# Legacy explicitly urgent tasks without a client receipt retain compatibility.
+# Real client tasks lose priority when that bounded receipt expires.
+PRIORITY_SQL="(coalesce((context->>'playback_priority_at')::bigint,0)>extract(epoch FROM now())-90 OR (context->>'playback_client' IS NULL AND (context->>'purpose'='playback_pressure' OR context->>'playback_priority'='true')))"
+
+
+def playback_urgent(ctx):
+    pressure=ctx.get('purpose')=='playback_pressure' or bool(ctx.get('playback_priority'))
+    if not pressure:return False
+    if ctx.get('playback_client'):
+        client=playback_client(ctx)
+        return bool(client) and client.get('urgent',True)
+    return True
+
+
 def prime_link(c,rid,account,version,link,client):
     """Publish already-byte-verified URL only to its exact requester scope."""
     from .security import digest,seal

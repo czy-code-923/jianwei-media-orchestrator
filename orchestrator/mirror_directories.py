@@ -35,9 +35,10 @@ def one():
     from .feeds import Share115
     cfg=replicas.policy()
     if not cfg.get('dynamic_enabled'):return False
+    from .mirror_runtime import PRIORITY_SQL
     with db.tx() as c:
-        if c.execute("SELECT 1 FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND context->>'purpose'='playback_pressure' LIMIT 1").fetchone():return False
-        if c.execute("SELECT 1 FROM mirror_demands WHERE expires_at>now() LIMIT 1").fetchone():return False
+        if c.execute("SELECT 1 FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND "+PRIORITY_SQL+" LIMIT 1").fetchone():return False
+        if c.execute("SELECT 1 FROM mirror_demands WHERE expires_at>now() AND next_run<=now() AND reason='playback_overflow' LIMIT 1").fetchone():return False
     accounts=db.connectors('openlist')
     # Refill the most depleted pool first; a busy source account must not
     # starve a receiving account's empty-directory preparation.

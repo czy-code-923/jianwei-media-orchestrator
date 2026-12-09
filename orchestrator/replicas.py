@@ -260,8 +260,9 @@ def step(task):
         db.audit('replica_complete','等价副本已校验并加入调度，独立暂存已清理，原媒体身份保留',task['id'])
 
 def one():
+    from .mirror_runtime import PRIORITY_SQL,playback_urgent
     with db.tx() as c:
-        task=c.execute("SELECT * FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY (context->>'purpose'='playback_pressure' OR context->>'playback_priority'='true') DESC NULLS LAST,next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
+        task=c.execute("SELECT * FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY "+PRIORITY_SQL+" DESC NULLS LAST,next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
         if not task:return False
         c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
     priority=[];stop=threading.Event()
@@ -273,7 +274,7 @@ def one():
     thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
     from .mirror_runtime import active,urgent,phase
     token=active.set(task['context'].get('method') in ('cloud115','share115'))
-    urgency=urgent.set(active.get() and (task['context'].get('purpose')=='playback_pressure' or bool(task['context'].get('playback_priority'))))
+    urgency=urgent.set(active.get() and playback_urgent(task['context']))
     try:
         if urgent.get():
             from .mirror_runtime import reserve_priority

@@ -41,9 +41,16 @@ def request(rows,viewer,urgent=False,client=None,plan_only=False,after_admission
         source=chosen[1]
         reason='playback_overflow' if urgent else 'start_warmup' if warming else 'account_pressure'
         c.execute("INSERT INTO mirror_demands(source_id,reason,expires_at) VALUES(%s,%s,now()+interval '10 minutes') ON CONFLICT(source_id) DO UPDATE SET expires_at=excluded.expires_at,reason=CASE WHEN excluded.reason='playback_overflow' THEN excluded.reason ELSE mirror_demands.reason END",(source['id'],reason))
+        if urgent:
+            # A new foreground request may find capacity that was unavailable
+            # five minutes ago. Wake its local plan, at most once per 2 seconds;
+            # never reset an existing provider task's 429/authentication backoff.
+            gate='mirror-demand-wake:'+str(source['id'])
+            won=c.execute("INSERT INTO operation_leases(key,owner,expires_at) VALUES(%s,%s,now()+interval '2 seconds') ON CONFLICT(key) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING key",(gate,viewer)).fetchone()
+            if won:c.execute('UPDATE mirror_demands SET next_run=least(next_run,now()) WHERE source_id=%s',(source['id'],))
         if client:
             from .security import seal
-            value={k:str(client.get(k,''))[:1024] for k in ('ua','ip','item_id')}|{'viewer':viewer,'at':int(time.time())}
+            value={k:str(client.get(k,''))[:1024] for k in ('ua','ip','item_id')}|{'viewer':viewer,'at':int(time.time()),'urgent':urgent}
             c.execute('UPDATE mirror_demands SET client_secret=%s WHERE source_id=%s',(seal(value),source['id']))
     return True
 
@@ -79,10 +86,12 @@ def one():
     cfg=replicas.policy()
     if not cfg.get('dynamic_enabled'):return False
     from .background_budget import busy
-    if busy():return False
     with db.tx() as c:
-        demand=c.execute("SELECT d.*,r.* FROM mirror_demands d JOIN resources r ON r.id=d.source_id WHERE d.expires_at>now() AND d.next_run<=now() AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND r.emby_item_id<>'' ORDER BY (d.reason='playback_overflow') DESC,d.created_at LIMIT 1").fetchone()
+        demand=c.execute("SELECT d.*,r.* FROM mirror_demands d JOIN resources r ON r.id=d.source_id WHERE d.expires_at>now() AND d.next_run<=now() AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND r.emby_item_id<>'' ORDER BY (d.reason='playback_overflow' AND d.expires_at>now()+interval '510 seconds') DESC,(d.reason='playback_overflow') DESC,d.created_at LIMIT 1").fetchone()
     if not demand:return False
+    from .mirror_runtime import playback_client
+    current=playback_client({'playback_client':demand.get('client_secret','')})
+    if busy() and not (demand['reason']=='playback_overflow' and current and current.get('urgent',True)):return False
     accounts=db.connectors('openlist');source=next((a for a in accounts if a['id']==demand['connector_id']),None)
     if not source:return False
     selected=targets(demand|{'config':source['config']},accounts,cfg)
@@ -91,7 +100,10 @@ def one():
         try:
             replicas.enqueue(demand['id'],selected[0]['id'],int(cfg['cold_retention_days']),dynamic=True,purpose='playback_pressure');queued=True
             if demand.get('client_secret'):
-                with db.tx() as c:c.execute("UPDATE replica_tasks SET context=context||%s WHERE source_id=%s AND target_id=%s AND state NOT IN ('completed','failed','expired')",(Jsonb({'playback_client':demand['client_secret']}),demand['id'],selected[0]['id']))
+                from .security import unseal
+                client=unseal(demand['client_secret'])
+                stamp=int(client.get('at',0));priority_at=stamp if demand['reason']=='playback_overflow' and client.get('urgent',True) and 0<=time.time()-stamp<90 else 0
+                with db.tx() as c:c.execute("UPDATE replica_tasks SET context=context||%s WHERE source_id=%s AND target_id=%s AND state NOT IN ('completed','failed','expired')",(Jsonb({'playback_client':demand['client_secret'],'playback_priority_at':priority_at}),demand['id'],selected[0]['id']))
         except HTTPException as error:
             db.audit('mirror_wait',str(error.detail),demand['id'])
     # No burst retry when all eligible accounts are full / unavailable.

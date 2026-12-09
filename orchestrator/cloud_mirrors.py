@@ -45,16 +45,21 @@ def file_info(source,account,verify_path=True,details=False,priority=False):
             if isinstance(listing.get('path'),list) and root not in [str(v.get('cid','')) for v in listing['path']]:continue
             if native_path(account,listing,value['n'],root)==source['path']:exact.append(value)
         values=exact;path_proven=len(values)==1
-    if len(values)!=1:raise UpstreamError('云端副本来源缺少唯一强散列证明，未创建分享或复制',permanent=True)
+    def mismatch(message):
+        if priority:
+            from .adapters import CloudObjectMissing
+            raise CloudObjectMissing()
+        raise UpstreamError(message,permanent=True)
+    if len(values)!=1:mismatch('云端副本来源缺少唯一强散列证明，未创建分享或复制')
     value=values[0]
-    if str(value.get('aid','1')) not in ('1',''):raise UpstreamError('副本来源已移出正常文件区，等待删除或路径核对',permanent=True)
+    if str(value.get('aid','1')) not in ('1',''):mismatch('副本来源已移出正常文件区，等待删除或路径核对')
     # A stable ID plus exact hash/size/name proves the source. A whole-account
     # mount has no narrower path boundary to traverse again. Restricted mounts
     # still verify the returned parent path before sharing any file.
     if verify_path and not path_proven and str(api.addition.get('root_folder_id') or '0')!='0':
         listing=api.request('GET','/files',params={'aid':1,'cid':value['cid'],'offset':0,'limit':1,'format':'json'})
         from .path_repair import native_path
-        if native_path(account,listing,value['n'],str(api.addition.get('root_folder_id') or '0'))!=source['path']:raise UpstreamError('来源文件已移动，等待原映射修复；未跨目录猜测',permanent=True)
+        if native_path(account,listing,value['n'],str(api.addition.get('root_folder_id') or '0'))!=source['path']:mismatch('来源文件已移动，等待原映射修复；未跨目录猜测')
     if source.get('id') and not source['provider_file_id'].isdigit():
         with db.tx() as c:
             c.execute('UPDATE resources SET provider_file_id=%s WHERE id=%s AND path=%s AND size=%s AND provider_hash=%s AND provider_file_id=%s',

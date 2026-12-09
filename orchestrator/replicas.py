@@ -246,22 +246,30 @@ def one():
         task=c.execute("SELECT * FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND next_run<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY (context->>'purpose'='playback_pressure' OR context->>'playback_priority'='true') DESC NULLS LAST,next_run FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
         if not task:return False
         c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
-    stop=threading.Event()
+    priority=[];stop=threading.Event()
     def heartbeat():
         while not stop.wait(25):
             with db.tx() as c:c.execute("UPDATE replica_tasks SET lease_until=now()+interval '2 minutes' WHERE id=%s",(task['id'],))
+            if priority:
+                with db.tx() as c:c.execute("UPDATE account_leases SET expires_at=now()+interval '2 minutes' WHERE id=ANY(%s) AND scope='mirror-priority'",(priority,))
     thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
     from .mirror_runtime import active,urgent,phase
     token=active.set(task['context'].get('method') in ('cloud115','share115'))
     urgency=urgent.set(active.get() and (task['context'].get('purpose')=='playback_pressure' or bool(task['context'].get('playback_priority'))))
     try:
+        if urgent.get():
+            from .mirror_runtime import reserve_priority
+            with db.tx() as c:origin=c.execute('SELECT connector_id FROM resources WHERE id=%s',(task['source_id'],)).fetchone()
+            priority=reserve_priority(task,[task['target_id'],origin['connector_id'] if origin else None])
         started=time.monotonic()
         for _ in range(8):
             if task['state']=='verifying':
                 with phase(task,'verify'):step(task)
             else:step(task)
             if not active.get() or time.monotonic()-started>12:break
-            with db.tx() as c:task=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(task['id'],)).fetchone()
+            with db.tx() as c:
+                task=c.execute('SELECT * FROM replica_tasks WHERE id=%s',(task['id'],)).fetchone()
+                if not urgent.get() and c.execute("SELECT 1 FROM mirror_demands WHERE reason='playback_overflow' AND expires_at>now() LIMIT 1").fetchone():break
             if task['state'] in ('completed','failed','expired') or task['next_run'].timestamp()>time.time()+.1:break
     except Exception as e:
         if isinstance(e,httpx.ReadTimeout):e=Deferred('来源读取暂慢，已保存断点；稍后继续并优先让出播放',retry_after=60)
@@ -272,6 +280,8 @@ def one():
         with db.tx() as c:c.execute("UPDATE replica_tasks SET state=CASE WHEN %s THEN 'failed' ELSE state END,attempts=%s,error=%s,next_run=now()+%s*interval '1 second',updated_at=now() WHERE id=%s",(getattr(e,'permanent',False) or attempt>=8,attempt,redacted_error(e),delay,task['id']))
     finally:
         urgent.reset(urgency);active.reset(token);stop.set();thread.join(timeout=1)
+        from .mirror_runtime import release_priority
+        release_priority(priority)
         with db.tx() as c:c.execute('UPDATE replica_tasks SET lease_until=NULL WHERE id=%s',(task['id'],))
     return True
 

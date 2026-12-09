@@ -134,9 +134,12 @@ def _account_slot(row, scope='api',waiter=None):
     cfg = row['config']
     from .play_deadline import remaining,SlowResolution
     link_deadline=time.monotonic()+min(12,remaining() or 12) if scope=='link' else None
-    for trial in range(256 if scope=='link' else 4):
+    urgent_deadline=time.monotonic()+6 if scope!='link' and urgent.get() else None
+    for trial in range(256 if scope=='link' or urgent_deadline else 4):
         if link_deadline is not None and time.monotonic()>=link_deadline:
             raise Deferred('账号并发已满，直链签发队列暂忙，请稍后重试',retry_after=2)
+        if urgent_deadline is not None and time.monotonic()>=urgent_deadline:
+            raise Deferred('播放分流等待已有账号请求完成，保留副本回执',retry_after=2)
         wait=0
         with db.tx() as c:
             live = c.execute('SELECT * FROM connectors WHERE id=%s FOR UPDATE', (row['id'],)).fetchone()
@@ -151,6 +154,8 @@ def _account_slot(row, scope='api',waiter=None):
                 raise Deferred('播放直链正在排队，后台扫描与传输稍后继续',retry_after=10)
             if scope!='link' and c.execute("SELECT 1 FROM account_leases WHERE connector_id=%s AND scope='link' AND expires_at>now() LIMIT 1",(row['id'],)).fetchone():
                 raise Deferred('播放直链正在签发，后台扫描与传输稍后继续',retry_after=10)
+            if scope!='link' and not urgent.get() and c.execute("SELECT 1 FROM account_leases WHERE connector_id=%s AND scope='mirror-priority' AND expires_at>now() LIMIT 1",(row['id'],)).fetchone():
+                raise Deferred('播放分流正在准备本账号副本，整理与传输稍后继续',retry_after=3)
             if scope!='link' and not manual.get() and not urgent.get() and not probing.get() and c.execute('SELECT 1 FROM account_task_waiters WHERE connector_id=%s AND expires_at>now() LIMIT 1',(row['id'],)).fetchone():
                 raise Deferred('手动订阅或路径核对优先，自动化任务稍后继续',retry_after=10)
             wait=max(0,float(flags['delay']))
@@ -165,7 +170,7 @@ def _account_slot(row, scope='api',waiter=None):
                 limit=int(cfg.get('transfer_concurrency',1)) if scope=='upload' else int(cfg.get('concurrency',1))
                 if active >= limit:
                     from .mirror_runtime import active as copying
-                    if scope!='link':raise Deferred('账号并发已满', retry_after=3 if copying.get() else 20)
+                    if scope!='link' and not urgent.get():raise Deferred('账号并发已满', retry_after=3 if copying.get() else 20)
                     # A short background request already in flight cannot be
                     # interrupted. Keep our foreground waiter and briefly wait
                     # for it; never exceed the API concurrency or play deadline.
@@ -179,6 +184,8 @@ def _account_slot(row, scope='api',waiter=None):
                     break
         left=remaining()
         if left is not None and wait+.1>=left:raise SlowResolution()
+        if urgent_deadline is not None and wait+.05>max(0,urgent_deadline-time.monotonic()):
+            raise Deferred('播放分流遵守账号间隔，保留副本回执后继续',retry_after=max(2,int(wait)+1))
         time.sleep(wait+0.05)
     else:
         # A playback-pressure native copy must not sleep thirty seconds after

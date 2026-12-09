@@ -12,6 +12,11 @@ def report(key,error):
     except Exception:
         print('queue_error',key,type(error).__name__,flush=True)
 
+def business_activity():
+    with db.tx() as c:
+        return {key:c.execute('SELECT count(*) AS n FROM '+table+' WHERE lease_until>now()').fetchone()['n']
+                for key,table in [('workflow_concurrency','jobs'),('recognition_concurrency','resource_automation'),('transfer_concurrency','feed_entries')]}
+
 class Lanes:
     def __init__(self):
         self.pool=ThreadPoolExecutor(max_workers=9,thread_name_prefix='intake')
@@ -47,7 +52,7 @@ def start(owner):
                 try:
                     active=lanes.tick(owner)
                     if time.monotonic()-last>=10:
-                        db.save_setting('queue_activity',{'at':int(time.time()),'running':active,**lanes.capacity});last=time.monotonic()
+                        db.save_setting('queue_activity',{'at':int(time.time()),'running':business_activity(),'threads':active,**lanes.capacity});last=time.monotonic()
                 except Exception as error:
                     report('queue-lanes',error)
                 stop.wait(1)

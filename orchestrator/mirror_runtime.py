@@ -12,6 +12,19 @@ urgent=ContextVar('playback_pressure_copy',default=False)
 record_lock=threading.RLock()
 prepare_pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='mirror-prepare')
 
+def reserve_priority(task,accounts):
+    ids=[]
+    with db.tx() as c:
+        for account in sorted(set(accounts),key=str):
+            if account is None:continue
+            lease=uuid.uuid5(task['id'],str(account));ids.append(lease)
+            c.execute("INSERT INTO account_leases(id,connector_id,scope,expires_at) VALUES(%s,%s,'mirror-priority',now()+interval '2 minutes') ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at WHERE account_leases.connector_id=excluded.connector_id AND account_leases.scope='mirror-priority'",(lease,account))
+    return ids
+
+def release_priority(ids):
+    if ids:
+        with db.tx() as c:c.execute("DELETE FROM account_leases WHERE id=ANY(%s) AND scope='mirror-priority'",(ids,))
+
 @contextmanager
 def phase(task,name):
     ctx=task.setdefault('context',{});timings=ctx.setdefault('timings',{})

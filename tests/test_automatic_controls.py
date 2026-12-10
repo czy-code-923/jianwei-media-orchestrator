@@ -135,7 +135,10 @@ def test_task_failure_alert_goes_to_private_admin_and_is_not_repeated(monkeypatc
     from orchestrator import notifications
     from orchestrator.security import seal
     db.save_setting('automation',{'alert_enabled':True,'admin_chat_id':'123456789'})
-    db.save_setting('notification_secret',seal({'token':'fixture-private-token'}));db.audit('task_error','fixture task failed')
+    db.save_setting('notification_secret',seal({'token':'fixture-private-token'}))
+    job=workflow.create_job('fixture',IDENT,{})
+    with db.tx() as c:c.execute("UPDATE jobs SET last_error='fixture task failed' WHERE id=%s",(job['id'],))
+    db.audit('task_error','fixture task failed',str(job['id']))
     sent=[];monkeypatch.setattr(notifications,'bot_call',lambda token,method,body:sent.append(body))
     assert automation.alert_one() and sent[0]['chat_id']=='123456789'
     assert not automation.alert_one() and len(sent)==1

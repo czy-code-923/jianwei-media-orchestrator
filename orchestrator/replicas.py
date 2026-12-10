@@ -22,6 +22,7 @@ DEFAULT={'warm_on_play':False,'cloud_copy_method':'auto','redirect_only':False,'
 
 def policy():
     value=DEFAULT|db.setting('gateway_policy',{})
+    value.setdefault('cloud_share_protocol','web')
     value.setdefault('baseline_enabled',False)
     value.setdefault('primary_delete_cascade',False)
     value.setdefault('primary_check_seconds',120)
@@ -56,6 +57,7 @@ def enqueue(source_id,target_id,retention_days=0,dynamic=False,purpose='manual')
         if cfg.get('cloud_copy_method')=='share' and method=='cloud115':raise HTTPException(409,'来源账号尚未完成分享创建/撤销验证，请在网盘账号验证或改用自动/散列模式')
         if dynamic and method=='server' and not cfg.get('allow_server_copy'):raise HTTPException(409,'来源暂不支持已验证的同类云端转存；服务器复制未启用')
         context={'retention_days':retention_days,'dynamic':dynamic,'method':method,'purpose':purpose,'share_generation':str(uuid.uuid4())}
+        if method=='share115':context['share_receive_protocol']=cfg.get('cloud_share_protocol','web')
         existing=c.execute('SELECT id FROM resources WHERE emby_item_id=%s AND emby_source_id=%s AND connector_id=%s AND available AND verified_at IS NOT NULL',(source['emby_item_id'],source['emby_source_id'],target_id)).fetchone()
         if existing:return {'skipped':True,'resource_id':str(existing['id'])}
         old=c.execute('SELECT * FROM replica_tasks WHERE source_id=%s AND target_id=%s',(source_id,target_id)).fetchone()
@@ -348,6 +350,7 @@ class Policy(BaseModel):
     baseline_enabled:bool|None=None
     warm_on_play:bool=False
     cloud_copy_method:Literal['auto','share','rapid']='auto'
+    cloud_share_protocol:Literal['web','app']='web'
     redirect_only:bool=False
     dynamic_enabled:bool=False
     pressure_ratio:float=Field(default=.8,ge=.25,le=1)

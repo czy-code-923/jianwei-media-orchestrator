@@ -93,7 +93,7 @@ class Share115:
 
     def request(self,method,path,**kwargs):
         before_send=kwargs.pop('before_send',None)
-        host='https://115cdn.com' if path.startswith('/webapi/share/snap') else 'https://webapi.115.com'
+        host='https://proapi.115.com' if path=='/android/2.0/share/receive' else 'https://115cdn.com' if path.startswith('/webapi/share/snap') else 'https://webapi.115.com'
         endpoint(host)
         from .network_pool import provider_client
         from .mirror_runtime import urgent
@@ -181,6 +181,12 @@ class Share115:
     def receive(self,link,file_id,cid,before_send=None):
         if not str(file_id).isdigit() or not str(cid).isdigit():raise ValueError('目录或文件编号无效')
         return self.request('POST','/share/receive',before_send=before_send,data={**link,'file_id':str(file_id),'cid':str(cid),'is_check':0})
+
+    def receive_app(self,link,file_id,cid,before_send=None):
+        if not str(file_id).isdigit() or not str(cid).isdigit():raise ValueError('目录或文件编号无效')
+        # Same authorized cookie and documented 115 app receive payload. The
+        # endpoint is fixed, never supplied by a user or by the share page.
+        return self.request('POST','/android/2.0/share/receive',before_send=before_send,data={**link,'file_id':str(file_id),'cid':str(cid),'is_check':0})
 
 def record_entry(feed,entry,secret,identity=None):
     fingerprint=digest(str(secret.get('fid') or secret.get('guid') or entry.get('url'))+'\0'+str(entry.get('size',0)))

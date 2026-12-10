@@ -107,9 +107,9 @@ class Dianying(Adapter):
                 if not old or old['state']=='not_charged':
                     used=c.execute("SELECT count(*) AS n,coalesce(sum(cost),0) AS points,count(*) FILTER(WHERE state='intent') AS pending FROM dian_unlocks WHERE connector_id=%s AND day=%s AND state IN ('intent','complete')",(self.row['id'],day)).fetchone()
                     if used['n']>=int(self.cfg.get('daily_unlocks',5)):
-                        raise Deferred('癫影每日份数预算已满：'+str(used['n'])+'/'+str(self.cfg.get('daily_unlocks',5))+'，含待确认 '+str(used['pending'])+' 份；已解锁合集可继续复用',retry_after=21600)
+                        raise Deferred('癫影每日份数预算已满：'+str(used['n'])+'/'+str(self.cfg.get('daily_unlocks',5))+'，含待确认 '+str(used['pending'])+' 份；已解锁合集可继续复用',retry_after=600)
                     if used['points']+cost>int(self.cfg.get('daily_points',20)):
-                        raise Deferred('癫影每日积分预算不足：已用及预留 '+str(used['points'])+'/'+str(self.cfg.get('daily_points',20))+'，本次需 '+str(cost)+'；与每日份数单独限制',retry_after=21600)
+                        raise Deferred('癫影每日积分预算不足：已用及预留 '+str(used['points'])+'/'+str(self.cfg.get('daily_points',20))+'，本次需 '+str(cost)+'；与每日份数单独限制',retry_after=600)
                     c.execute("INSERT INTO dian_unlocks(connector_id,candidate,day,cost,state) VALUES(%s,%s,%s,%s,'intent') ON CONFLICT(connector_id,candidate) DO UPDATE SET day=excluded.day,cost=excluded.cost,state='intent'",(self.row['id'],key,day,cost));allowed=True
         # Uncertain prior attempts may only read, never blindly pay again.
         value=self.browser('acquire',identity,candidate=key,allow_unlock=allowed,max_points=min(int(self.cfg.get('max_unlock_points',0)),int(candidate.get('dian_cost',0))) if allowed else 0)
@@ -119,6 +119,49 @@ class Dianying(Adapter):
         with db.tx() as c:c.execute("UPDATE dian_unlocks SET state='complete',secret=%s WHERE connector_id=%s AND candidate=%s",(seal({'url':url}),self.row['id'],key))
         db.save_setting(cache_key,seal({'url':url,'until':int(time.time())+1800}))
         return url
+
+def reconcile_one():
+    """Read-only reconciliation of interrupted unlocks, one paced card/pass.
+
+    No uncertain debit is blindly retried. Only the current site's definite
+    locked state releases its reservation; unlocked details are read for reuse.
+    Shares being actively acquired use the same per-candidate lease.
+    """
+    from .security import digest,redacted_error
+    from .share_intake import normalize_link
+    for row in db.connectors('dianying'):
+        if time.time()-float(db.setting('dian-review-gate:'+str(row['id']),0))<60:continue
+        with db.tx() as c:
+            pending=c.execute("""SELECT u.*,j.identity FROM dian_unlocks u JOIN LATERAL (
+              SELECT identity FROM jobs WHERE context->'candidate'->>'source'=u.connector_id::text
+              AND context->'candidate'->>'id'=u.candidate ORDER BY updated_at DESC LIMIT 1) j ON true
+              WHERE u.connector_id=%s AND u.state='intent' ORDER BY u.day,u.candidate LIMIT 50""",(row['id'],)).fetchall()
+        for item in pending:
+            key='dian-review:'+digest(str(row['id'])+':'+item['candidate'])
+            if db.setting(key,{}).get('next_run',0)>time.time():continue
+            leasekey='dian-acquire-lease:'+digest(str(row['id'])+':'+item['candidate'])
+            with db.tx() as c:
+                lease=c.execute("INSERT INTO operation_leases VALUES(%s,'dian-review',now()+interval '5 minutes') ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING expires_at",(leasekey,)).fetchone()
+            if not lease:continue
+            try:
+                obj=Dianying(row);proof=obj.browser('probe',item['identity'],candidate=item['candidate'])
+                if type(proof.get('unlocked')) is not bool:raise Deferred('站点解锁状态未确认，保留预算',retry_after=600)
+                if proof['unlocked']:
+                    value=obj.browser('acquire',item['identity'],candidate=item['candidate'],allow_unlock=False,max_points=0)
+                    url,provider=normalize_link(value['url'])
+                    if provider['provider']!='115':raise Deferred('详情链接类型尚未确认，保留预算',retry_after=600)
+                    patch=('complete',seal({'url':url}))
+                else:patch=('not_charged','')
+                with db.tx() as c:c.execute("UPDATE dian_unlocks SET state=%s,secret=%s WHERE connector_id=%s AND candidate=%s AND day=%s AND cost=%s AND state='intent'",(*patch,row['id'],item['candidate'],item['day'],item['cost']))
+                db.save_setting(key,{'state':patch[0],'checked_at':int(time.time()),'next_run':int(time.time())+3600})
+                db.audit('dian_budget_reconciled','已只读核对中断解锁：'+('复用已解锁详情' if proof['unlocked'] else '站点仍锁定，释放未扣分预留'),row['id'])
+            except (Deferred,UpstreamError) as error:
+                db.save_setting(key,{'state':'waiting','error':redacted_error(error),'checked_at':int(time.time()),'next_run':int(time.time())+3600})
+            finally:
+                with db.tx() as c:c.execute('DELETE FROM operation_leases WHERE key=%s AND expires_at=%s',(leasekey,lease['expires_at']))
+                db.save_setting('dian-review-gate:'+str(row['id']),int(time.time()))
+            return True
+    return False
 
 def budget(row):
     day=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()

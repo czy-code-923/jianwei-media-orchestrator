@@ -46,3 +46,21 @@ def test_empty_directory_counter_reports_only_valid_usable_pool():
     db.save_setting(mirror_directories.key(a),seal({'items':values}))
     result=mirror_directories.snapshot()[0]
     assert result['ready']==3 and result['target']==3 and result['surplus']==2
+
+
+def test_interrupted_unlock_is_read_only_reconciled_without_repaying(monkeypatch):
+    from orchestrator import workflow
+    from psycopg.types.json import Jsonb
+    p=provider();day=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+    with db.tx() as c:
+        c.execute("UPDATE connectors SET kind='dianying',config=%s,secret=%s WHERE id=%s",(Jsonb(p.row['config']),p.row['secret'],p.row['id']))
+        c.execute("INSERT INTO dian_unlocks VALUES(%s,'pending',%s,8,'intent','')",(p.row['id'],day))
+    j=workflow.create_job('fixture',{'source':'tmdb','media_id':1,'media_type':'movie'})
+    with db.tx() as c:c.execute('UPDATE jobs SET context=%s WHERE id=%s',(Jsonb({'candidate':{'id':'pending','source':str(p.row['id'])}}),j['id']))
+    calls=[]
+    def probe(self,action,*a,**kw):
+        calls.append(action);assert action=='probe';return {'unlocked':False,'cost':8}
+    monkeypatch.setattr(dianying.Dianying,'browser',probe)
+    assert dianying.reconcile_one()
+    assert dianying.budget(p.row)['points']==0 and calls==['probe']
+    assert not dianying.reconcile_one()

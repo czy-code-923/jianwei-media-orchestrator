@@ -212,6 +212,7 @@ def main():
                 background('hot-pool',hot_pool.one)
                 from . import dianying
                 background('dian-signin',dianying.signin_one)
+                background('dian-budget-review',dianying.reconcile_one)
                 background('mirror-identity-warmup',cloud_mirrors.warm_identity_one)
                 background('cloud-mirror-cleanup',cloud_mirrors.cleanup_one)
                 background('replica-expiry',replicas.expire_one)

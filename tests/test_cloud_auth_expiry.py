@@ -29,6 +29,7 @@ def test_expired_cookie_marks_authorization_without_deleting_media(monkeypatch):
 
 def test_managed_115_connection_test_does_not_accept_cached_directory(monkeypatch):
     row=account();row['config']['managed_cloud']=True
+    monkeypatch.setattr(adapters,'endpoint',lambda url,*args:url)
     calls=[]
     class Share:
         def __init__(self,*args):pass

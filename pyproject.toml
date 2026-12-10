@@ -1,6 +1,6 @@
 [project]
 name = "jianwei-media-orchestrator"
-version = "0.17.51"
+version = "0.17.52"
 description = "见微媒体管家：持久化求片、追新、整理与多盘调度"
 requires-python = ">=3.12"
 dependencies = [

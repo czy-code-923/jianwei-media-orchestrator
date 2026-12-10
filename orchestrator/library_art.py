@@ -20,6 +20,7 @@ TITLES={
  'other_animation':('其他动画','ANIMATION COLLECTION','orbit','#8794a3'),
  'documentary':('纪录片','THE WORLD, OBSERVED','mountain','#849578'),
  'variety':('综艺','LIFE ON STAGE','stage','#a48b73'),
+ 'concerts':('演唱会','LIVE IN CONCERT','stage','#6c3e65'),
  'music':('音乐','SOUND & SILENCE','record','#7d8d9f'),
 }
 
@@ -81,10 +82,11 @@ def cover(key,portrait=False):
     d.text((margin+30,h-95),'JIANWEI  ·  SELECTED LIBRARY',font=font(13),fill=muted)
     raw=io.BytesIO();image.save(raw,'JPEG',quality=93);atomic_write(path,raw.getvalue());return path
 
-def apply(emby):
+def apply(emby,keys=None):
     from . import libraries,artwork,library_collage
     existing=emby.api('GET','/Library/VirtualFolders').json();updated=[]
     for key,name,_ in libraries.CATALOG:
+        if keys is not None and key not in keys:continue
         matches=[x for x in existing if x.get('Name')==name or '/media/jianwei/catalog/'+key in x.get('Locations',[])]
         for row in matches:
             item=row.get('ItemId')

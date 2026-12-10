@@ -126,7 +126,11 @@ def choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fals
         with budget():return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id)
     except SlowResolution:raise HTTPException(503,'网盘直链签发暂慢，请稍后重试；没有回退到VPS视频代理',headers={'Retry-After':'2'}) from None
 
-def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None,source_item_id='',_spillover_waited=False):
+def new_ready_mapping(item_id,media_source_id,known):
+    with db.tx() as c:
+        return bool(c.execute("SELECT 1 FROM resources r JOIN connectors a ON a.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND NOT(r.id=ANY(%s)) AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND a.enabled AND a.config->>'playback_enabled' IS DISTINCT FROM 'false' AND a.config->>'redirect_compatible'='true' AND (a.circuit_until IS NULL OR a.circuit_until<now()) LIMIT 1",(item_id,media_source_id,media_source_id,known)).fetchone())
+
+def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=False,method='GET',connector_id=None,source_item_id='',_spillover_waited=False,_mapping_refreshed=False):
     if source_item_id and not media_source_id:raise HTTPException(400,'指定版本属主时必须包含准确来源ID')
     from .tv_playback import only_proxy
     redirect_only=bool(db.setting('gateway_policy',{}).get('redirect_only'))
@@ -163,8 +167,7 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
             while time.monotonic()<until:
                 if dynamic_mirrors.ready_capacity(rows,viewer):
                     return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id,True)
-                with db.tx() as c:
-                    ready=c.execute("SELECT 1 FROM resources r JOIN connectors a ON a.id=r.connector_id WHERE r.emby_item_id=%s AND (%s='' OR r.emby_source_id=%s) AND NOT(r.id=ANY(%s)) AND r.available AND r.retired_at IS NULL AND r.verified_at IS NOT NULL AND (r.expires_at IS NULL OR r.expires_at>now()) AND a.enabled AND a.config->>'playback_enabled' IS DISTINCT FROM 'false' AND a.config->>'redirect_compatible'='true' AND (a.circuit_until IS NULL OR a.circuit_until<now()) LIMIT 1",(source_item_id or item_id,media_source_id,media_source_id,known)).fetchone()
+                ready=new_ready_mapping(source_item_id or item_id,media_source_id,known)
                 if ready:return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id,True)
                 time.sleep(.2)
     candidates=[]
@@ -283,6 +286,15 @@ def _choose(item_id,ua,ip,viewer='',enforce=True,media_source_id='',delivery=Fal
                     c.execute("UPDATE connectors SET failures=failures+1,circuit_until=now()+interval '120 seconds' WHERE id=%s",(r['connector_id'],))
                     c.execute('DELETE FROM link_cache WHERE connector_id=%s',(r['connector_id'],))
                     db.audit('gateway_failover','候选直链不可用，尝试健康副本',r['id'],{'exception':type(e).__name__,'status':getattr(e,'status',0)},conn=c)
+    # A copy can commit between the last 200ms wait observation and this
+    # terminal capacity response. Re-read local mappings once in the SAME
+    # deadline. Cached, byte-proven replica links need no second cloud call.
+    if (capacity or slow) and enforce and method=='GET' and connector_id is None and not _mapping_refreshed:
+        from .play_deadline import remaining,SlowResolution
+        try:left=remaining()
+        except SlowResolution:left=0
+        if (left is None or left>.5) and new_ready_mapping(source_item_id or item_id,media_source_id,[r['id'] for r in rows]):
+            return _choose(item_id,ua,ip,viewer,enforce,media_source_id,delivery,method,connector_id,source_item_id,True,True)
     if slow:raise HTTPException(503,'网盘直链签发暂慢，已保留授权；稍后重试或选择健康等价副本',headers={'Retry-After':'2'})
     if missing:raise HTTPException(409,'所选版本的网盘路径暂未找到，请刷新影片资料或在媒体管家重新定位；其他版本及账号未被停用')
     if denied:raise HTTPException(424,'网盘拒绝此文件的原文件直链权限，请检查会员、授权或切换已验证副本；未使用VPS视频代理')

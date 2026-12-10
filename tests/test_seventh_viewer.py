@@ -107,3 +107,24 @@ def test_soft_watermark_starts_immediately_on_free_primary_while_copying_asynchr
     with db.tx() as c:
         assert c.execute("SELECT connector_id FROM playback_leases WHERE viewer='sixth'").fetchone()['connector_id']==a['id']
         assert c.execute('SELECT 1 FROM mirror_demands WHERE source_id=%s',(ids[6],)).fetchone()
+
+def test_mapping_committed_after_last_wait_observation_is_used_before_terminal_429(monkeypatch):
+    a,b,ids=setup(monkeypatch)
+    for i in range(6):assert gateway.reserve(a['id'],'other'+str(i),'occupied'+str(i))
+    calls=[]
+    def commit(item,version,known):
+        calls.append(item)
+        rid=mapped(b,'JustCommitted')
+        with db.tx() as c:c.execute("UPDATE resources SET emby_item_id='film6',emby_source_id='v6' WHERE id=%s",(rid,))
+        return True
+    monkeypatch.setattr(gateway,'new_ready_mapping',commit)
+    gateway.choose('film6','test','ip',viewer='overflow',media_source_id='v6')
+    assert calls==['film6']
+    with db.tx() as c:assert c.execute("SELECT connector_id FROM playback_leases WHERE viewer='overflow'").fetchone()['connector_id']==b['id']
+
+def test_ready_mapping_recheck_cannot_loop_or_exceed_full_account_capacity(monkeypatch):
+    a,b,ids=setup(monkeypatch)
+    for i in range(6):assert gateway.reserve(a['id'],'other'+str(i),'occupied'+str(i))
+    calls=[];monkeypatch.setattr(gateway,'new_ready_mapping',lambda *args:calls.append(True) or True)
+    with __import__('pytest').raises(HTTPException) as error:gateway.choose('film6','test','ip',viewer='overflow',media_source_id='v6')
+    assert error.value.status_code==429 and len(calls)==1

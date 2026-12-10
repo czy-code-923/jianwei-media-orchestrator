@@ -71,8 +71,9 @@ def install(app,admin):
         with db.tx() as c:
             cursors=c.execute('SELECT count(*) AS directories,min(last_success) AS oldest_success,max(last_success) AS newest_success,min(next_run) AS next_run,count(*) FILTER (WHERE failures>0) AS failed FROM index_cursors').fetchone()
             accounts=c.execute("SELECT a.id,a.name,count(i.path) AS directories,min(i.next_run) AS next_run,max(i.last_success) AS last_success,count(*) FILTER (WHERE i.failures>0) AS failed FROM connectors a LEFT JOIN index_cursors i ON i.connector_id=a.id WHERE a.kind='openlist' AND a.enabled GROUP BY a.id,a.name ORDER BY a.name").fetchall()
-        with db.tx() as c:alerts=c.execute("SELECT id,category,entity,message,created_at FROM audit WHERE category IN ('replica_error','subtitles_error','task_error','channel_notification_error','recognition_manual','recognition_error','worker_error','index_error','source_error','sync_error','gateway_failover','subscription_error') ORDER BY id DESC LIMIT 12").fetchall()
-        return {'settings':settings(),'queue':queue_capacity.snapshot(settings()),'storage':people.capacity(),'index':cursors,'accounts':accounts,'paused':db.system()['paused'],'last_submit':db.setting('automation_last_submit',0),'alert':db.setting('automation_last_alert',{}),'alerts':alerts}
+        from . import attention
+        alerts=attention.snapshot()
+        return {'settings':settings(),'queue':queue_capacity.snapshot(settings()),'storage':people.capacity(),'index':cursors,'accounts':accounts,'paused':db.system()['paused'],'last_submit':db.setting('automation_last_submit',0),'alert':db.setting('automation_last_alert',{}),'alerts':alerts['items'],'alerts_total':alerts['total']}
     @app.put('/api/automation',dependencies=[Depends(admin)])
     def save(body:Settings):
         db.save_setting('automation',body.model_dump())
@@ -92,13 +93,11 @@ def alert_one():
     from .security import unseal,redacted_error
     token=unseal(db.setting('notification_secret','')).get('token','')
     if not token:return False
-    with db.tx() as c:
-        rows=c.execute("""SELECT a.id,a.category,a.message FROM audit a WHERE a.id>%s AND a.created_at>now()-interval '1 day'
-          AND a.category IN ('replica_error','subtitles_error','task_error','channel_notification_error','recognition_manual','recognition_error','worker_error','index_error','source_error','sync_error','subscription_error')
-          AND (a.category<>'recognition_manual' OR EXISTS(SELECT 1 FROM resources r WHERE r.id::text=a.entity AND r.available AND r.retired_at IS NULL
-            AND r.emby_item_id='' AND r.labels->'recognition'->>'state'='manual' AND r.labels->'recognition'->>'reason'=a.message))
-          ORDER BY a.id LIMIT 10""",(int(last.get('last_id',0)),)).fetchall()
-    if not rows:return False
+    from . import attention
+    current=attention.snapshot(10,int(last.get('last_id',0)),oldest=True,for_bot=True);rows=current['items']
+    if not rows:
+        if current['scanned_id']>int(last.get('last_id',0)):db.save_setting('automation_last_alert',last|{'last_id':current['scanned_id']})
+        return False
     text='见微 · 自动化待处理\n\n'+'\n\n'.join('['+x['category']+'] '+x['message'][:200] for x in rows)+'\n\n请在 Mini App 的媒体管家查看任务、资源识别批次或告警。'
     try:
         bot_call(token,'sendMessage',{'chat_id':cfg['admin_chat_id'],'text':text,'disable_notification':'false'})

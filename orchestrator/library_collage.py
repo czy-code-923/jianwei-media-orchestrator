@@ -23,6 +23,7 @@ SELECTIONS={
  'documentary':('tv','#2b5e60',[('Planet Earth',2006),('Blue Planet II',2017),('航拍中国',2017)]),
  'variety':('tv','#78513f',[('国家宝藏',2017),('明星大侦探',2016),('The Grand Tour',2016)]),
  'music':('movie','#6c3e65',[('Taylor Swift The Eras Tour',2023),('Stop Making Sense',1984),('Hans Zimmer Live in Prague',2017)]),
+ 'concerts':('movie','#694e7a',[('Taylor Swift The Eras Tour',2023),('Stop Making Sense',1984),('Hans Zimmer Live in Prague',2017)]),
 }
 
 def samples(key,directory):

@@ -10,7 +10,20 @@ CATALOG=[
  ('western_movies','欧美电影','movies'),('western_tv','欧美剧','tvshows'),('korean_tv','韩剧','tvshows'),
  ('asian_movies','日韩电影','movies'),('japanese_tv','日剧','tvshows'),('japanese_animation','日番','tvshows'),
  ('other_movies','其他电影','movies'),('other_tv','其他剧集','tvshows'),('other_animation','其他动画','tvshows'),
- ('documentary','纪录片',''),('variety','综艺','tvshows'),('music','音乐','music')]
+ ('documentary','纪录片',''),('variety','综艺','tvshows'),('concerts','演唱会','movies'),('music','音乐','music')]
+
+def concert(meta):
+    import re
+    title=' '.join(str(meta.get(k) or '') for k in ('_title','title','original_title','name','original_name')).strip()
+    if re.search(r'(幕后|幕後|制作特辑|製作特輯|behind the scenes|making of)',title,re.I):return False
+    if re.search(r'(演唱[会會]|音[乐樂][会會]|世界巡[回迴演]|巡[回迴]演出|巡演)',title):return True
+    titles=[str(meta.get(k) or '').strip() for k in ('_title','title','original_title')]
+    if any(re.search(r'\bconcert\b',v,re.I) and v.casefold() not in ('concert','the concert') for v in titles):return True
+    if re.search(r'\b(live\s+(at|in)|the eras tour|world tour|concert film)\b',title,re.I):return True
+    raw=meta.get('genres') or []
+    if not isinstance(raw,(list,tuple,set)):raw=[raw]
+    genres={int(v.get('id',0) if isinstance(v,dict) else v) for v in raw if str(v.get('id',0) if isinstance(v,dict) else v).isdigit()}
+    return 10402 in genres and not genres.intersection({18,35}) and bool(re.search(r'(现场演唱|現場演唱|演唱会电影|concert film|live concert)',str(meta.get('overview') or ''),re.I))
 
 class LibraryBinding(BaseModel):
     category:str=Field(max_length=100)
@@ -29,6 +42,7 @@ def classify(identity,meta=None):
         if types[chosen] and types[chosen]!=expected:raise UpstreamError('手动分类与电影/剧集/音乐类型不兼容，请调整分类',permanent=True)
         return chosen
     if kind=='music':return 'music'
+    if kind=='movie' and concert(meta):return 'concerts'
     names=set();genre=set()
     raw=meta.get('genres') or []
     if not isinstance(raw,(list,tuple,set)):raw=[raw]

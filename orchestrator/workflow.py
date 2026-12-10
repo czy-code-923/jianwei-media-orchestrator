@@ -389,6 +389,7 @@ def step(job):
         ctx['files']=uploaded
         transition(job,'verifying',75,ctx)
     elif job['state']=='verifying':
+        refresh_file_references(job)
         if 'expected' not in ctx:ctx['expected']=sorted(media.expected_episodes(media.metadata(identity,job['title']),identity))
         for f in ctx['files']:
             if f.get('connector_id'):
@@ -405,6 +406,7 @@ def step(job):
             raise UpstreamError('资源覆盖不完整，未标记完成',permanent=True)
         transition(job,'importing',80,ctx)
     elif job['state']=='importing':
+        refresh_file_references(job)
         from . import library_routes
         identity.update(library_routes.apply_job(job))
         meta=media.metadata(identity,job['title'])
@@ -579,7 +581,31 @@ def coverage(files, identity, expected):
     return bool(expected) and set(expected).issubset({ep[1] if identity.get('season') else ep[0]*100000+ep[1] for f in files if (ep:=media.episode_number(f['name'])) and (not identity.get('season') or ep[0]==int(identity['season']))})
 
 def resource_entry(r):
-    return {'id':str(r['id']),'connector_id':str(r['connector_id']) if r['connector_id'] else None,'path':r['path'],'size':r['size'],'name':Path(r['path']).name}
+    return {'id':str(r['id']),'connector_id':str(r['connector_id']) if r['connector_id'] else None,'path':r['path'],'size':r['size'],'name':Path(r['path']).name,'provider_hash':r.get('provider_hash','')}
+
+def refresh_file_references(job):
+    """Follow a verified relocation by resource UUID, never by guessed filename.
+
+    Independent import/reconciliation can organize Inbox while an older job is
+    waiting. Keep cleanup's local source/staging receipts, but use the current
+    same-account, same-identity, same-size resource for subsequent cloud checks.
+    """
+    for entry in job['context'].get('files',[]):
+        if not entry.get('id') or not entry.get('connector_id'):continue
+        with db.tx() as c:r=c.execute('SELECT * FROM resources WHERE id=%s',(entry['id'],)).fetchone()
+        if not r or not r['available'] or r['retired_at']:continue
+        if str(r['connector_id'])!=str(entry['connector_id']) or r['size']!=entry['size'] or r['labels'].get('content_changed'):
+            raise Deferred('资源内容或账号已变化，保留原任务待核对；不沿用旧路径',retry_after=300)
+        identity=job['identity']
+        if any(str(identity.get(k,''))!=str(r['identity'].get(k,'')) for k in ('source','media_id','media_type')):
+            raise Deferred('资源资料身份已变更，请核对原任务；未覆盖新资料',retry_after=300)
+        if any(identity.get(k) and identity[k]!=r['identity'].get(k) for k in ('season','episode')):
+            raise Deferred('资源季集已变更，请核对任务范围；未使用其他剧集',retry_after=300)
+        if entry.get('provider_hash') and entry['provider_hash']!=r['provider_hash']:
+            raise Deferred('资源强散列已变更，未沿用旧校验凭证',retry_after=300)
+        if entry['path']!=r['path']:
+            entry['path']=r['path'];entry['name']=Path(r['path']).name
+        if r['provider_hash']:entry['provider_hash']=r['provider_hash']
 
 def save_resource(job, connector_id, path, size):
     identity=dict(job['identity'])

@@ -150,6 +150,7 @@ def test_anonymous_probe_reuses_transport_and_clears_all_response_cookies(monkey
         if request.url.path=='/start':return httpx.Response(307,headers={'Location':'https://cdn.example.test/end','Set-Cookie':'private=must-not-follow'})
         return httpx.Response(206,headers={'Content-Length':'1','Content-Type':'video/mp4','Set-Cookie':'private=must-not-persist'},content=b'x')
     def factory(**kw):
+        kw.pop('transport',None)
         client=actual(transport=httpx.MockTransport(handler),**kw);opened.append(client);return client
     monkeypatch.setattr(httpx,'Client',factory);monkeypatch.setattr(network_pool,'_factory',factory);monkeypatch.setattr(network_pool,'_local',threading.local())
     monkeypatch.setattr(adapters,'endpoint',lambda url,*a:url)

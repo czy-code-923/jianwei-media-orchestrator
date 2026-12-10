@@ -52,7 +52,7 @@ def test_only_selection_edits_or_explicit_refill_advance_cancel_boundary():
 def test_unlocked_collection_acquired_once_for_different_episodes(monkeypatch):
     a=account()|{'kind':'dianying','secret':seal({'cookie':'fixture=1'}),'config':{'url':'https://m.dian115.com'}}
     adapter=dianying.Dianying(a);calls=[]
-    monkeypatch.setattr(adapter,'browser',lambda *a,**kw:calls.append(kw) or {'url':'https://115cdn.com/s/fixture123?password=abcd'})
+    monkeypatch.setattr(adapter,'browser',lambda action,*a,**kw: {'unlocked':True,'cost':0} if action=='probe' else calls.append(kw) or {'url':'https://115cdn.com/s/fixture123?password=abcd'})
     candidate={'id':'collection','dian_unlocked':True}
     assert adapter.acquire(candidate,TV|{'episode':161})==adapter.acquire(candidate,TV|{'episode':162})
     assert len(calls)==1

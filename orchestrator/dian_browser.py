@@ -106,10 +106,11 @@ async def perform(q):
             values=await cards(page)
             title=await page.get_by_role('heading',level=1).inner_text()
             if q.action=='search':return {'items':values,'title':title}
-            if q.action!='acquire':raise ValueError('不支持的操作')
+            if q.action not in ('acquire','probe'):raise ValueError('不支持的操作')
             found=[(i,v) for i,v in enumerate(values) if v['id']==q.candidate]
             if len(found)!=1:raise ValueError('目标分享已变化或存在歧义，请重新检索')
             index,v=found[0];card=page.locator('li.hd-share-card').nth(index)
+            if q.action=='probe':return {'candidate':v['id'],'unlocked':v['unlocked'],'cost':v['cost'],'title':title}
             if not v['unlocked'] and (not q.allow_unlock or v['cost']>q.max_points):raise ValueError('分享未解锁或超过积分预算，请先在站点解锁或调整授权预算')
             await card.get_by_role('button',name='查看' if v['unlocked'] else '获取',exact=True).click()
             await page.get_by_role('heading',name='核对目标资源',exact=True).wait_for()

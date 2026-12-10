@@ -186,6 +186,13 @@ class Connector(BaseModel):
     config:dict=Field(default_factory=dict)
     credentials:dict|None=None
 
+@app.get('/api/connectors/{cid}/dian-budget',dependencies=[Depends(admin)])
+def dian_budget(cid:uuid.UUID):
+    from .dianying import budget
+    row=next((x for x in db.connectors('dianying',enabled=False) if x['id']==cid),None)
+    if not row:raise HTTPException(404,'未找到癫影连接')
+    return budget(row)
+
 @app.put('/api/connectors/{cid}',dependencies=[Depends(admin)])
 def save_connector(cid:uuid.UUID,body:Connector):
     if body.kind not in REGISTRY:

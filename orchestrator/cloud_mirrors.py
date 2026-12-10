@@ -84,14 +84,46 @@ def upload_identity(account):
     key='rapid-upload-identity:'+str(account['id']);cached=unseal(db.setting(key,''))
     if cached.get('until',0)>time.time():return cached
     from .adapters import account_slot
+    from .network_pool import provider_client
     cookie=Share115(account).cookie
-    with account_slot(account),httpx.Client(timeout=20,trust_env=False,follow_redirects=False) as client:
-        response=client.get('https://webapi.115.com/files/uploadinfo',headers={'Cookie':cookie,'User-Agent':'Mozilla/5.0'})
+    with account_slot(account),provider_client() as client:
+        try:response=client.get('https://webapi.115.com/files/uploadinfo',headers={'Cookie':cookie,'User-Agent':'Mozilla/5.0'},timeout=httpx.Timeout(6,connect=3,write=6,pool=2))
+        except httpx.HTTPError as error:raise Deferred('115账号身份查询短时超时，保留副本进度稍后重试',retry_after=2) from error
         if response.status_code!=200:raise UpstreamError('115上传身份暂不可用',response.status_code,600)
         data=response.json()
     if not str(data.get('user_id','')).isdigit() or not data.get('userkey'):raise UpstreamError('115上传身份未授权，请检查账号',permanent=True)
     cached={'userid':str(data['user_id']),'userkey':data['userkey'],'until':int(time.time())+3600}
     db.save_setting(key,seal(cached));return cached
+
+
+def warm_identity_one():
+    """Refresh a small account proof while idle, never warm whole videos."""
+    from .mirror_runtime import PRIORITY_SQL
+    from . import share_mirrors
+    with db.tx() as c:
+        if c.execute("SELECT 1 FROM replica_tasks WHERE state NOT IN ('completed','failed','expired') AND "+PRIORITY_SQL+" LIMIT 1").fetchone():return False
+    for account in db.connectors('openlist'):
+        if account['config'].get('driver')!='115 Cloud' or account['config'].get('receive_mirror') is False or not share_mirrors.ready(account):continue
+        cached=unseal(db.setting('rapid-upload-identity:'+str(account['id']),''))
+        if cached.get('until',0)>time.time()+600:continue
+        gate='warm-upload-identity:'+str(account['id'])
+        with db.tx() as c:
+            if not c.execute("INSERT INTO operation_leases VALUES(%s,'identity-warmup',now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING key",(gate,)).fetchone():continue
+        # Ignore a near-expiry proof for this background refresh only.
+        try:
+            if cached.get('until',0)>time.time():
+                cookie=Share115(account).cookie
+                from .adapters import account_slot
+                from .network_pool import provider_client
+                with account_slot(account),provider_client() as client:
+                    response=client.get('https://webapi.115.com/files/uploadinfo',headers={'Cookie':cookie,'User-Agent':'Mozilla/5.0'},timeout=httpx.Timeout(6,connect=3,pool=2))
+                response.raise_for_status();value=response.json()
+                if not str(value.get('user_id','')).isdigit() or not value.get('userkey'):return False
+                db.save_setting('rapid-upload-identity:'+str(account['id']),seal({'userid':str(value['user_id']),'userkey':value['userkey'],'until':int(time.time())+3600}))
+            else:upload_identity(account)
+            return True
+        except (Deferred,UpstreamError,httpx.HTTPError):return False
+    return False
 
 
 def init(account,payload):

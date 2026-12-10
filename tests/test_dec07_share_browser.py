@@ -67,12 +67,16 @@ def test_card_identity_preserves_chinese_episode_range():
 def test_uncertain_unlock_does_not_pay_again(monkeypatch):
     a=account();a=a|{'kind':'dianying','secret':seal({'cookie':'session=test'}),'config':{'url':'https://m.dian115.com','allow_unlock':True,'max_unlock_points':10,'daily_points':20,'daily_unlocks':5}}
     adapter=dianying.Dianying(a);calls=[]
-    def browser(action,identity,**kwargs):calls.append(kwargs);raise Deferred('uncertain',retry_after=20)
+    def browser(action,identity,**kwargs):
+        if action=='probe':
+            if calls:raise Deferred('probe unavailable; preserve uncertain reservation',retry_after=20)
+            return {'unlocked':False,'cost':8}
+        calls.append(kwargs);raise Deferred('uncertain',retry_after=20)
     monkeypatch.setattr(adapter,'browser',browser)
     candidate={'id':'candidate','dian_unlocked':False,'dian_cost':8}
     for i in range(2):
         with pytest.raises(Deferred):adapter.acquire(candidate,{'source':'tmdb','media_type':'tv','media_id':223911})
-    assert calls[0]['allow_unlock'] is True and calls[1]['allow_unlock'] is False
+    assert len(calls)==1 and calls[0]['allow_unlock'] is True
     with db.tx() as c:assert c.execute('SELECT count(*) AS n FROM dian_unlocks').fetchone()['n']==1
 
 def test_play_warmup_only_enqueues_and_obeys_current_switch():

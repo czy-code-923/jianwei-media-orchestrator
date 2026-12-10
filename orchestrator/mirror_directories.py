@@ -26,7 +26,13 @@ def take(c,account,task_id):
 
 
 def snapshot():
-    return [{'id':str(a['id']),'ready':len(unseal(db.setting(key(a),'')).get('items',[])),'target':target_count(a)} for a in db.connectors('openlist') if a['config'].get('driver')=='115 Cloud' and a['config'].get('receive_mirror') is not False]
+    result=[]
+    for a in db.connectors('openlist'):
+        if a['config'].get('driver')!='115 Cloud' or a['config'].get('receive_mirror') is False:continue
+        valid=[x for x in unseal(db.setting(key(a),'')).get('items',[]) if x.get('mount')==a['config']['root'] and str(x.get('cid','')).isdigit() and 0<=time.time()-x.get('at',0)<86400]
+        target=target_count(a);count=len({x['name'] for x in valid})
+        result.append({'id':str(a['id']),'ready':min(count,target),'target':target,'surplus':max(0,count-target)})
+    return result
 
 
 def folder(task,account):
@@ -56,7 +62,7 @@ def one():
         if len(items)>=target:continue
         gate='mirror-directory-refill:'+str(account['id'])
         with db.tx() as c:
-            won=c.execute("INSERT INTO operation_leases VALUES(%s,'directory-pool',now()+interval '8 seconds') ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING key",(gate,)).fetchone()
+            won=c.execute("INSERT INTO operation_leases VALUES(%s,'directory-pool',now()+interval '2 minutes') ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING key",(gate,)).fetchone()
         if not won:continue
         try:
             api=Share115(account);parent=str(api.addition.get('root_folder_id') or '0')
@@ -80,4 +86,6 @@ def one():
         except Deferred:continue
         except UpstreamError as e:
             db.audit('mirror_directory_wait',e.safe_message,account['id']);return False
+        finally:
+            with db.tx() as c:c.execute('DELETE FROM operation_leases WHERE key=%s',(gate,))
     return False

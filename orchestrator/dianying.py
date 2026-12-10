@@ -12,7 +12,7 @@ def validate_config(cfg):
     from fastapi import HTTPException
     value=dict(cfg)
     if value.get('url','https://m.dian115.com').rstrip('/')!='https://m.dian115.com':raise HTTPException(400,'癫影网页连接只允许站方域名')
-    for key,default,low,high in [('interval_seconds',30,15,3600),('poll_seconds',1800,900,86400),('max_unlock_points',0,0,1000),('daily_unlocks',5,1,20),('daily_points',20,0,10000)]:
+    for key,default,low,high in [('interval_seconds',30,15,3600),('poll_seconds',1800,900,86400),('max_unlock_points',0,0,1000),('daily_unlocks',5,1,1000),('daily_points',20,0,100000)]:
         n=value.get(key,default)
         if type(n) is not int or not low<=n<=high:raise HTTPException(400,'癫影间隔或积分预算超出允许范围')
         value[key]=n
@@ -63,6 +63,16 @@ class Dianying(Adapter):
         return out
 
     def acquire(self,candidate,identity):
+        from .security import digest
+        key='dian-acquire-lease:'+digest(str(self.row['id'])+':'+str(candidate['id']))
+        with db.tx() as c:
+            lease=c.execute("INSERT INTO operation_leases VALUES(%s,'dian-acquire',now()+interval '5 minutes') ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE operation_leases.expires_at<now() RETURNING expires_at",(key,)).fetchone()
+        if not lease:raise Deferred('同一分享正在获取，已合并等待；未重复解锁',retry_after=30)
+        try:return self._acquire(candidate,identity)
+        finally:
+            with db.tx() as c:c.execute('DELETE FROM operation_leases WHERE key=%s AND expires_at=%s',(key,lease['expires_at']))
+
+    def _acquire(self,candidate,identity):
         cache_key='dian-acquire:'+str(self.row['id'])+':'+str(candidate['id'])
         cached=unseal(db.setting(cache_key,''))
         if cached.get('until',0)>time.time():return cached['url']
@@ -76,6 +86,17 @@ class Dianying(Adapter):
             saved=unseal(old['secret'])
             if saved.get('url'):return saved['url']
         day=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat();key=candidate['id'];allowed=False
+        # Re-read the current card before reserving money. A cached search can
+        # say "locked" after the owner already unlocked it in the browser.
+        # This probe never clicks a purchase button. A definite still-locked
+        # result also proves an earlier interrupted attempt did not charge.
+        probe=self.browser('probe',identity,candidate=key)
+        if type(probe.get('unlocked')) is not bool or type(probe.get('cost')) is not int:
+            raise Deferred('站点未返回明确的解锁状态，保留原预算凭证',retry_after=600)
+        candidate=dict(candidate,dian_unlocked=probe['unlocked'],dian_cost=probe['cost'])
+        if not probe['unlocked']:
+            with db.tx() as c:
+                c.execute("UPDATE dian_unlocks SET state='not_charged' WHERE connector_id=%s AND candidate=%s AND state='intent'",(self.row['id'],key))
         if not candidate.get('dian_unlocked'):
             cost=int(candidate.get('dian_cost',0));limit=int(self.cfg.get('max_unlock_points',0))
             if not self.cfg.get('allow_unlock') or cost>limit:raise UpstreamError('自动解锁未授权或超出单次积分预算',permanent=True)
@@ -83,18 +104,27 @@ class Dianying(Adapter):
                 c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,128))',(str(self.row['id']),))
                 old=c.execute('SELECT * FROM dian_unlocks WHERE connector_id=%s AND candidate=%s',(self.row['id'],key)).fetchone()
                 if old and old['state']=='complete':return unseal(old['secret'])['url']
-                if not old:
-                    used=c.execute('SELECT count(*) AS n,coalesce(sum(cost),0) AS points FROM dian_unlocks WHERE connector_id=%s AND day=%s',(self.row['id'],day)).fetchone()
-                    if used['n']>=int(self.cfg.get('daily_unlocks',5)) or used['points']+cost>int(self.cfg.get('daily_points',20)):raise Deferred('癫影每日解锁预算已满',retry_after=21600)
-                    c.execute("INSERT INTO dian_unlocks(connector_id,candidate,day,cost,state) VALUES(%s,%s,%s,%s,'intent')",(self.row['id'],key,day,cost));allowed=True
+                if not old or old['state']=='not_charged':
+                    used=c.execute("SELECT count(*) AS n,coalesce(sum(cost),0) AS points,count(*) FILTER(WHERE state='intent') AS pending FROM dian_unlocks WHERE connector_id=%s AND day=%s AND state IN ('intent','complete')",(self.row['id'],day)).fetchone()
+                    if used['n']>=int(self.cfg.get('daily_unlocks',5)):
+                        raise Deferred('癫影每日份数预算已满：'+str(used['n'])+'/'+str(self.cfg.get('daily_unlocks',5))+'，含待确认 '+str(used['pending'])+' 份；已解锁合集可继续复用',retry_after=21600)
+                    if used['points']+cost>int(self.cfg.get('daily_points',20)):
+                        raise Deferred('癫影每日积分预算不足：已用及预留 '+str(used['points'])+'/'+str(self.cfg.get('daily_points',20))+'，本次需 '+str(cost)+'；与每日份数单独限制',retry_after=21600)
+                    c.execute("INSERT INTO dian_unlocks(connector_id,candidate,day,cost,state) VALUES(%s,%s,%s,%s,'intent') ON CONFLICT(connector_id,candidate) DO UPDATE SET day=excluded.day,cost=excluded.cost,state='intent'",(self.row['id'],key,day,cost));allowed=True
         # Uncertain prior attempts may only read, never blindly pay again.
-        value=self.browser('acquire',identity,candidate=key,allow_unlock=allowed,max_points=int(self.cfg.get('max_unlock_points',0)))
+        value=self.browser('acquire',identity,candidate=key,allow_unlock=allowed,max_points=min(int(self.cfg.get('max_unlock_points',0)),int(candidate.get('dian_cost',0))) if allowed else 0)
         from .share_intake import normalize_link
         url,provider=normalize_link(value['url'])
         if provider['provider']!='115':raise UpstreamError('此网页来源暂只接已验证的115分享转存',permanent=True)
         with db.tx() as c:c.execute("UPDATE dian_unlocks SET state='complete',secret=%s WHERE connector_id=%s AND candidate=%s",(seal({'url':url}),self.row['id'],key))
         db.save_setting(cache_key,seal({'url':url,'until':int(time.time())+1800}))
         return url
+
+def budget(row):
+    day=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+    with db.tx() as c:
+        counts=c.execute("SELECT count(*) FILTER(WHERE state='complete') completed,count(*) FILTER(WHERE state='intent') pending,coalesce(sum(cost) FILTER(WHERE state IN ('intent','complete')),0) points FROM dian_unlocks WHERE connector_id=%s AND day=%s",(row['id'],day)).fetchone()
+    return counts|{'day':day,'daily_unlocks':int(row['config'].get('daily_unlocks',5)),'daily_points':int(row['config'].get('daily_points',20)),'max_daily_unlocks':1000,'note':'份数与积分预算独立限制；待确认保留预算，站点确认未扣分后自动释放。站点自身限额仍生效。'}
 
 def signin_one():
     day=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()

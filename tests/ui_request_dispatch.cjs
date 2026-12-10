@@ -46,7 +46,7 @@ test('dispatch dialog uses real form controls and preserves configured values',a
  await modal.save(form);
  assert.equal(calls.at(-1)[0],'sync/dispatch');assert.equal(calls.at(-1)[1],'PUT');
  const payload=JSON.parse(JSON.stringify(calls.at(-1)[2]));
- assert.deepEqual(payload,{mode:'manual',hold_unstarted:false,apply_unstarted:false,reconcile_enabled:false,reconcile_seconds:300});
+ assert.deepEqual(payload,{mode:'manual',hold_unstarted:false,apply_unstarted:false,release_waiting:false,reconcile_enabled:false,reconcile_seconds:300});
 });
 
 test('subscription confirmation default saves independently from request dispatch',async()=>{

@@ -54,7 +54,10 @@ def snapshot(cfg):
     age=max(0,int(time.time()-activity.get('at',0)))
     # The API is a different cgroup. Never present its memory decision as the
     # worker's live admission setting when the worker heartbeat is missing.
-    return {'host':info,'recommended':recommendation,'presets':PRESETS,'configured':configured(cfg),
+    with db.tx() as c:
+        waiting=c.execute("SELECT count(*) FILTER(WHERE state='searching' AND next_run<=now() AND coalesce(context->>'dispatch_hold','false')<>'true') AS ready,count(*) FILTER(WHERE state NOT IN ('completed','failed','cancelled') AND next_run>now()) AS deferred,count(*) FILTER(WHERE state='blocked' AND context->>'dispatch_hold'='true') AS held FROM jobs WHERE archived_at IS NULL AND NOT cancel_requested").fetchone()
+        waiting['recognition_queued']=c.execute("SELECT count(*) AS n FROM resource_automation WHERE state='queued'").fetchone()['n']
+    return {'host':info,'recommended':recommendation,'presets':PRESETS,'configured':configured(cfg),'waiting':waiting,
             'effective':activity.get('effective',{}),'activity':activity,'heartbeat_age_seconds':age,'stale':age>=30,
             'reasons':activity.get('reasons',[]),'worker_memory':activity.get('worker_memory',{}),
             'note':'设定上限、实际准入和在途任务分别统计。仅真实工作集、持续内存等待或CPU/IO压力触发降档；可回收文件缓存不单独触发。账号间隔、每盘槽位、下载并发、空间水位及单路Emby后台探测独立生效；降档不打断进行中操作。'}

@@ -38,7 +38,7 @@ def test_only_empty_directories_are_prepared_and_account_target_is_bounded(monke
     assert len(calls)==1 and calls[0][1]=='/files/add'
     assert calls[0][2]['data']['pid']=='9'
     assert pool.snapshot()[0]['ready']==1
-    for i in range(5):
+    for i in range(pool.target_count(a)-1):
         values=unseal(db.setting(pool.key(a)));values['items'].append({'name':str(uuid.uuid4()),'cid':str(i+200),'mount':'/A','at':time.time()});db.save_setting(pool.key(a),seal(values))
     assert not pool.one() and len(calls)==1
 

@@ -8,6 +8,10 @@ from .security import seal,unseal
 
 def key(account):return 'mirror-empty-directories:'+str(account['id'])
 
+def target_count(account):
+    cfg=account['config'];value=int(cfg.get('mirror_empty_directories',0))
+    return max(2,min(24,value)) if value else min(12,max(4,int(cfg.get('play_max_concurrent',2))+2))
+
 
 def take(c,account,task_id):
     row=c.execute('SELECT value FROM settings WHERE key=%s FOR UPDATE',(key(account),)).fetchone()
@@ -22,7 +26,7 @@ def take(c,account,task_id):
 
 
 def snapshot():
-    return [{'id':str(a['id']),'ready':len(unseal(db.setting(key(a),'')).get('items',[])),'target':min(8,max(2,int(a['config'].get('play_max_concurrent',2))))} for a in db.connectors('openlist') if a['config'].get('driver')=='115 Cloud' and a['config'].get('receive_mirror') is not False]
+    return [{'id':str(a['id']),'ready':len(unseal(db.setting(key(a),'')).get('items',[])),'target':target_count(a)} for a in db.connectors('openlist') if a['config'].get('driver')=='115 Cloud' and a['config'].get('receive_mirror') is not False]
 
 
 def folder(task,account):
@@ -42,13 +46,13 @@ def one():
     accounts=db.connectors('openlist')
     # Refill the most depleted pool first; a busy source account must not
     # starve a receiving account's empty-directory preparation.
-    accounts.sort(key=lambda a:len(unseal(db.setting(key(a),'')).get('items',[]))/min(8,max(2,int(a['config'].get('play_max_concurrent',2)))))
+    accounts.sort(key=lambda a:len(unseal(db.setting(key(a),'')).get('items',[]))/target_count(a))
     for account in accounts:
         a=account['config']
         if a.get('driver')!='115 Cloud' or a.get('receive_mirror') is False or a.get('playback_enabled') is False or not a.get('redirect_compatible'):continue
         if account.get('circuit_until') and account['circuit_until'].timestamp()>time.time():continue
         state=unseal(db.setting(key(account),''));items=[x for x in state.get('items',[]) if x.get('mount')==a['root'] and time.time()-x.get('at',0)<86400]
-        target=min(8,max(2,int(a.get('play_max_concurrent',2))))
+        target=target_count(account)
         if len(items)>=target:continue
         gate='mirror-directory-refill:'+str(account['id'])
         with db.tx() as c:

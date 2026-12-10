@@ -89,7 +89,18 @@ def pull():
     with db.tx() as c:
         outstanding=c.execute("SELECT require_key FROM requests WHERE status IN ('accepted','downloading') ORDER BY updated_at LIMIT 30").fetchall()
     for old in outstanding:
-        data=upstream.api('GET','/api/v2/integrations/media-requests/'+quote(old['require_key'],safe=''))
+        try:data=upstream.api('GET','/api/v2/integrations/media-requests/'+quote(old['require_key'],safe=''))
+        except UpstreamError as error:
+            if error.status==404:
+                with db.tx() as c:
+                    prior=c.execute('SELECT * FROM requests WHERE require_key=%s FOR UPDATE',(old['require_key'],)).fetchone()
+                    if prior:
+                        c.execute("UPDATE requests SET status='deleted',payload=payload||'{\"dispatch_note\":\"原用户后台记录已删除，停止该请求回传；共享任务按其他有效请求继续\"}',updated_at=now() WHERE require_key=%s",(old['require_key'],))
+                        c.execute("UPDATE outbox SET sent_at=now(),last_error='原用户后台已删除求片' WHERE require_key=%s AND sent_at IS NULL",(old['require_key'],))
+                        if prior['job_id'] and not c.execute("SELECT 1 FROM requests WHERE job_id=%s AND status IN ('accepted','downloading')",(prior['job_id'],)).fetchone():c.execute("UPDATE jobs SET cancel_requested=true WHERE id=%s AND state NOT IN ('completed','failed','cancelled')",(prior['job_id'],))
+                continue
+            db.audit('sync_error','单条求片核对暂未完成，保留原状态并继续其他请求',old['require_key'])
+            continue
         item=data.get('item',data)
         with db.tx() as c:
             ingest(item,c)

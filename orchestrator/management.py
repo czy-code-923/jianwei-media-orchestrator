@@ -82,6 +82,7 @@ class RequestExecution(BaseModel):
     site_ids:list[uuid.UUID]|None=Field(default=None,max_length=100)
 
 class GatewaySettings(BaseModel):
+    mirror_empty_directories:int|None=Field(default=None,ge=0,le=24)
     mirror_trigger:int=Field(default=0,ge=0,le=100)
     background_reserved_slots:int=Field(default=1,ge=0,le=100)
     playback_limit:int|None=Field(default=None,ge=1,le=100)
@@ -429,6 +430,7 @@ def install(app,admin):
 
     @app.put('/api/gateway/accounts/{cid}',dependencies=[Depends(admin)])
     def gateway_account(cid:uuid.UUID,body:GatewaySettings):
+        if body.mirror_empty_directories==1:raise HTTPException(400,'空目录储备请选择0自动或2–24个')
         if body.reserved_slots>=body.max_concurrent:raise HTTPException(400,'预留槽位必须小于总播放槽位')
         total=body.max_concurrent-body.reserved_slots
         if total<1 or body.playback_limit is not None and body.playback_limit>total or body.background_limit is not None and body.background_limit>total:raise HTTPException(400,'可用总槽位至少1，播放/后台各自上限不能超过可用总槽位')
@@ -446,6 +448,7 @@ def install(app,admin):
             try:proxy_result=cloud.sync_stream_proxy(cid,body.stream_proxy_enabled)
             except Exception:raise HTTPException(409,'未能同步挂载的原生代理能力，账号开关未保存；请检查授权和挂载') from None
         cfg={'mirror_trigger':body.mirror_trigger,'play_max_concurrent':body.max_concurrent,'play_reserved_slots':body.reserved_slots,'background_reserved_slots':body.background_reserved_slots,'play_window_seconds':body.window_seconds,'play_max_starts':body.max_starts,'weight':body.weight,'link_ttl':body.link_ttl}
+        if body.mirror_empty_directories is not None:cfg['mirror_empty_directories']=body.mirror_empty_directories
         cfg|={'playback_limit':body.playback_limit or min(total,int(current['config'].get('playback_limit',total))),'background_limit':body.background_limit or min(total,int(current['config'].get('background_limit',1)))}
         if body.probe_limit is not None:cfg['probe_limit']=body.probe_limit
         if body.native_id_links is not None:cfg['native_id_links']=body.native_id_links

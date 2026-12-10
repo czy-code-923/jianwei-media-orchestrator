@@ -62,6 +62,14 @@ def revoke(receipt,account):
     Share115(account).request('POST','/share/updateshare',data={'share_code':unseal(receipt['secret'])['share_code'],'action':'cancel'})
     with db.tx() as c:c.execute("UPDATE cloud_share_receipts SET state='revoked',secret='',lease_until=NULL,error='' WHERE id=%s",(receipt['id'],))
 
+def prepare_receipt(task,source,origin,target):
+    # Keep the source account's info/send/restriction on the same pooled HTTP
+    # thread. The target's independent empty-directory check can overlap the
+    # complete source preparation; receive still requires both to succeed.
+    receipt=create(task,source,origin)
+    timed(task,'submit',restrict,receipt,origin,target)
+    return receipt
+
 def prepare_copy(task,source,origin,target,api,remote):
     """Different accounts can prepare independently under their own API gates.
 
@@ -72,7 +80,7 @@ def prepare_copy(task,source,origin,target,api,remote):
     from contextvars import copy_context
     from .mirror_runtime import prepare,prepare_pool
     directory=prepare_pool.submit(copy_context().run,timed,task,'directory',prepare,task,source,target,api)
-    sharing=prepare_pool.submit(copy_context().run,create,task,source,origin)
+    sharing=prepare_pool.submit(copy_context().run,prepare_receipt,task,source,origin,target)
     errors=[]
     try:
         cid=directory.result()
@@ -91,7 +99,7 @@ def destination_listing(task,source,origin,api):
     from contextvars import copy_context
     from .mirror_runtime import prepare_pool
     destination=prepare_pool.submit(copy_context().run,read)
-    sharing=prepare_pool.submit(copy_context().run,create,task,source,origin)
+    sharing=prepare_pool.submit(copy_context().run,prepare_receipt,task,source,origin,api.row)
     errors=[];value=None
     try:value=destination.result()
     except Exception as error:errors.append(error)

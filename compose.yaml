@@ -27,7 +27,7 @@ services:
     image: ${OPENLIST_IMAGE:-openlistteam/openlist:v4.2.10}
     restart: unless-stopped
     user: '10004:10004'
-    mem_limit: 256m
+    mem_limit: ${JW_OPENLIST_MEMORY:-384m}
     cpus: 0.5
     pids_limit: 96
     security_opt: [no-new-privileges:true]

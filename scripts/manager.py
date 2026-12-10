@@ -7,7 +7,7 @@ STATE=ROOT/'runtime/host'
 SOCKET=pathlib.Path('/run/jianwei/control.sock')
 REPO='czy-code-923/jianwei-media-orchestrator'
 lock=threading.Lock()
-HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py','scripts/lease_recovery.py','deploy/chromium-seccomp.json','deploy/chromium.apparmor')
+HOST_FILES=('compose.yaml','VERSION','scripts/manager.py','scripts/backup-daily.sh','scripts/storage_maintenance.py','scripts/lease_recovery.py','scripts/service_recovery.py','deploy/chromium-seccomp.json','deploy/chromium.apparmor')
 
 def run(args,timeout=600,input=None):
     r=subprocess.run(args,cwd=ROOT,capture_output=True,input=input,timeout=timeout)
@@ -226,10 +226,13 @@ def upgrade(body):
             saveenv(old|{'JW_IMAGE':image,'JW_BROWSER_TOKEN':environ().get('JW_BROWSER_TOKEN') or secrets.token_urlsafe(32),'JW_BROWSER_APPARMOR':environ().get('JW_BROWSER_APPARMOR','docker-default')})
             # Confirm all old app processes stopped before releasing legacy or
             # owned leases. Durable transfer intents and real playback survive.
+            recovery=ROOT/'scripts/service_recovery.py'
+            if recovery.is_file():run(['python3',str(recovery),'capture','--project','jianwei-media'])
             dc('stop','worker','api','scheduler')
             from lease_recovery import recover
             recover(run,dc,drained=True)
             dc('up','-d','--no-deps','openlist','collector','api','worker','scheduler');health()
+            if recovery.is_file():run(['python3',str(recovery),'finish','--project','jianwei-media']);install_recovery()
             releases=ROOT/'releases';releases.mkdir(exist_ok=True)
             shutil.copyfile(temp/source,releases/source)
             progress('completed',version=version)
@@ -385,6 +388,28 @@ def prepare_control():
     if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_uid!=0 or not re.fullmatch('[a-f0-9]{64}',key.read_text().strip()):raise ValueError('Invalid host control key')
     os.chown(key,0,10004);key.chmod(0o640)
 
+def install_recovery():
+    helper=ROOT/'scripts/service_recovery.py'
+    if not helper.exists():
+        # Releases before this host file existed copy a fixed host-file list.
+        # Recover this ONE new regular member from their already verified,
+        # root-owned retained source archive; never fetch or execute a new URL.
+        version=(ROOT/'VERSION').read_text().strip()
+        if not re.fullmatch(r'\d+\.\d+\.\d+',version):raise ValueError('Invalid installed release')
+        source=ROOT/'releases'/('jianwei-media-'+version+'-source.tar.gz')
+        info=source.stat()
+        if source.is_symlink() or info.st_uid!=0 or info.st_mode&0o022:raise ValueError('Unsafe retained release')
+        with tarfile.open(source) as archive:
+            members=[m for m in archive if m.name=='source/scripts/service_recovery.py']
+            if len(members)!=1 or not members[0].isfile() or not 0<members[0].size<65536:raise ValueError('Missing host recovery source')
+            payload=archive.extractfile(members[0]).read()
+        if helper.is_symlink() or helper.parent.is_symlink():raise ValueError('Unsafe host recovery path')
+        temporary=helper.with_suffix('.new');temporary.write_bytes(payload);temporary.chmod(0o750);temporary.replace(helper)
+    unit='[Unit]\nDescription=Jianwei media bounded local service recovery\nWants=docker.service\nAfter=docker.service network-online.target\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 '+str(ROOT/'scripts/service_recovery.py')+' tick --project jianwei-media\nTimeoutStartSec=60\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\n'
+    pathlib.Path('/etc/systemd/system/jianwei-media-recovery.service').write_text(unit)
+    pathlib.Path('/etc/systemd/system/jianwei-media-recovery.timer').write_text('[Unit]\nDescription=Check Jianwei media local service recovery\n[Timer]\nOnBootSec=45s\nOnUnitInactiveSec=30s\nRandomizedDelaySec=3s\nUnit=jianwei-media-recovery.service\n[Install]\nWantedBy=timers.target\n')
+    run(['systemctl','daemon-reload']);run(['systemctl','enable','--now','jianwei-media-recovery.timer'])
+
 def install():
     if ROOT!=pathlib.Path(__file__).resolve().parents[1]:raise ValueError('请将完整发布包放入安装目录后执行')
     STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -404,11 +429,12 @@ def install():
         p.mkdir(parents=True,exist_ok=True);os.chown(p,10004,10004)
     (LEGACY/'runtime/media/jianwei').chmod(0o755)
     prepare_control()
-    unit='[Unit]\nDescription=Jianwei verified host manager\nAfter=docker.service\n[Service]\nExecStart=/usr/bin/python3 '+str(ROOT/'scripts/manager.py')+' serve\nRestart=on-failure\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n'
+    unit='[Unit]\nDescription=Jianwei verified host manager\nWants=docker.service\nAfter=docker.service network-online.target\nStartLimitIntervalSec=0\n[Service]\nExecStart=/usr/bin/python3 '+str(ROOT/'scripts/manager.py')+' serve\nRestart=on-failure\nRestartSec=5s\nUMask=0077\nNoNewPrivileges=true\n[Install]\nWantedBy=multi-user.target\n'
     pathlib.Path('/etc/systemd/system/jianwei-manager.service').write_text(unit)
     pathlib.Path('/etc/systemd/system/jianwei-media-backup.service').write_text('[Unit]\nDescription=Jianwei encrypted data backup\nAfter=docker.service\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/bin/sh '+str(ROOT/'scripts/backup-daily.sh')+'\n')
     pathlib.Path('/etc/systemd/system/jianwei-media-backup.timer').write_text('[Unit]\nDescription=Jianwei daily encrypted backup\n[Timer]\nOnCalendar=*-*-* 04:40:00 Asia/Shanghai\nRandomizedDelaySec=10m\nPersistent=true\n[Install]\nWantedBy=timers.target\n')
     run(['systemctl','daemon-reload']);run(['systemctl','enable','--now','jianwei-manager.service','jianwei-media-backup.timer'])
+    install_recovery()
     dc('up','-d');health();progress('installed',version=(ROOT/'VERSION').read_text().strip())
 if __name__=='__main__':
     os.umask(0o077)
@@ -416,6 +442,8 @@ if __name__=='__main__':
     action=sys.argv[1]
     if action=='serve':
         prepare_control()
+        try:install_recovery()
+        except Exception as error:write('recovery-warning.json',{'at':int(time.time()),'error':type(error).__name__,'message':'本机恢复监测尚未安装，请检查已验证发布包和主机日志'})
         SOCKET.unlink(missing_ok=True)
         threading.Thread(target=scheduled,daemon=True).start()
         threading.Thread(target=recover_leases,daemon=True).start()
@@ -423,5 +451,5 @@ if __name__=='__main__':
             os.chown(SOCKET,0,10004);SOCKET.chmod(0o660);server.serve_forever()
     elif action=='install':install()
     elif action=='uninstall':
-        disable();dc('down');run(['systemctl','disable','--now','jianwei-manager.service','jianwei-media-backup.timer']);print('服务已卸载，数据库、媒体、备份和密钥均保留。')
+        disable();run(['systemctl','disable','--now','jianwei-media-recovery.timer']);run(['systemctl','stop','jianwei-media-recovery.service']);dc('down');run(['systemctl','disable','--now','jianwei-manager.service','jianwei-media-backup.timer']);print('服务已卸载，数据库、媒体、备份和密钥均保留。')
     else:print(json.dumps(execute(action,{})))

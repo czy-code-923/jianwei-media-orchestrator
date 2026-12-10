@@ -14,6 +14,7 @@ def test_origin_and_target_prepare_overlap_and_keep_playback_priority(monkeypatc
         barrier.wait(timeout=2);seen.append(('source',mirror_runtime.urgent.get()));return {'id':1}
     monkeypatch.setattr(mirror_runtime,'prepare',prepare)
     monkeypatch.setattr(share_mirrors,'create',create)
+    monkeypatch.setattr(share_mirrors,'restrict',lambda *a:None)
     monkeypatch.setattr(share_mirrors,'timed',lambda task,phase,fn,*a,**kw:fn(*a,**kw))
     monkeypatch.setattr(cloud_mirrors,'checkpoint',lambda task,ctx,**patch:ctx.update(patch))
     token=mirror_runtime.urgent.set(True)
@@ -37,11 +38,13 @@ def test_failed_source_does_not_lose_completed_directory_receipt(monkeypatch):
 def test_reserved_destination_check_overlaps_source_preparation_without_receiving(monkeypatch):
     barrier=threading.Barrier(2);seen=[];task={'id':uuid.uuid4(),'context':{'target_cid':'123'}}
     class Target:
+        row={}
         def request(self,*args,**kwargs):
             barrier.wait(timeout=2);seen.append(('target',mirror_runtime.urgent.get()));return {'data':[]}
     def create(*args):
         barrier.wait(timeout=2);seen.append(('source',mirror_runtime.urgent.get()));return {'id':1}
     monkeypatch.setattr(share_mirrors,'create',create)
+    monkeypatch.setattr(share_mirrors,'restrict',lambda *a:None)
     monkeypatch.setattr(share_mirrors,'timed',lambda task,phase,fn,*a,**kw:fn(*a,**kw))
     token=mirror_runtime.urgent.set(True)
     try:assert share_mirrors.destination_listing(task,{}, {},Target())=={'data':[]}
@@ -57,13 +60,33 @@ def test_reserved_destination_check_overlaps_source_preparation_without_receivin
 def test_failed_destination_waits_for_source_receipt_before_lease_can_release(monkeypatch):
     done=threading.Event();task={'id':uuid.uuid4(),'context':{'target_cid':'123'}}
     class Target:
+        row={}
         def request(self,*args,**kwargs):raise adapters.UpstreamError('target failed')
     def create(*args):
         time.sleep(.05);done.set();return {'id':1}
     monkeypatch.setattr(share_mirrors,'create',create)
+    monkeypatch.setattr(share_mirrors,'restrict',lambda *a:None)
     monkeypatch.setattr(share_mirrors,'timed',lambda task,phase,fn,*a,**kw:fn(*a,**kw))
     with pytest.raises(adapters.UpstreamError,match='target failed'):share_mirrors.destination_listing(task,{}, {},Target())
     assert done.is_set()
+
+def test_source_restriction_reuses_same_thread_and_overlaps_destination_check(monkeypatch):
+    restricted=threading.Event();threads=[];task={'id':uuid.uuid4(),'context':{'target_cid':'123'}}
+    target={'id':uuid.uuid4()}
+    class Target:
+        row=target
+        def request(self,*args,**kwargs):
+            assert restricted.wait(2),'source restriction must not wait for directory completion'
+            return {'data':[]}
+    def create(*args):threads.append(threading.get_ident());return {'id':1}
+    def restrict(receipt,origin,destination):
+        assert destination is target
+        threads.append(threading.get_ident());restricted.set()
+    monkeypatch.setattr(share_mirrors,'create',create)
+    monkeypatch.setattr(share_mirrors,'restrict',restrict)
+    monkeypatch.setattr(share_mirrors,'timed',lambda task,phase,fn,*a,**kw:fn(*a,**kw))
+    assert share_mirrors.destination_listing(task,{}, {},Target())=={'data':[]}
+    assert len(threads)==2 and threads[0]==threads[1]
 
 def test_native_proof_is_bound_to_account_hash_path_and_short_expiry(monkeypatch):
     task={'id':uuid.uuid4(),'context':{'target_cid':'123'}};source={'size':10,'provider_hash':'a'*40};target={'id':uuid.uuid4()}

@@ -114,6 +114,9 @@ class Share115:
             except ValueError as e:raise UpstreamError('115 返回验证页面，请在账号页处理授权',permanent=True) from e
             if data.get('state') is not True:
                 code=int(data.get('errno') or data.get('errNo') or data.get('code') or 0)
+                if code==990001:
+                    from .adapters import CloudAuthorizationExpired
+                    raise CloudAuthorizationExpired()
                 if code in (20018,31001) and path=='/files/get_info':
                     from .adapters import CloudObjectMissing
                     raise CloudObjectMissing()

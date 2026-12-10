@@ -23,6 +23,9 @@ class UpstreamError(RuntimeError):
 class Deferred(UpstreamError):
     pass
 
+class CloudAuthorizationExpired(UpstreamError):
+    def __init__(self):super().__init__('115登录授权已过期，请在网盘账号更新扫码或Cookie授权；不会删除已有资源',status=401,retry_after=600,permanent=True)
+
 class NeedsProxy(UpstreamError):
     requires_proxy=True
     def __init__(self,message):super().__init__(message,status=409)
@@ -223,15 +226,17 @@ def _account_slot(row, scope='api',waiter=None):
             db.audit('metadata_missing','资料源条目不存在，跳过此候选；账号未熔断',row['id'],{'status':404})
             raise
         with db.tx() as c:
+            health={'status': e.status, 'message': e.safe_message}
+            if isinstance(e,CloudAuthorizationExpired):health.update(ok=False,authorization_required=True)
             c.execute("UPDATE connectors SET failures=failures+1, circuit_until=CASE WHEN %s THEN now()+interval '365 days' WHEN failures>=2 OR %s=429 THEN now()+%s*interval '1 second' ELSE circuit_until END,health=health||%s WHERE id=%s",
-                      (e.permanent and e.status in (401,403), e.status, min(86400, max(60, e.retry_after)), Jsonb({'status': e.status, 'message': e.safe_message}), row['id']))
+                      (e.permanent and e.status in (401,403), e.status, min(86400, max(60, e.retry_after)), Jsonb(health), row['id']))
         db.audit('upstream', e.safe_message, row['id'], {'status': e.status})
         raise
     else:
         with db.tx() as c:
             metric='last_transfer_ms' if scope=='upload' else 'latency_ms'
             c.execute('UPDATE connectors SET failures=0,circuit_until=NULL,health=health||%s WHERE id=%s',
-                      (Jsonb({'ok': True, 'status':200, 'message':'', metric: round((time.monotonic()-started)*1000)}), row['id']))
+                      (Jsonb({'ok': True, 'authorization_required':False, 'status':200, 'message':'', metric: round((time.monotonic()-started)*1000)}), row['id']))
     finally:
         stopped.set();keeper.join(timeout=1)
         with db.tx() as c:
@@ -325,6 +330,12 @@ class OpenList(Adapter):
         return cloud_path(path, self.cfg.get('root', '/'))
 
     def test(self):
+        if self.cfg.get('managed_cloud') and self.cfg.get('driver')=='115 Cloud':
+            # OpenList directory caches can outlive a revoked provider Cookie.
+            # Prove current provider authorization instead of a cached listing.
+            from .feeds import Share115
+            result=Share115(self.row).request('GET','/files',params={'aid':1,'cid':'0','limit':1,'offset':0,'format':'json'})
+            return {'ok':True,'authorization_required':False,'entries':len(result.get('data') or []),'capabilities':CAPABILITIES['openlist']}
         result = self.list(self.cfg.get('root', '/'), 1)
         return {'ok': True, 'entries': len(result.get('content') or []), 'capabilities': CAPABILITIES['openlist']}
 

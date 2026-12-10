@@ -26,7 +26,7 @@ def present(row,definition=None,native=None):
     if paired(cfg):decl|={'only_proxy':False,'direct_candidate':True,'note':'Cookie挂载负责读写；已绑定'+cfg['tv_playback_driver']+'读取原文件302，共用此账号接口预算与播放槽位。'}
     policy=mode(cfg);direct=bool(cfg.get('redirect_compatible') and decl['direct_candidate'] and policy in ('direct','auto'))
     proxy=bool(cfg.get('stream_proxy_enabled') and policy in ('proxy','auto'))
-    needs_auth=bool(cfg.get('managed_cloud') and native is None or native is not None and native.get('status')!='work')
+    needs_auth=bool(row.get('health',{}).get('authorization_required') or cfg.get('managed_cloud') and native is None or native is not None and native.get('status')!='work')
     connection='authorization_required' if needs_auth else 'paused' if not row['enabled'] else 'ready' if row.get('health',{}).get('ok') or native is not None and native.get('status')=='work' else 'unchecked'
     state='both' if direct and proxy else 'direct' if direct else 'proxy' if proxy else 'off'
     if connection not in ('ready','unchecked') or cfg.get('playback_enabled') is False:state='off'

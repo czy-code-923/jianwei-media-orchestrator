@@ -42,6 +42,9 @@ def download(account,file_id,pickcode,name,size,ua,priority=False):
             data=r.json()
             if data.get('state') is not True:
                 code=int(data.get('errno') or 0)
+                if code==990001:
+                    from .adapters import CloudAuthorizationExpired
+                    raise CloudAuthorizationExpired()
                 if code in (20018,31001):raise CloudObjectMissing()
                 raise UpstreamError('115未确认此文件的下载权限',code,120)
             values=json.loads(rsa_decrypt(data['data'].encode(),key))

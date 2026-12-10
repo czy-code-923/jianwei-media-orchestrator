@@ -95,12 +95,12 @@ def parse(path):
     if len(set((s.lower(),int(i)) for s,i in tagged))>1:return {'manual_reason':'路径包含多个不同资料编号，需手动指定'}
     category_map={n:k for k,n,_ in libraries.CATALOG}|{'国产电影':'chinese_movies'}
     category=next((category_map[x] for x in reversed(parts[:-1]) if x in category_map),'')
-    generic=set(category_map)|{'见微媒体库','电影','剧集','动漫','Movies','TV','TV Shows','media','测试','见微副本','cloud','drive','library','downloads','staging','资源','合集','电视剧'}
+    generic={x.casefold() for x in set(category_map)|{'见微媒体库','电影','剧集','动漫','Movies','TV','TV Shows','media','测试','见微副本','cloud','drive','library','downloads','staging','资源','合集','电视剧','Inbox','Incoming','待整理','待入库','资源待整理'}}
     parents=[];parent_years=[]
     for part in reversed(parts[1:-1]):
         if re.fullmatch(r'시즌\s*\d+|(?:제\s*)?\d+\s*기|第[零一二三四五六七八九十百千\d]+期',part):continue
         if re.fullmatch(r'(?i)(?:(?:19|20)\d{2}年?|最新|热门|经典|新上|新片|高分|高清|4K|1080p|2160p|\s)*(?:电影|剧集|电视剧|合集|影视|资源|movies?|tv|series)(?:合集|资源|更新|\s)*',part):continue
-        if part in generic or re.fullmatch(r'(?i)Season[ ._-]*\d+|S\d+|第[零一二三四五六七八九十\d]+季|[\d]+[pP]|[48][kK]|[0-9a-f-]{32,36}|(?:115|cloud|drive)[-_].*',part):continue
+        if part.casefold() in generic or re.fullmatch(r'(?i)Season[ ._-]*\d+|S\d+|第[零一二三四五六七八九十\d]+季|[\d]+[pP]|[48][kK]|[0-9a-f-]{32,36}|(?:115|cloud|drive)[-_].*',part):continue
         title=clean_title(part)
         if len(title)>=2:
             parents.append(title)

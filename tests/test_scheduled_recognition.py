@@ -22,6 +22,13 @@ def test_tracker_and_loose_names(name,title,ep):
     parsed=naming.parse('/cloud/'+name)
     assert parsed.get('title')==title and parsed.get('episode')==ep,parsed
 
+@pytest.mark.parametrize('folder',['Inbox','inbox','INBOX','Incoming','待整理','待入库'])
+def test_intake_folder_does_not_override_real_filename_title(folder):
+    value=naming.parse('/115-main/'+folder+'/完美世界.2021.S01E064.mp4')
+    assert (value['title'],value['file_title'],value['year'],value['season'],value['episode'])==('完美世界','完美世界',2021,1,64)
+    nested=naming.parse('/115-main/'+folder+'/黑镜/Season 01/Black.Mirror.2011.S01E03.mkv')
+    assert nested['title']=='黑镜' and nested['file_title']=='Black Mirror'
+
 @pytest.mark.parametrize('title,expected',[
  ('Alien.1979.1080p.BluRay','Alien'),('The.Last.of.Us.S01E02.2160p.WEB-DL','The Last of Us'),
  ('仙逆.S01E167.2160p','仙逆'),('[仙逆][第167集][4K]','仙逆')])
